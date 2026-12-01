@@ -454,7 +454,10 @@ of the answer.
   whose seed puts a negative state at a knot (below the integrator's own noise), or a 0 that its
   floor stands in for and the model amplifies: a property of the point the rung is seeded from,
   which ended a whole multi-start fit when it was an error, though the fit's answer was positive
-  throughout. Whether the floor matters is measured by moving it further down and rescoring the
-  same seeded rung, so the restart's own integration error, common to both, does not count: a
-  first version compared the seeded segments with the single-shoot certificate, and skipped
-  rungs the floor could not touch once an action loosened its tolerances.
+  throughout. Whether the floor matters is measured by moving it further down and integrating
+  the same seeded rung again, so the restart's own integration error, common to both, does not
+  count, and by comparing each state's two trajectories against that state's scale, not the two
+  scores. Two earlier versions compared scores: against the single-shoot certificate, which
+  skipped rungs the floor could not touch once an action loosened its tolerances, and between
+  the two passes, which a large misfit elsewhere in the score let an amplified floor hide
+  behind, and which a score at the integrator's own noise made look amplified.

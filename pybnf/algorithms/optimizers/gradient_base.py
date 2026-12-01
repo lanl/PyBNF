@@ -227,48 +227,65 @@ _FALLBACK_HINT = (
 
 
 
-def _stochastic_scored_output(model, exp_data):
-    """``(output, method)`` for the first scored output of a bngsim ``.net`` or SBML model that
-    a non-ODE run produces, else ``None``.
+def _unsupported_scored_output(model, exp_data):
+    """``(output, what)`` for the first scored output of a bngsim ``.net`` or SBML model that an
+    action the gradient path cannot differentiate writes, else ``None``.
 
-    An unscored stochastic action needs no sensitivities and runs (#475); a scored one cannot
-    be differentiated. An output this cannot resolve to one action is left to the run, which
-    reports it.
+    The same two refusals the ``.net`` backend makes of a scored action at its first evaluation
+    (``net_model``: ``_sensitivity_request_kwargs`` and the continuation-scan check): a run that
+    is not an ODE integration, and a ``parameter_scan`` with ``reset_conc=>0`` or a
+    ``bifurcate``, whose points each carry a parameter-dependent state from the one before.
+    Every action that writes a scored output is judged, as the backend judges each, not only
+    the last one, whose output is the one kept. An unscored such action needs no sensitivities
+    and runs (#475).
     """
-    outputs = (exp_data or {}).get(getattr(model, 'name', None)) or {}
+    outputs = set((exp_data or {}).get(getattr(model, 'name', None)) or {})
     if not outputs:
         return None
     from ...bngsim_model.classification import _normalize_action_method
+    from ...bngsim_model.expressions import action_flag
     from ...bngsim_model.parsing import (
         _parse_bifurcate_action, _parse_parameter_scan_action, _parse_simulate_action)
-    actions = []
+    from ...output_keys import simulation_conditions
+    parsers = ((_parse_simulate_action, 'simulate', 'time_course'),
+               (_parse_parameter_scan_action, 'parameter_scan', 'param_scan'),
+               (_parse_bifurcate_action, 'bifurcate', 'param_scan'))
     for action in getattr(model, 'actions', None) or []:
         if isinstance(action, str):
-            for parse in (_parse_simulate_action, _parse_parameter_scan_action,
-                          _parse_bifurcate_action):
-                params = parse(action.strip())
-                if params is not None:
-                    default = 'time_course' if parse is _parse_simulate_action else 'param_scan'
-                    actions.append((params.get('suffix', default), params))
-        elif getattr(action, 'suffix', None) is not None:
-            actions.append((action.suffix, action))
-    for output in outputs:
-        try:
-            action, _condition = resolve_output_key(model, output, actions)
-        except PybnfError:
-            continue
-        if isinstance(action, dict):
-            try:
-                method = _normalize_action_method(action.get('method', 'ode'),
-                                                  action.get('poplevel'))[0]
-            except ValueError:
+            parsed = [(params, kind, default) for parse, kind, default in parsers
+                      for params in (parse(action.strip()),) if params is not None]
+            if not parsed:
                 continue
-        elif getattr(model, '_resolve_method', None) is not None:
-            method = model._resolve_method(action)
+            params, kind, default = parsed[0]
+            suffix = params.get('suffix', default)
+            try:
+                method = _normalize_action_method(params.get('method', 'ode'),
+                                                  params.get('poplevel'))[0]
+            except ValueError:
+                method = 'ode'          # an unknown method is the backend's to refuse
+            continuation = kind == 'bifurcate' or (
+                kind == 'parameter_scan'
+                and not action_flag(params.get('reset_conc', 1), 'reset_conc',
+                                    'The parameter_scan with suffix "%s"' % suffix))
+        elif getattr(action, 'suffix', None) is not None:
+            suffix = action.suffix
+            method = (model._resolve_method(action)
+                      if getattr(model, '_resolve_method', None) is not None
+                      else getattr(action, 'method', 'ode'))
+            kind, continuation = type(action).__name__, False
         else:
-            method = getattr(action, 'method', 'ode')
-        if method != 'ode':
-            return output, method
+            continue
+        for condition in simulation_conditions(model):
+            key = suffix + (condition.suffix if condition is not None else '')
+            if key not in outputs:
+                continue
+            if method != 'ode':
+                return key, 'a %s run with method %r, which has no forward sensitivities' % (
+                    kind, method)
+            if continuation:
+                return key, ('a continuation %s (reset_conc=>0) or bifurcate, whose points '
+                             'each carry a parameter-dependent state from the one before'
+                             % kind)
     return None
 
 class GradientOptimizer(ConcurrentMultiStartOptimizer):
@@ -532,15 +549,15 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
                     hint=["Simulate the model through bngsim (an SBML model needs "
                           "'sbml_backend = bngsim'), which provides them.",
                           _FALLBACK_HINT])
-            stochastic = _stochastic_scored_output(model, getattr(config, 'exp_data', None))
-            if stochastic is not None:
-                # The backend refuses this per evaluation, which under refine came only once
-                # the whole search had run.
+            unsupported = _unsupported_scored_output(model, getattr(config, 'exp_data', None))
+            if unsupported is not None:
+                # The backend refuses this at the first evaluation, which under refine came
+                # only once the whole search had run.
                 raise PybnfError(
-                    "Gradient-based fitting (%s = %s) requires deterministic ODE integration, "
-                    "and model '%s' scores output '%s' from a run with method %r, which has "
-                    "no forward sensitivities." % ((key, cls.fit_type,
-                                                    getattr(model, 'name', '?')) + stochastic),
+                    "Gradient-based fitting (%s = %s) cannot differentiate the scored output "
+                    "'%s' of model '%s': it is written by %s." % (
+                        key, cls.fit_type, unsupported[0], getattr(model, 'name', '?'),
+                        unsupported[1]),
                     hint=[_FALLBACK_HINT])
 
     def _require_differentiable_dynamics(self):

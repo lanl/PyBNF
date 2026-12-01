@@ -232,8 +232,8 @@ they depend on the backend a model is set up on, when the search sets its models
 ``refine_method = ms`` they come before the search rather than after it. A knot is stored as the
 log10 of each state, so it holds any positive value exactly but not a negative one, nor an exact
 0, which it writes as ``1e-12``. A rung seeded with a state negative at a knot (beyond the
-integrator's own noise), or with a 0 the model amplifies (its score moves when that ``1e-12`` is
-moved further down), is skipped, with the reason printed under the start's stage trace, and the
+integrator's own noise), or with a 0 the model amplifies (a state's trajectory moves when that
+``1e-12`` is moved further down), is skipped, with the reason printed under the start's stage trace, and the
 ladder goes on: whether a state is negative depends on the point a rung is seeded from, and the
 last rung has no knots. Like every other fit type, ``ms`` stops once a certified fit scores below
 ``min_objective``. On a ``.net`` model a

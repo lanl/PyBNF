@@ -220,13 +220,26 @@ class BngsimSegmentBackend(SegmentBackend):
         self._point = pset
 
     def integration_tolerances(self):
-        """The SBML model's own ``(rtol, atol)`` pair (``sbml_rtol`` / ``sbml_atol``, or what it
-        derives from its scale), read off a prepared lane; bngsim's defaults before one is."""
+        """The tolerances a segment run is handed, read off a prepared lane as the run reads
+        them (:meth:`~pybnf.bngsim_sbml_model.BngsimSbmlModelNoTimeout._run_tolerance_kwargs`):
+        the largest of a per-species ``atol`` vector (a stated ``species_atol`` integrates its
+        species looser than the model's scalar), else the model's scalar pair; bngsim's
+        defaults before a lane exists."""
         lane = next((entry for entry in self._lanes if entry is not None), None)
         tolerances = getattr(self.model, '_effective_tolerances', None)
         if lane is None or tolerances is None:
             return super().integration_tolerances()
-        rtol, atol = tolerances(lane[1])
+        engine, sim = lane
+        rtol, atol = tolerances(sim)
+        run_kwargs = getattr(self.model, '_run_tolerance_kwargs', None)
+        if run_kwargs is not None:
+            given = run_kwargs(sim, engine)
+            rtol = given.get('rtol', rtol)
+            try:
+                atol = max(float(np.max(np.asarray(given.get('atol', atol), dtype=float))),
+                           float(atol))
+            except (TypeError, ValueError):
+                pass        # a tracking atol object: the scalar pair is its ceiling
         return float(atol), float(rtol)
 
     def _context(self, pset, lane):

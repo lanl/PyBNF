@@ -385,6 +385,11 @@ class MultipleShootingAlgorithm(GradientOptimizer):
 
         if self._budget_spent():
             self.stop_reason = self._wall_time_stop_reason(self.completed_simulations)
+        elif self._reached_min_objective():
+            # Said once the ladder has stopped, whichever start reached it -- also the only
+            # start of a single-start run, which the start loop never comes back round to.
+            logger.info('Minimum objective value achieved')
+            print1('Minimum objective value achieved')
         self._finalize_run()
         self._emit_continuity_defects()
 
@@ -394,8 +399,6 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             if self._budget_spent():
                 break
             if self._reached_min_objective():
-                logger.info('Minimum objective value achieved')
-                print1('Minimum objective value achieved')
                 break
             solver = GaussNewtonSolver(max_iterations=self.inner_iterations,
                                        stop_check=self._should_stop)
