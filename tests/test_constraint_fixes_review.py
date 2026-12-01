@@ -20,8 +20,10 @@ from pybnf.algorithms.optimizers.lbfgs import LBFGSAlgorithm
 from pybnf.algorithms.optimizers.multiple_shooting import MultipleShootingAlgorithm
 from pybnf.algorithms.optimizers.profile_likelihood import ProfileLikelihoodAlgorithm
 from pybnf.config import Configuration
+from pybnf.objective import DirectPassObjective
 from pybnf.parse import ploop
 from pybnf.printing import DataMismatchError, PybnfError
+from pybnf.pset import PSet
 
 from .integration_harness import FakeAsCompleted, FakeClient
 
@@ -542,3 +544,286 @@ class TestConstraintOnlyGradientSiblings977:
         )
         with pytest.raises(PybnfError, match='constraints'):
             _run_alg(d2, MultipleShootingAlgorithm, conf_ms)
+
+
+class TestAdditionalAdversarialSiblings:
+    def test_split_at_scale_param_gradient_matches_finite_differences(self):
+        """SplitAtConstraint with an estimated scale_param differentiates both the model
+        readout and the scale parameter across all signs, families, and time orders."""
+        ts = np.array([0.0, 1.0, 2.0, 3.0, 4.0])
+
+        def eval_sim(theta):
+            a_vals = 10.0 * np.exp(-theta * ts) + 1.0
+            b_vals = 6.0 * np.exp(-0.5 * theta * ts) + 0.5
+            da = -10.0 * ts * np.exp(-theta * ts)
+            db = -3.0 * ts * np.exp(-0.5 * theta * ts)
+            return _sim({'time': ts, 'A': a_vals, 'B': b_vals}, suffix='s'), da, db
+
+        th0, s0, eps = 0.7, 1.3, 1e-6
+        sim0, da0, db0 = eval_sim(th0)
+        sim_p, _, _ = eval_sim(th0 + eps)
+        sim_m, _, _ = eval_sim(th0 - eps)
+
+        def raw_sens(_m, _suf, obs, row):
+            return np.array([da0[row] if obs == 'A' else db0[row], 0.0])
+
+        for sign in ('<', '<=', '>', '>='):
+            for t1, t2 in ((0.0, 4.0), (4.0, 0.0), (1.0, 3.0), (3.0, 1.0), (2.0, 2.0)):
+                for family, kwargs in (
+                    ('logit', dict(weight=None, scale=1.0)),
+                    ('probit', dict(weight=None, pmin=0.05, pmax=0.95, tolerance=1.0)),
+                ):
+                    con = constraint.SplitAtConstraint(
+                        'A', 'time', t1, sign, 'B', 'time', t2, 'm', 's', **kwargs
+                    )
+                    con.bind_scale_param('s')
+                    grad = con.penalty_gradient(
+                        sim0, raw_sens, {'theta': 0, 's': 1}, 2,
+                        pset_values={'theta': th0, 's': s0},
+                    )
+                    fd_th = (
+                        con.penalty(sim_p, {'theta': th0 + eps, 's': s0})
+                        - con.penalty(sim_m, {'theta': th0 - eps, 's': s0})
+                    ) / (2.0 * eps)
+                    fd_s = (
+                        con.penalty(sim0, {'theta': th0, 's': s0 + eps})
+                        - con.penalty(sim0, {'theta': th0, 's': s0 - eps})
+                    ) / (2.0 * eps)
+                    assert np.allclose(grad, [fd_th, fd_s], rtol=1e-5, atol=1e-7), (
+                        f'Mismatch for {family} {sign} t1={t1} t2={t2}: {grad} vs {[fd_th, fd_s]}'
+                    )
+
+    def test_direct_pass_objective_rejects_nan_constraint_penalty(self):
+        """DirectPassObjective.evaluate_multiple returns None when any constraint penalty is
+        NaN (all-NaN window or condition column) and sums finite penalties otherwise."""
+        dpo = DirectPassObjective()
+
+        sim_ok = _sim({'time': [0.0, 1.0], 'score': [1.5, 2.0], 'A': [8.0, 9.0]}, suffix='s')
+        cs_ok = constraint.ConstraintSet('m', 's')
+        cs_ok.constraints.append(constraint.AlwaysConstraint('A', '<', 5.0, 'm', 's', weight=2.0))
+        assert dpo.evaluate_multiple(sim_ok, {}, PSet([]), [cs_ok]) == pytest.approx(1.5 + 8.0)
+
+        sim_nan_obs = _sim({'time': [0.0, 1.0], 'score': [1.5, 2.0], 'A': [np.nan, np.nan]}, suffix='s')
+        assert dpo.evaluate_multiple(sim_nan_obs, {}, PSet([]), [cs_ok]) is None
+
+        sim_nan_cond = _sim(
+            {'time': [0.0, 1.0], 'score': [1.5, 2.0], 'A': [8.0, 9.0], 'C': [np.nan, np.nan]},
+            suffix='s',
+        )
+        cs_cond = constraint.ConstraintSet('m', 's')
+        cs_cond.constraints.append(
+            constraint.AtConstraint('A', '<', 5.0, 'm', 's', weight=2.0, atvar='C', atval=3.0)
+        )
+        assert dpo.evaluate_multiple(sim_nan_cond, {}, PSet([]), [cs_cond]) is None
+
+    def test_edition1_mutant_and_cross_suffix_between_time_range_checks(self, tmp_path):
+        """Edition-1 mutant constraints refuse out-of-range times at load (home and dotted),
+        while a cross-suffix between window on distinct suffixes is checked per suffix without
+        treating differing values as an inverted single-suffix window."""
+        d1 = tmp_path / 'ed1_mut_home'
+        d1.mkdir()
+        with pytest.raises(PybnfError, match=r'tc_mut.*8|time=8'):
+            _build_conf(
+                d1,
+                [
+                    'edition = 1',
+                    'output_dir = out',
+                    'sbml_backend = bngsim',
+                    'fit_type = de',
+                    'population_size = 4',
+                    'max_iterations = 1',
+                    'objfunc = sos',
+                    'model = decay.xml : tc.prop',
+                    'time_course = model:decay, time:5, step:1, suffix:tc',
+                    'mutant = decay _mut k*2 : tc_mut.prop',
+                    'uniform_var = k 0.1 2.0',
+                ],
+                {
+                    'decay.xml': _DECAY_SBML,
+                    'tc.prop': 'A < 5 at time=2 weight 1\n',
+                    'tc_mut.prop': 'A < 5 at time=8 weight 1\n',
+                },
+            )
+
+        d2 = tmp_path / 'ed1_mut_dotted'
+        d2.mkdir()
+        with pytest.raises(PybnfError, match=r'tc_mut.*8|time=8'):
+            _build_conf(
+                d2,
+                [
+                    'edition = 1',
+                    'output_dir = out',
+                    'sbml_backend = bngsim',
+                    'fit_type = de',
+                    'population_size = 4',
+                    'max_iterations = 1',
+                    'objfunc = sos',
+                    'model = decay.xml : tc.prop',
+                    'time_course = model:decay, time:5, step:1, suffix:tc',
+                    'mutant = decay _mut k*2 : tc_mut.prop',
+                    'uniform_var = k 0.1 2.0',
+                ],
+                {
+                    'decay.xml': _DECAY_SBML,
+                    'tc.prop': 'tc_mut.A < 5 at tc_mut.time=8 weight 1\n',
+                    'tc_mut.prop': 'A < 5 at time=2 weight 1\n',
+                },
+            )
+
+        d3 = tmp_path / 'cross_suffix_between_ok'
+        d3.mkdir()
+        _build_conf(
+            d3,
+            [
+                'edition = 2',
+                'output_dir = out',
+                'sbml_backend = bngsim',
+                'job_type = de',
+                'population_size = 4',
+                'max_iterations = 1',
+                'objective = sos',
+                'model: decay.xml',
+                'experiment: e1, data: e1.prop, t_end: 5, n_steps: 5',
+                'experiment: e2, data: e2.prop, t_end: 5, n_steps: 5',
+                'uniform_var = k 0.1 2.0',
+            ],
+            {
+                'decay.xml': _DECAY_SBML,
+                'e1.prop': 'e1.A < 5 between e1.time=4, e2.time=2 weight 1\n',
+                'e2.prop': 'A < 20 at time=1 weight 1\n',
+            },
+        )
+
+        d4 = tmp_path / 'cross_suffix_between_oor'
+        d4.mkdir()
+        with pytest.raises(PybnfError, match=r'time=8'):
+            _build_conf(
+                d4,
+                [
+                    'edition = 2',
+                    'output_dir = out',
+                    'sbml_backend = bngsim',
+                    'job_type = de',
+                    'population_size = 4',
+                    'max_iterations = 1',
+                    'objective = sos',
+                    'model: decay.xml',
+                    'experiment: e1, data: e1.prop, t_end: 5, n_steps: 5',
+                    'experiment: e2, data: e2.prop, t_end: 5, n_steps: 5',
+                    'uniform_var = k 0.1 2.0',
+                ],
+                {
+                    'decay.xml': _DECAY_SBML,
+                    'e1.prop': 'e1.A < 5 between e1.time=4, e2.time=8 weight 1\n',
+                    'e2.prop': 'A < 20 at time=1 weight 1\n',
+                },
+            )
+
+    @pytest.mark.parametrize(
+        'label,extra_lines',
+        [
+            (
+                'ed1_peak',
+                [
+                    'edition = 1',
+                    'fit_type = de',
+                    'objfunc = sos',
+                    'model = decay.xml : c.prop',
+                    'time_course = model:decay, time:5, step:1, suffix:c',
+                    'normalization = peak',
+                ],
+            ),
+            (
+                'ed2_scale',
+                [
+                    'edition = 2',
+                    'job_type = de',
+                    'objective = sos',
+                    'model: decay.xml',
+                    'experiment: c, data: c.prop, t_end: 5, n_steps: 5',
+                    'normalization = scale',
+                ],
+            ),
+            (
+                'ed2_floor',
+                [
+                    'edition = 2',
+                    'job_type = de',
+                    'objective = sos',
+                    'model: decay.xml',
+                    'experiment: c, data: c.prop, t_end: 5, n_steps: 5',
+                    'normalization = floor 0.05',
+                ],
+            ),
+        ],
+    )
+    def test_whole_fit_normalization_refused_without_exp_across_editions(
+        self, tmp_path, label, extra_lines
+    ):
+        d = tmp_path / label
+        d.mkdir()
+        with pytest.raises(PybnfError, match=r'no measured \.exp'):
+            _build_conf(
+                d,
+                [
+                    'output_dir = out',
+                    'sbml_backend = bngsim',
+                    'population_size = 4',
+                    'max_iterations = 1',
+                    'uniform_var = k 0.1 2.0',
+                ]
+                + extra_lines,
+                {'decay.xml': _DECAY_SBML, 'c.prop': 'A < 2 at time=5 weight 1\n'},
+            )
+
+    def test_multimodel_mixed_exp_and_constraint_only_lbfgs_gradient_matches_fd(self, tmp_path):
+        """A two-model fit where model 1 has .exp measurements and model 2 is constraint-only
+        routes both models cleanly and assembles gradients matching central finite differences."""
+        conf = _build_conf(
+            tmp_path,
+            [
+                'edition = 2',
+                'output_dir = out',
+                'sbml_backend = bngsim',
+                'job_type = lbfgs',
+                'population_size = 1',
+                'max_iterations = 5',
+                'objective = sos',
+                'model: m1.xml',
+                'model: m2.xml',
+                'experiment: e1, model: m1.xml, data: e1.exp',
+                'experiment: e2, model: m2.xml, data: e2.prop, t_end: 5, n_steps: 10',
+                'uniform_var = k 0.1 2.0',
+            ],
+            {
+                'm1.xml': _DECAY_SBML,
+                'm2.xml': _DECAY_SBML,
+                'e1.exp': '# time A\n0 10\n2 3.67879441\n',
+                'e2.prop': 'A < 2 at time=5 logit scale 0.5\n',
+            },
+        )
+        alg = LBFGSAlgorithm(conf)
+        alg._setup_gradient_path()
+        assert set(alg._routings.keys()) == {('m1', 'e1'), ('m2', 'e2')}
+
+        def eval_at(k_val):
+            p = PSet([v.set_value(k_val) for v in conf.variables])
+            simdata = {
+                m.name: m.copy_with_param_set(p).execute(str(tmp_path), m.name, None)
+                for m in alg.model_list
+            }
+            score = conf.obj.evaluate_multiple(simdata, conf.exp_data, p, conf.constraints)
+            return p, simdata, score
+
+        k0, eps = 0.5, 1e-6
+        p0, sd0, s0 = eval_at(k0)
+        res = core.Result(p0, sd0, 'r0')
+        res.score = s0
+        grad_res = alg.gradient_at(res)
+        assert not grad_res.least_squares_exact
+
+        _, _, sp = eval_at(k0 + eps)
+        _, _, sm = eval_at(k0 - eps)
+        fd = (sp - sm) / (2.0 * eps)
+        assert grad_res.gradient[0] == pytest.approx(fd, rel=1e-4, abs=1e-6)
+
