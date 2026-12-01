@@ -213,6 +213,7 @@ class TestAtFirstAndLastRow887:
                 curv = c.penalty_curvature(sim, raw_sens, {}, n_param)
                 assert curv[0, 0] > 0.0
 
+    @pytest.mark.bionetgen
     def test_end_to_end_signaling_pulse_check(self, tmp_path, capsys):
         src = Path('examples/tutorial/46_model_checking/signaling_pulse.bngl')
         bngl = src.read_text().replace('R()    0', 'R()    20')
@@ -332,6 +333,7 @@ class TestBetweenAdjacentStep888:
         assert g[3] == 0.0
         assert g[2] > 0.0
 
+    @pytest.mark.bionetgen
     def test_end_to_end_signaling_pulse_coarse_grid(self, tmp_path, capsys):
         src = Path('examples/tutorial/46_model_checking/signaling_pulse.bngl')
         conf = _build_conf(
@@ -526,6 +528,7 @@ class TestConstraintNaN890:
         dp = objective.DirectPassObjective()
         assert dp.evaluate_multiple(sim_dp, {'m': {}}, PSet([]), [cs_nan]) is None
 
+    @pytest.mark.bionetgen
     def test_end_to_end_zero_over_zero_fraction_check(self, tmp_path, capsys):
         bngl = """\
 begin model
@@ -630,6 +633,8 @@ class TestSplitAtStaticGradient891:
             fd = _fd_cell_gradient(c, cols_viol, ['A', 'B'])
             np.testing.assert_allclose(g, fd, rtol=1e-5, atol=1e-7, err_msg=line)
 
+    @pytest.mark.bngsim
+    @pytest.mark.bionetgen
     def test_end_to_end_lbfgs_split_at_both_time_orders(self, tmp_path):
         ab_bngl = """\
 begin model
@@ -872,7 +877,14 @@ end
                 skip_bng_check=True,
             )
 
-    def test_load_time_refusal_sbml_backends(self, tmp_path):
+    @pytest.mark.parametrize(
+        'backend',
+        [
+            pytest.param('roadrunner', marks=pytest.mark.roadrunner),
+            pytest.param('bngsim', marks=pytest.mark.bngsim_sbml),
+        ],
+    )
+    def test_load_time_refusal_sbml_backends(self, tmp_path, backend):
         sbml_xml = """\
 <?xml version="1.0" encoding="UTF-8"?>
 <sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
@@ -889,22 +901,22 @@ end
   </model>
 </sbml>
 """
-        for backend in ('roadrunner', 'bngsim'):
-            with pytest.raises(PybnfError, match=r't_end=5'):
-                _build_conf(
-                    tmp_path,
-                    conf_lines=[
-                        'edition = 2',
-                        'model: decay.xml',
-                        f'sbml_backend = {backend}',
-                        'job_type = check',
-                        'objective = sos',
-                        'experiment: qual, data: late.prop, t_end: 5, n_steps: 10',
-                        'output_dir = out',
-                    ],
-                    files={'decay.xml': sbml_xml, 'late.prop': 'A > 10 at time=8\n'},
-                )
+        with pytest.raises(PybnfError, match=r't_end=5'):
+            _build_conf(
+                tmp_path,
+                conf_lines=[
+                    'edition = 2',
+                    'model: decay.xml',
+                    f'sbml_backend = {backend}',
+                    'job_type = check',
+                    'objective = sos',
+                    'experiment: qual, data: late.prop, t_end: 5, n_steps: 10',
+                    'output_dir = out',
+                ],
+                files={'decay.xml': sbml_xml, 'late.prop': 'A > 10 at time=8\n'},
+            )
 
+    @pytest.mark.bngsim_antimony
     def test_load_time_refusal_antimony_backend(self, tmp_path):
         pytest.importorskip('antimony')
         with pytest.raises(PybnfError, match=r't_end=5'):
@@ -962,6 +974,7 @@ end
             with pytest.raises(DataMismatchError):
                 cs.total_penalty(sim)
 
+    @pytest.mark.bionetgen
     def test_dynamic_t_end_refused_at_scoring_time_end_to_end(self, tmp_path):
         # stop_if stops the ODE early (Obs_A decays from 100 below 50 around t=1.4), so
         # kept_outputs cannot know the final time at load; scoring must stop with
@@ -1036,6 +1049,8 @@ end actions
 # =============================================================================
 
 
+@pytest.mark.bngsim
+@pytest.mark.bionetgen
 class TestConstraintOnlyGradientRouting977:
     """Constraint-only experiments must receive routings and ``set_scored_suffixes`` on the
     gradient path, and ``qualitative_scale = fit s`` must not spam non-model parameter warnings."""
@@ -1229,7 +1244,13 @@ class TestConstraintEdgeCasesAndInteractions:
 </sbml>
 """
 
-    @pytest.mark.parametrize('backend', ['roadrunner', 'bngsim'])
+    @pytest.mark.parametrize(
+        'backend',
+        [
+            pytest.param('roadrunner', marks=pytest.mark.roadrunner),
+            pytest.param('bngsim', marks=pytest.mark.bngsim_sbml),
+        ],
+    )
     def test_sbml_species_ic_param_scan_uses_suffix_0_indvar(self, tmp_path, backend):
         # Scanning species A names the indvar column `A_0`, while `A` stays an output observable.
         # Valid observable condition `at A=200` must load; out-of-range `at A_0=200` must refuse.
@@ -1436,6 +1457,7 @@ end actions
             with pytest.raises(PybnfError):
                 constraint.AlwaysConstraint('A', '<', 5.0, 'm', 'tc', **kwargs)
 
+    @pytest.mark.bngsim_sbml
     def test_whole_fit_normalization_on_constraint_only_fit_is_refused(self, tmp_path):
         with pytest.raises(PybnfError, match=r'normalization.*measured \.exp'):
             _build_conf(

@@ -153,6 +153,10 @@ class BngsimSegmentBackend(SegmentBackend):
             engine, sim = self._context(pset, lane)
             own_seed = self._lane_seeds.get(lane)
             self.n_simulations += 1
+        # Reset before applying a knot override so a prior segment's run() does not leave the
+        # engine flagged as carried-over when save_concentrations() snapshots the knot baseline
+        # (bngsim >= 0.18 rejects sensitivity runs from a carried-over snapshot).
+        engine.reset()
         if initial_state:
             for name, value in initial_state.items():
                 if not self.model._set_engine_value_if_present(engine, name, float(value)):
@@ -163,7 +167,7 @@ class BngsimSegmentBackend(SegmentBackend):
             engine.save_concentrations()
             with self._lock:
                 self._lane_knotted.add(lane)
-        engine.reset()
+            engine.reset()
         # The reset drops every initial-condition declaration, so say again what this start
         # depends on (pybnf._bngsim_seeding). A knot is an auxiliary variable of the
         # transcription, not a function of the model's parameters: nothing is seeded, whatever

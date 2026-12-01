@@ -249,6 +249,7 @@ class TestNaNScaleParamAndOptimizers:
             g = c.penalty_gradient(sim, raw_sens, index, 2, pset_values=pset_vals)
             assert np.all(np.isnan(g))
 
+    @pytest.mark.bngsim_sbml
     def test_all_nan_constraint_scores_inf_in_lbfgs_and_gntr(self, tmp_path):
         pp_nan = 'import numpy as np\ndef postprocess(d):\n    d.data[:, 1] = np.nan\n    return d\n'
         for job_type, cls in (('lbfgs', LBFGSAlgorithm), ('gntr', GNTRAlgorithm)):
@@ -376,6 +377,7 @@ class TestTimeRangeSiblings1048:
                 skip_bng=True,
             )
 
+    @pytest.mark.bngsim_sbml
     @pytest.mark.parametrize('job_type, alg_cls', [('de', DifferentialEvolution), ('lbfgs', LBFGSAlgorithm)])
     def test_postprocess_shortened_range_stops_worker_and_master_scoring(self, tmp_path, job_type, alg_cls):
         pp_short = 'def postprocess(d):\n    d.data[:, 0] = d.data[:, 0] * 0.5\n    return d\n'
@@ -406,6 +408,7 @@ class TestTimeRangeSiblings1048:
             _run_alg(tmp_path, alg_cls, conf)
 
 
+@pytest.mark.bngsim_sbml
 class TestConstraintOnlyGradientSiblings977:
     @pytest.mark.parametrize('job_type, alg_cls', [('lbfgs', LBFGSAlgorithm), ('gntr', GNTRAlgorithm)])
     def test_multimodel_cross_suffix_constraint_only_converges(self, tmp_path, job_type, alg_cls):
@@ -616,6 +619,7 @@ class TestAdditionalAdversarialSiblings:
         )
         assert dpo.evaluate_multiple(sim_nan_cond, {}, PSet([]), [cs_cond]) is None
 
+    @pytest.mark.bngsim_sbml
     def test_edition1_mutant_and_cross_suffix_between_time_range_checks(self, tmp_path):
         """Edition-1 mutant constraints refuse out-of-range times at load (home and dotted),
         while a cross-suffix between window on distinct suffixes is checked per suffix without
@@ -719,6 +723,7 @@ class TestAdditionalAdversarialSiblings:
                 },
             )
 
+    @pytest.mark.bngsim_sbml
     @pytest.mark.parametrize(
         'label,extra_lines',
         [
@@ -776,6 +781,7 @@ class TestAdditionalAdversarialSiblings:
                 {'decay.xml': _DECAY_SBML, 'c.prop': 'A < 2 at time=5 weight 1\n'},
             )
 
+    @pytest.mark.bngsim_sbml
     def test_multimodel_mixed_exp_and_constraint_only_lbfgs_gradient_matches_fd(self, tmp_path):
         """A two-model fit where model 1 has .exp measurements and model 2 is constraint-only
         routes both models cleanly and assembles gradients matching central finite differences."""
