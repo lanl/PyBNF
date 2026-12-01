@@ -406,14 +406,20 @@ def test_am_needs_a_draw_after_burn_in_plus_adaptive(tmp_path, monkeypatch):
                                         'adaptive = 15', 'sample_every = 10', window=False))
 
 
-@pytest.mark.parametrize('job_type', ['dream', 'mh'])
-def test_a_negative_burn_in_cannot_count_iteration_zero(tmp_path, monkeypatch, job_type):
-    """Iterations run from 1, so with max_iterations = 5 and sample_every = 10 nothing is
-    recorded, whatever burn_in is (review F3)."""
-    error = _refusal(tmp_path, monkeypatch, _lines(job_type, 'max_iterations = 5',
-                                                   'burn_in = -1', 'sample_every = 10',
-                                                   window=False))
-    assert 'No iteration from 1 to max_iterations (5)' in error.message
+@pytest.mark.parametrize('key', ['burn_in', 'adaptive'])
+@pytest.mark.parametrize('job_type', ['am', 'dream', 'mh'])
+def test_a_negative_iteration_count_is_refused(tmp_path, monkeypatch, job_type, key):
+    """A negative burn_in let "iteration" 0 count as a draw (review F3), and a negative burn_in
+    or adaptive misplaces where am's combined_params.txt begins (review 3, finding 5). adaptive
+    is a window only for am."""
+    lines = _lines(job_type, 'max_iterations = 16', 'sample_every = 9', window=False)
+    lines += ['burn_in = -1', 'adaptive = 5'] if key == 'burn_in' else ['burn_in = 1',
+                                                                        'adaptive = -1']
+    if key == 'adaptive' and job_type != 'am':
+        _load(tmp_path, monkeypatch, lines)
+        return
+    error = _refusal(tmp_path, monkeypatch, lines)
+    assert error.log_message == '%s must be 0 or more, got -1' % key
 
 
 @pytest.mark.parametrize('job_type', NON_TEMPERING)
@@ -475,13 +481,54 @@ def _backup_of_an_unchecked_run(tmp_path, monkeypatch, lines):
 
 
 def test_a_resume_that_would_record_nothing_is_refused_until_iterations_are_added(tmp_path,
-                                                                                 monkeypatch):
+                                                                                 monkeypatch,
+                                                                                 capsys):
     """burn_in = 10, max_iterations = 9: the resumed run would end empty, so -r alone is
     refused; -r 41 makes it a 50-iteration run, which records iterations 11..50."""
     resume = _backup_of_an_unchecked_run(tmp_path, monkeypatch, _lines(
         'dream', 'max_iterations = 9', 'burn_in = 10', 'sample_every = 1', window=False))
     assert resume() == 1
+    # The settings are the pickled run's, so the message points at -r N, not at the file.
+    said = capsys.readouterr().out
+    assert 'Resume with -r N to add N iterations' in said
+    assert 'lower burn_in' not in said
     assert resume('41') == 0
     rows = [line for line in open(tmp_path / 'out' / 'Results' / 'samples.txt')
             if not line.startswith('#')]
     assert len(rows) == 4 * 40                                # iterations 11..50, four chains
+
+
+# =============================================================================================
+# Review round 3
+# =============================================================================================
+
+def test_a_run_stopped_before_its_first_draw_ends_with_an_error(tmp_path, monkeypatch):
+    """The start check and the R-hat rule keep an accepted run from ending empty in the normal
+    course, but the wall-time budget (wall_time_fit) can stop one before its first draw. That
+    run wrote "Fitting complete" over an empty samples.txt; now it ends with an error, after the
+    usual files (stop_reason.txt among them) are written."""
+    from pybnf.budget import FitBudget
+    from pybnf.pybnf import _create_algorithm
+    H.install(monkeypatch)
+    alg = _create_algorithm(_load(tmp_path, monkeypatch, _lines('dream')))
+    alg.budget = FitBudget(10.0, elapsed=11.0)                    # spent before the run starts
+    with pytest.raises(printing.PybnfError) as info:
+        H.drive(alg)
+    assert info.value.log_message == 'the run ended with no recorded draw'
+    assert 'after burn_in (20)' in info.value.message
+    assert (tmp_path / 'out' / 'Results' / 'stop_reason.txt').exists()
+    rows = [line for line in open(tmp_path / 'out' / 'Results' / 'samples.txt')
+            if not line.startswith('#')]
+    assert rows == []
+
+
+def test_a_run_that_records_draws_ends_normally(tmp_path, monkeypatch):
+    """The end-of-run check is silent when samples.txt has a draw: iterations 21..40 of the
+    standard window, four chains."""
+    from pybnf.pybnf import _create_algorithm
+    H.install(monkeypatch)
+    alg = _create_algorithm(_load(tmp_path, monkeypatch, _lines('mh')))
+    H.drive(alg)
+    rows = [line for line in open(tmp_path / 'out' / 'Results' / 'samples.txt')
+            if not line.startswith('#')]
+    assert len(rows) == 4 * 20

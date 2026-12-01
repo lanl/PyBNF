@@ -698,10 +698,16 @@ def main():
         continue_file = _resolve_continue_file(config, cmdline_args)
         if continue_file:
             # Restart the loaded algorithm
-            alg, pending, config = _load_resumed_algorithm(continue_file, cmdline_args)
+            resumed, pending, config = _load_resumed_algorithm(continue_file, cmdline_args)
             # What would make the rest of a resumed sampler run wrong or empty is refused here,
-            # with the max_iterations -r N gives it (#860, #921); how it started is not rechecked.
-            config.check_sampler_run_settings(resumed=True, max_iterations=alg.max_iterations)
+            # with the max_iterations -r N gives it (#860, #921); how it started is not
+            # rechecked. A backup made during the refine holds the refiner, whose sampling is
+            # over, so there is nothing of the sampler's left to check. alg is bound only after
+            # the check, so a refused resume does not run cleanup into the run it refused.
+            if not resumed.refine:
+                config.check_sampler_run_settings(resumed=True,
+                                                  max_iterations=resumed.max_iterations)
+            alg = resumed
             _apply_cluster_flags(config, cmdline_args)
         else:
             # Fresh run: refuse what this job type cannot write, and sampler settings that

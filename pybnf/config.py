@@ -4482,9 +4482,21 @@ class Configuration:
         # Imported here: the samplers package imports this module.
         from .algorithms.samplers.base import BETA_READERS
         if fit_type not in BETA_READERS:
-            self._refuse_unread_beta(fit_type, BETA_READERS)
+            self._refuse_unread_beta(fit_type, BETA_READERS, resumed)
 
-        entry.cls.check_run_budget(self.config, max_iterations)
+        try:
+            entry.cls.check_run_budget(self.config, max_iterations)
+        except PybnfError as error:
+            if not resumed:
+                raise
+            # A resumed run keeps the settings it was pickled with; the config file is not read
+            # for them, so its hints ("lower burn_in") cannot be followed. -r N can.
+            raise PybnfError(
+                'cannot resume: ' + error.log_message,
+                error.message.split('\n  -> ')[0],
+                ["A resumed run keeps the settings it was started with; the config file is not "
+                 "read for them, so editing it does not change them.",
+                 "Resume with -r N to add N iterations, or start a fresh run."]) from None
         if resumed:
             return
 
@@ -4525,26 +4537,33 @@ class Configuration:
                 "Remove the 'bootstrap' line and use the credible intervals the sampler writes, "
                 "or bootstrap a fit with an optimizer job_type.")
 
-    def _refuse_unread_beta(self, fit_type, readers):
-        """Refuse beta / beta_range on a sampler that does not temper (#860)."""
+    def _refuse_unread_beta(self, fit_type, readers, resumed=False):
+        """Refuse beta / beta_range on a sampler that does not temper (#860). A resumed run's
+        settings are the pickled ones, so its message says so rather than blaming the file."""
         readers = ' and '.join(sorted(readers))
+        source = 'The run being resumed was started with' if resumed else 'This config file sets'
+        resume_hint = ("A resumed run keeps the settings it was started with, and the config "
+                       "file is not read for them, so it cannot be continued with beta "
+                       "honoured. Start a fresh run instead.")
         if self.config.get('beta_range') is not None:
             raise PybnfError(
                 f"'beta_range' is not read by job_type = {fit_type}",
-                f"This config file sets 'beta_range', but job_type = {fit_type} does not "
+                f"{source} 'beta_range', but job_type = {fit_type} does not "
                 f"temper its target: it samples the beta = 1 posterior whatever beta is "
                 f"set to. Only {readers} read beta.",
+                resume_hint if resumed else
                 "Remove the 'beta_range' line, or use job_type = pt for a tempered ladder.")
         beta = [float(b) for b in self.config.get('beta') or [1.0]]
         if beta != [1.0]:
             values = ' '.join('%g' % b for b in beta)
             raise PybnfError(
                 f"'beta' is not read by job_type = {fit_type}",
-                f"This config file sets 'beta = {values}', but job_type = {fit_type} does "
+                f"{source} 'beta = {values}', but job_type = {fit_type} does "
                 f"not temper its target: it samples the beta = 1 posterior whatever beta "
                 f"is set to. Only {readers} read beta"
                 + (f", and a list of {len(beta)} betas set population_size to {len(beta)}."
                    if len(beta) > 1 else "."),
+                resume_hint if resumed else
                 "Remove the 'beta' line, or use job_type = mh to sample the tempered "
                 "posterior.")
 

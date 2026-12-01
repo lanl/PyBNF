@@ -15,6 +15,7 @@ from ... import diagnostics
 
 import json
 import logging
+import os
 import numpy as np
 from pathlib import Path
 from pydantic import Field
@@ -289,7 +290,15 @@ class BayesianAlgorithm(Algorithm):
                 f"sample_every must be at least 1, got {sample_every}",
                 f"job_type = {fit_type} records a draw every 'sample_every' iterations, so "
                 f"'sample_every' must be a positive whole number.")
-        for n, (label, after, record, empty) in enumerate(cls.recording_windows(conf)):
+        windows = cls.recording_windows(conf)
+        for key in dict.fromkeys(k for label, *_ in windows for k in label.split(' + ')):
+            if conf[key] < 0:
+                raise PybnfError(
+                    f"{key} must be 0 or more, got {conf[key]}",
+                    f"'{key}' counts iterations of job_type = {fit_type}, so it cannot be "
+                    f"negative. A negative value also misplaces where each record of the draws "
+                    f"begins (review 3 of #921).")
+        for n, (label, after, record, empty) in enumerate(windows):
             keys = label.split(' + ')
             defaults = ("If the config file does not set %s, %s 10000."
                         % (' or '.join(keys), 'it is' if len(keys) == 1 else 'each is'))
@@ -302,20 +311,45 @@ class BayesianAlgorithm(Algorithm):
                     hint=f"job_type = {fit_type} records draws into {record} only after the "
                          f"first {label} iterations. {defaults} Raise max_iterations or lower "
                          f"{lower}.")
-            # The last iteration that is a multiple of sample_every. It records a draw if it is
-            # an iteration at all (>= 1; burn_in may be negative) and comes after the window
-            # opens.
+            # The last iteration that is a multiple of sample_every records a draw if it comes
+            # after the window opens (after >= 0, so this also rules out "iteration" 0).
             last_sampled = (max_iterations // sample_every) * sample_every
-            if last_sampled < 1 or last_sampled <= after:
+            if last_sampled <= after:
                 raise PybnfError(
                     "no iteration of this run records a sample" if n == 0 else
                     f"no iteration of this run records a draw into {record}",
                     f"job_type = {fit_type} records a draw into {record} at each iteration "
                     f"after {label} ({after}) that is a multiple of sample_every "
-                    f"({sample_every}). No iteration from {max(after + 1, 1)} to "
+                    f"({sample_every}). No iteration from {after + 1} to "
                     f"max_iterations ({max_iterations}) is a multiple of {sample_every}, so "
                     f"{empty}.",
                     f"Raise max_iterations, or lower {lower} or sample_every.")
+
+    def _finalize_run(self, client=None):
+        """The shared end of a fit, then a refusal if samples.txt got no draw (#921).
+
+        check_run_budget makes a run that cannot record a draw impossible to start, and
+        check_convergence keeps an R-hat stop from coming first, but a run can still stop
+        early for another reason, such as the wall-time budget (wall_time_fit). Finishing such
+        a run with "Fitting complete" and an empty samples.txt is the end state #921 is about,
+        so it ends with an error instead, after the usual artifacts are written.
+        """
+        super()._finalize_run(client)
+        if self.samples_file is None or not os.path.exists(self.samples_file):
+            return
+        with open(self.samples_file) as f:
+            recorded = any(line.strip() and not line.startswith('#') for line in f)
+        if not recorded:
+            labels = ', '.join('%s (%d)' % (label, after)
+                               for label, after, *_ in self.recording_windows(self.config.config))
+            raise PybnfError(
+                'the run ended with no recorded draw',
+                f"The run stopped at iteration {min(self.iteration)} of {self.max_iterations}"
+                f" ({self.stop_reason or 'the sampler stopped'}) before any iteration recorded a "
+                f"draw into samples.txt, which happens after {labels} at every multiple of "
+                f"sample_every ({self.sample_every}). Its samples.txt, histograms and credible "
+                f"intervals are empty.",
+                "Give the run more time (wall_time_fit), or lower burn_in or sample_every.")
 
     def _has_recorded_a_draw(self, iteration):
         """Whether iterations up to ``iteration`` put a draw into every record."""
