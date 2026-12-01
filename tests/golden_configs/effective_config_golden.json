@@ -4947,7 +4947,7 @@
    ],
    [
     "max_iterations",
-    10
+    30000
    ],
    [
     "min_objective",
@@ -8251,7 +8251,7 @@
    ],
    [
     "max_iterations",
-    10
+    200
    ],
    [
     "min_objective",
@@ -11208,7 +11208,7 @@
    ],
    [
     "max_iterations",
-    10
+    20000
    ],
    [
     "min_objective",
@@ -11601,7 +11601,7 @@
    ],
    [
     "max_iterations",
-    10
+    20000
    ],
    [
     "min_objective",

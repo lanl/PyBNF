@@ -258,8 +258,12 @@ def test_unconfigured_sampler_still_synthesizes_and_loads(bench, sampler):
 def test_cli_override_is_applied():
     bench_dir = str(_BENCH / 'gaussian_d10')
     cfg = _build_effective(bench_dir, rb.synthesize_conf(
-        bench_dir, 'dream', 'runs/_t/output/', cli_overrides={'max_iterations': 50}))
+        bench_dir, 'dream', 'runs/_t/output/',
+        # burn_in too: a 50-iteration run under the benchmark's burn_in of 3000 records no
+        # draw, and is refused when it loads (#921)
+        cli_overrides={'max_iterations': 50, 'burn_in': 10}))
     assert cfg['max_iterations'] == 50
+    assert cfg['burn_in'] == 10
 
 
 def test_every_benchmark_has_a_target_conf():

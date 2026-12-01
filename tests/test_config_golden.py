@@ -321,6 +321,8 @@ max_iterations = 10
 wall_time_sim = 0
 """,
     # --- samplers (preprocessing-heavy) ---
+    # Each sampler case's max_iterations leaves an iteration after burn_in (default 10000)
+    # that is a multiple of sample_every; a run that can record no draw is refused (#921).
     'matrix/mh': """
 model = gaussian.target : target.exp
 objfunc = direct_pass
@@ -328,7 +330,7 @@ fit_type = mh
 uniform_var = p1 -10 10
 uniform_var = p2 -10 10
 population_size = 10
-max_iterations = 10
+max_iterations = 200
 step_size = 0.4
 burn_in = 100
 sample_every = 5
@@ -341,7 +343,7 @@ fit_type = pt
 uniform_var = p1 -10 10
 uniform_var = p2 -10 10
 population_size = 4
-max_iterations = 10
+max_iterations = 20000
 reps_per_beta = 2
 beta_range = 0.1 1
 exchange_every = 5
@@ -354,7 +356,7 @@ fit_type = pt
 uniform_var = p1 -10 10
 uniform_var = p2 -10 10
 population_size = 6
-max_iterations = 10
+max_iterations = 20000
 beta = 0.5 0.75 1.0
 wall_time_sim = 0
 """,
@@ -377,7 +379,7 @@ fit_type = am
 uniform_var = p1 -10 10
 uniform_var = p2 -10 10
 population_size = 10
-max_iterations = 10
+max_iterations = 30000
 step_size = 0.5
 adaptive = 1000
 wall_time_sim = 0
