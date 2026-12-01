@@ -98,6 +98,15 @@ class StageResult:
                                                    self.outer.stop_reason)
 
 
+#: How a stage's stop reason reads in a summary, where the code is not already a phrase.
+_STOP_PHRASES = {
+    'solver_stopped': "stopped on its inner solver's own test",
+    'max_outer': 'ran out of outer iterations',
+    'penalty_ceiling': 'reached the penalty ceiling',
+    'inner_failed': 'could not be evaluated',
+}
+
+
 class HomotopyResult:
     """What a whole ladder produced."""
 
@@ -139,8 +148,8 @@ class HomotopyResult:
         outer = self.stages[-1].outer
         if outer.converged:
             return '%s converged' % self.stages[-1].name
-        return '%s %s at optimality %.3g' % (self.stages[-1].name, outer.stop_reason,
-                                             outer.optimality)
+        how = _STOP_PHRASES.get(outer.stop_reason, outer.stop_reason)
+        return '%s %s at optimality %.3g' % (self.stages[-1].name, how, outer.optimality)
 
     def summary(self):
         """One line for the run log. It names how the last stage ended, because "completed"

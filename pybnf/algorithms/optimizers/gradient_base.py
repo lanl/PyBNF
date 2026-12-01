@@ -456,13 +456,24 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
 
     def _require_sensitivity_backend(self):
         """Refuse a model whose backend has no forward-sensitivity hooks."""
-        for model in self.model_list:
+        self.check_models(self.model_list, self.config)
+
+    @classmethod
+    def check_models(cls, models, config):
+        """Refuse a model, as the fit (or the fit this one refines) sets its models up, whose
+        backend has no forward-sensitivity hooks: a model ``bngl_backend = auto`` sent to
+        BNG2.pl, a RoadRunner SBML model. :meth:`Algorithm._check_refiner_against_models` asks
+        this of a refiner before the search it polishes, which hands the refiner these models;
+        asked when the refiner was built, it came after that whole search."""
+        key = ('job_type' if config.config.get('fit_type') == cls.fit_type
+               else 'refine_method')
+        for model in models:
             if not hasattr(model, 'enable_output_sensitivities'):
                 raise PybnfError(
-                    "Gradient-based fitting (job_type = %s) requires the bngsim "
+                    "Gradient-based fitting (%s = %s) requires the bngsim "
                     "backend's forward sensitivities, but model '%s' uses a backend "
                     "that does not provide them." % (
-                        self._fit_type_label(), getattr(model, 'name', '?')),
+                        key, cls.fit_type, getattr(model, 'name', '?')),
                     hint=["Simulate the model through bngsim (an SBML model needs "
                           "'sbml_backend = bngsim'), which provides them.",
                           _FALLBACK_HINT])

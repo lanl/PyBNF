@@ -76,13 +76,14 @@ class NetSegmentBackend(SegmentBackend):
         self.mutant = mutant
         self.suffix = str(suffix)
         self.timeout = timeout
-        self.print_functions = _flag(self.sim_params.get('print_functions', 0))
-        # Read once, as the ordinary .net path reads them, so a tolerance that is not a plain
-        # number is honoured rather than dropped and a bad one is refused before any segment
-        # runs (#1038).
-        from ..bngsim_model.expressions import TOLERANCE_KEYS, action_tolerance
+        # Read once, as the ordinary .net path reads them, so a tolerance or an on/off
+        # setting that is not a plain number is honoured rather than dropped (print_functions
+        # =>2-1 was off here) and a bad one is refused before any segment runs (#1038).
+        from ..bngsim_model.expressions import TOLERANCE_KEYS, action_flag, action_tolerance
         where = "Model %s, the simulate action scored as '%s'" % (
             getattr(model, 'name', '?'), self.suffix)
+        self.print_functions = action_flag(self.sim_params.get('print_functions', 0),
+                                           'print_functions', where)
         self._tolerances = {key: action_tolerance(self.sim_params[key], key, where)
                             for key in TOLERANCE_KEYS if key in self.sim_params}
         self._states = tuple(model._engine_model.species_names)
@@ -353,8 +354,3 @@ def _runtime():
     return rt
 
 
-def _flag(value):
-    try:
-        return bool(int(float(str(value))))
-    except (TypeError, ValueError):
-        return False

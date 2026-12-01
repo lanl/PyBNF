@@ -616,9 +616,16 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
         centre = np.log10(magnitude)
         lower, upper = centre - aux_decades, centre + aux_decades
         for block_name, seed in zip(experiment.grid.block_names, seeds):
-            initial = np.clip(np.log10(np.maximum(seed, STATE_FLOOR)), lower, upper)
-            blocks.append(VariableBlock(block_name, experiment.state_names, lower, upper,
-                                        initial))
+            initial = np.log10(np.maximum(seed, STATE_FLOOR))
+            # A knot's own value is always inside its box. A state that has fallen more than
+            # aux_decades below its peak by the knot used to be clipped up to the box's floor,
+            # so the rung started from a state the trajectory does not reach, and the scaled
+            # defect, measured against the peak, still read as continuous (a decay scored as
+            # ln(A) fitted a different series on its segmented rungs).
+            block_lower = np.minimum(lower, initial - 1.0)
+            block_upper = np.maximum(upper, initial + 1.0)
+            blocks.append(VariableBlock(block_name, experiment.state_names, block_lower,
+                                        block_upper, initial))
         staged.append(experiment)
     return MultipleShootingProblem(staged, objective, variables, pset_from_u, blocks, scales,
                                    name=name or ('m=%i' % n_segments), pool=pool)
@@ -645,12 +652,38 @@ def _seed_knots(experiment, pset, nominal):
     if not np.all(np.isfinite(trajectory)):
         return [nominal.copy() for _ in range(grid.n_knots)], nominal
     times = np.asarray(data.data, dtype=float)[:, data.cols[data.indvar]]
+    magnitude = np.maximum(nominal, np.max(trajectory, axis=0))
     seeds = []
     for knot_time in grid.knot_times:
         row = int(np.argmin(np.abs(times - knot_time)))
-        seeds.append(np.asarray(data.data, dtype=float)[row, columns])
-    magnitude = np.maximum(nominal, np.max(trajectory, axis=0))
+        seed = np.asarray(data.data, dtype=float)[row, columns]
+        _require_positive_knot(experiment, knot_time, seed, magnitude)
+        seeds.append(seed)
     return seeds, np.maximum(magnitude, STATE_FLOOR)
+
+
+#: How far below zero, relative to a state's own magnitude, a knot value may sit and still be
+#: read as zero: an integrator leaves a species that should be 0 at about -1e-15 of its scale.
+NEGATIVE_KNOT_TOLERANCE = 1e-8
+
+
+def _require_positive_knot(experiment, knot_time, seed, magnitude):
+    """Refuse a knot whose state is negative: a knot is stored as the log10 of each state, so it
+    cannot hold one. A species that counts time upward from -10 used to be floored and clipped
+    to a positive value there, and the segments after the knot integrated a different series
+    (the PEtab fixtures with a ``counter()`` clock have one)."""
+    negative = [(name, value) for name, value, scale
+                in zip(experiment.state_names, seed, magnitude)
+                if value < -NEGATIVE_KNOT_TOLERANCE * max(scale, STATE_FLOOR)]
+    if not negative:
+        return
+    raise PybnfError(
+        "Multiple shooting stores each knot's state as its log10, so it cannot carry a negative "
+        "value, and in experiment '%s' at the knot at t = %g %s." % (
+            experiment.key[1], knot_time,
+            ', '.join("'%s' is %.6g" % (name, value) for name, value in negative)),
+        hint='Fit with job_type = gntr (or refine_method = gntr), which carries no state '
+             'across a knot.')
 
 
 # ---------------------------------------------------------------------------

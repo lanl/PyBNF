@@ -227,8 +227,11 @@ output grid while a segment is simulated at the data times themselves. On the bn
 SBML/Antimony path it refuses a time course with a nonzero ``t_start``, which the ordinary SBML
 path does not yet honour (#884), and a model whose ODE state holds more than its species (a
 parameter or compartment a rate rule drives) or that has events: a knot carries the species
-alone. These refusals, the action checks among them, come as the configuration loads, so under
-``refine_method = ms`` they come before the search rather than after it. On a ``.net`` model a
+alone. These refusals, the action checks among them, come as the configuration loads, or, where
+they depend on the backend a model is set up on, when the search sets its models up, so under
+``refine_method = ms`` they come before the search rather than after it. A knot is stored as the
+log10 of each state, so a state that is negative at a knot (a species that counts time up from a
+negative value) is refused when the rung is seeded. On a ``.net`` model a
 scored ``simulate()``'s own ``t_start``, ``atol`` and ``rtol`` are honoured exactly as an ordinary
 fit honours them, and its on/off settings are read the same way. A ``column_mean`` sigma (``objective = ave_norm_sos``) is the mean of the whole
 series in every segment, as it is in the unsegmented fit. An analytically profiled noise scale
@@ -279,8 +282,11 @@ are worth leaving alone unless you have a reason:
 * ``ms_final_grad_tol`` (default ``1e-8``, ``gntr_grad_tol``'s default) — the first-order
   tolerance of the unsegmented last rung, which is the ordinary problem solved on ``gntr``'s own
   step machine, so it stops where ``gntr`` would. Each start's summary line, and its row of
-  ``multistart_summary.txt``, says how that rung ended (``last stage m=1 converged``, or
-  ``stalled`` / ``max_outer`` with the optimality it reached).
+  ``multistart_summary.txt``, says how that rung ended: ``converged`` when the measured
+  optimality met this tolerance, ``stopped on its inner solver's own test`` when the solver
+  stopped first (where ``gntr`` would report "Stop criterion satisfied"), or ``stalled`` /
+  ``ran out of outer iterations``, each with the optimality reached. It cannot be set below
+  ``1e-10``, the inner solver's floor.
 * ``ms_inner_iterations`` (default ``50``) — trust-region iterations per outer iteration; an
   approximate inner solve is what the method is designed around. ``ms_max_iterations`` caps outer
   iterations per rung and defaults to the global ``max_iterations``.

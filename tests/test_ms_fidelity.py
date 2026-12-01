@@ -215,6 +215,7 @@ def test_a_postprocess_script_is_refused_for_an_ms_refine_before_the_search(tmp_
     ('ms_aux_decades = 0', 'ms_aux_decades'),
     ('ms_optimality_tol = 0', 'ms_optimality_tol'),
     ('ms_final_grad_tol = 0', 'ms_final_grad_tol'),
+    ('ms_final_grad_tol = 1e-11', 'ms_final_grad_tol'),
     ('ms_max_penalty = 5', 'ms_max_penalty'),
 ])
 def test_an_ms_setting_out_of_range_is_refused_at_load(tmp_path, line, key):
@@ -436,8 +437,8 @@ def test_the_unsegmented_rung_solves_to_the_runs_own_tolerance(tmp_path, monkeyp
                  'max_iterations = 50')
     alg = _fit(conf, monkeypatch)
     homotopy = alg.homotopies[0]
-    assert homotopy.stages[-1].outer.converged
-    assert 'last stage m=1 converged' in homotopy.summary()
+    assert homotopy.stages[-1].outer.stop_reason in ('converged', 'solver_stopped')
+    assert 'last stage m=1 ' in homotopy.summary()
     assert alg.trajectory.best_score() == pytest.approx(oracle_obj, rel=1e-6)
     best = H.best_params(alg, ['k1', 'k2'])
     assert best['k1'] == pytest.approx(oracle_k1, rel=1e-4)
@@ -526,7 +527,7 @@ def test_a_start_on_smaller_data_is_moved_as_gntr_would_move_it(tmp_path, monkey
                  'population_size = 1', 'max_iterations = 25')
     alg = _fit(conf, monkeypatch)
     assert alg.trajectory.best_score() < 1e-2 * at_start
-    assert alg.multistart_records()[0].stop_reason == 'completed, last stage m=1 converged'
+    assert alg.multistart_records()[0].stop_reason.startswith('completed, last stage m=1 ')
 
 
 def _refined_by_ms(tmp_path, action, *extra):
@@ -635,3 +636,71 @@ def test_a_column_joint_objective_is_refused_for_a_gradient_fit(tmp_path, fit, e
 def test_a_fraction_for_a_whole_number_key_is_refused_by_name():
     with pytest.raises(PybnfError, match='population_size takes a whole number; got 2.5'):
         ploop(['population_size = 2.5\n'])
+
+
+# ---------------------------------------------------------------------------
+# Found by the second independent review
+# ---------------------------------------------------------------------------
+
+def test_time_error_is_refused_for_an_ms_refine_before_the_search(tmp_path):
+    model = _decay_bngl(tmp_path / 'decay.bngl')
+    times = np.linspace(0.0, 4.0, 9)
+    exp = _exp_file(tmp_path / 'tc.exp', times, np.exp(-0.5 * times), 'A_tot')
+    with pytest.raises(PybnfError, match='refine_method = ms'):
+        _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+              'job_type = de', 'population_size = 4', 'refine = 1', 'refine_method = ms',
+              'noise_model = gaussian, sigma = fix_at 0.02, time_error = truncated_normal, '
+              'sigma_t = fix_at 0.3', 'uniform_var = k_deg 0.1 10',
+              'experiment: tc, data: %s, t_end: 6' % exp)
+
+
+@pytest.mark.bngsim
+def test_a_gradient_refiner_refuses_a_model_sent_to_bng2pl_before_the_search(tmp_path,
+                                                                              monkeypatch):
+    """bngl_backend = auto sends a model whose action the bngsim bridge does not take to
+    BNG2.pl, which has no forward sensitivities. The refiner is handed the search's own
+    models, and used to refuse them only once it was built, after the whole search."""
+    H.require_bng2pl()
+    model = _decay_bngl(tmp_path / 'm.bngl', action=(
+        'simulate({method=>"ode",t_end=>3,n_steps=>3,suffix=>"tc",max_sim_steps=>100000})'))
+    exp = _exp_file(tmp_path / 'tc.exp', [0.0, 1.0, 2.0, 3.0],
+                    np.exp(-0.5 * np.array([0.0, 1.0, 2.0, 3.0])), 'A_tot')
+    conf = _load(tmp_path, 'edition = 2', 'model = %s : %s' % (model, exp), 'job_type = de',
+                 'objective = sos', 'population_size = 4', 'max_iterations = 2',
+                 'refine = 1', 'refine_method = ms', 'uniform_var = k_deg 0.1 10')
+    with pytest.raises(PybnfError, match=r'refine_method = ms\) requires the bngsim'):
+        H.build(conf, 'de')
+
+
+def test_t_start_zero_on_an_experiment_with_data_states_the_default(tmp_path):
+    model = _decay_bngl(tmp_path / 'decay.bngl')
+    exp = _exp_file(tmp_path / 'tc.exp', [0.0, 1.0, 2.0], [1.0, 0.6, 0.4], 'A_tot')
+    _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+          'job_type = de', 'objective = sos', 'uniform_var = k_deg 0.1 10',
+          'experiment: tc, data: %s, t_start: 0' % exp)
+
+
+def test_a_dose_response_under_ms_is_refused_as_one(tmp_path):
+    model = _decay_bngl(tmp_path / 'decay.bngl')
+    exp = _exp_file(tmp_path / 'dr.exp', [0.1, 0.5, 1.0], [0.9, 0.6, 0.4], 'A_tot')
+    Path(exp).write_text(Path(exp).read_text().replace('time', 'k_deg'))
+    with pytest.raises(PybnfError, match='parameter scan'):
+        _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+              'job_type = ms', 'objective = sos', 'uniform_var = A0 0.1 10',
+              'experiment: dr, data: %s' % exp)
+
+
+@pytest.mark.parametrize('text, on', [('1', True), ('0', False), ('2-1', True),
+                                      ('"0.5*2"', True)])
+def test_an_action_flag_reads_bngl_arithmetic(text, on):
+    from pybnf.bngsim_model.expressions import action_flag
+    assert action_flag(text, 'steady_state', 'here') is on
+
+
+@pytest.mark.parametrize('text', ['true', '1/0', ''])
+def test_an_action_flag_that_is_not_a_number_is_refused(text):
+    """'true' and an empty value were off on the segment backend; 1/0 failed every
+    simulation on the ordinary path as a property of the point."""
+    from pybnf.bngsim_model.expressions import action_flag
+    with pytest.raises(PybnfError, match='steady_state=>'):
+        action_flag(text, 'steady_state', 'here')

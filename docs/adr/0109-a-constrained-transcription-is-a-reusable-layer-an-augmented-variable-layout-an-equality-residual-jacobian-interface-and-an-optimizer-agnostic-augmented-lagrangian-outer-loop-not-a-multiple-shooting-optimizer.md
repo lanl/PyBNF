@@ -432,12 +432,15 @@ of the answer.
   the optimum. With no constraints there is nothing to gain from a loose first solve, so the
   rung's solver is now asked for a tolerance of its own (`unconstrained_tol`; multiple shooting
   passes `ms_final_grad_tol`, `gntr_grad_tol`'s default of `1e-8`, because this rung *is* the
-  ordinary problem on `gntr`'s step machine). It converges when that solver says it finished or
-  the measured optimality meets the tolerance, and runs on while the point still moves. "Measured,
-  not delegated" holds for the constrained rungs. On this rung the measurement alone was tried and
-  is the wrong test: an absolute `1e-6` sits below the gradient's rounding noise at an objective of
-  order 1, and fits bit-identical to `gntr`'s read as `stalled`. At `optimality_tol` the test also
-  passed at the start on data of small magnitude, and the fit returned its start.
+  ordinary problem on `gntr`'s step machine). It converges when the measured optimality meets
+  that tolerance, and runs on while the point still moves. When the solver stops on its own test
+  first (a scaled gradient, a negligible step) the rung stops too, as `gntr` does, but reports
+  `solver_stopped` with the optimality it measured rather than `converged`: an absolute tolerance
+  can sit below the gradient's rounding noise at an objective of order 1, where calling a fit
+  identical to `gntr`'s `stalled` was wrong, and a region the model cannot be evaluated in can
+  stop the solver far from stationary, where calling it `converged` was wrong. At
+  `optimality_tol` the test also passed at the start on data of small magnitude, and the fit
+  returned its start; on data smaller still the same happens to `gntr` (#1058).
 * **An accepted point that did not move is not a stall while `ω` is above `optimality_tol`.** Every
   multiple-shooting rung is seeded feasible, so it starts on the accepting branch with `ω = 1/ρ₀`.
   A trust-region solver whose start already meets that returns it unmoved, and three such

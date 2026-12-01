@@ -781,8 +781,10 @@ class TestAugmentedLagrangian:
     def test_an_unconstrained_rung_asks_for_its_own_tolerance(self):
         """#913: the unsegmented rung was handed omega = 1/rho_0 = 0.1, took the solver's
         success at that tolerance as convergence, and stopped one loose solve short of the
-        optimum. It is now handed its own tolerance, and a solver that finishes there has
-        finished the rung -- the test gntr itself applies."""
+        optimum. It is now handed its own tolerance. A solver that stops there on its own
+        test ends the rung -- the test gntr stops on -- but the rung is called converged only
+        if the measured optimality meets the tolerance: here the start is far from stationary,
+        so it is 'solver_stopped', not converged."""
         problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
         seen = []
 
@@ -794,7 +796,9 @@ class TestAugmentedLagrangian:
         result = AugmentedLagrangian(problem, finishes, schedule=schedule).run(
             problem.layout.initial_point([0.4]))
         assert seen == [1e-9]
-        assert result.converged and result.stop_reason == 'converged'
+        assert result.stop_reason == 'solver_stopped'
+        assert not result.converged
+        assert result.optimality > 1e-9
 
     def test_an_unconstrained_rung_that_will_not_move_or_finish_stalls(self):
         """A solver that neither finishes nor moves (a failed start, an exhausted budget with
@@ -818,13 +822,20 @@ class TestAugmentedLagrangian:
 
         def capped(subproblem, u0, tolerance):
             calls['n'] += 1
-            out = least_squares_inner_solver(subproblem, u0, tolerance)
+            # Stops on the gradient alone, so a finished solve meets the measured tolerance.
+            fit = least_squares(lambda u: subproblem.at(u).residual_model()[0], u0,
+                                jac=lambda u: subproblem.at(u).residual_model()[1],
+                                bounds=(subproblem.lower, subproblem.upper),
+                                xtol=1e-15, ftol=1e-15, gtol=tolerance)
+            out = InnerOutcome(fit.x, converged=fit.status > 0)
             if calls['n'] < 3:
                 halfway = 0.5 * (np.asarray(u0) + out.point)
                 return InnerOutcome(halfway, converged=False, n_evaluations=1)
             return out
 
-        result = AugmentedLagrangian(problem, capped, max_outer=10).run(
+        # A tolerance this problem's gradient can show (its rounding noise is near 7e-6).
+        result = AugmentedLagrangian(problem, capped, max_outer=10,
+                                     schedule=PenaltySchedule(unconstrained_tol=1e-4)).run(
             problem.layout.initial_point([0.4]))
         assert result.converged, result.stop_reason
         assert calls['n'] == 3

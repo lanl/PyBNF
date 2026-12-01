@@ -563,17 +563,20 @@ class AugmentedLagrangian:
 
             if m == 0:
                 # No constraints: the transcription already *is* the ordinary problem, the
-                # last rung of a segment homotopy. It converges when the inner solver, asked
-                # for the stage's own tolerance, says it finished, or when the optimality
-                # measured here meets that tolerance. The solver's flag is trusted only at
-                # that tolerance: taken at the loose 1/rho the constrained rungs start from,
-                # it stopped the rung one loose solve short of the optimum (#913). The
-                # measurement alone is not the test either, because at an objective of order
-                # 1 an absolute tolerance sits below the gradient's rounding noise, and a fit
-                # identical to gntr's read as stalled.
-                if outcome.converged or optimality <= self.schedule.unconstrained_tol:
+                # last rung of a segment homotopy. It has converged when the optimality
+                # measured here meets the stage's own tolerance. It also stops, without
+                # claiming convergence, when the inner solver asked for that tolerance says it
+                # finished on its own test (a scaled gradient, a negligible step): the test
+                # gntr stops on, which an absolute tolerance below the gradient's rounding
+                # noise, or a region the model cannot be evaluated in, can leave short of the
+                # measurement. Taken at the loose 1/rho the constrained rungs start from,
+                # that flag stopped the rung one loose solve short of the optimum (#913).
+                if optimality <= self.schedule.unconstrained_tol:
                     converged = True
                     stop_reason = 'converged'
+                    break
+                if outcome.converged:
+                    stop_reason = 'solver_stopped'
                     break
                 if step > self.STALL_STEP:
                     # It moved (an inner solve that ran out of iterations, say): carry on.

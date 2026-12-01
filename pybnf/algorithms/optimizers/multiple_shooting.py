@@ -121,13 +121,13 @@ def _state_names(model):
     return list(model._engine_model.species_names)
 
 
-def _flag(value):
-    """An action's on/off setting (``continue``, ``steady_state``, ``print_functions``), read
-    as the ordinary ``.net`` path reads it: BNGL arithmetic, then ``int``. ``steady_state=>2-1``
-    is on there, and it used to be off here, where the value was read with ``float()`` and
-    anything that could not be was taken as off."""
-    from ...bngsim_model.expressions import _eval_numeric
-    return bool(int(_eval_numeric(str(value))))
+def _flag(sim_params, key, suffix):
+    """A scored action's on/off setting, read by the one reader every ``.net`` path uses
+    (:func:`~pybnf.bngsim_model.expressions.action_flag`): ``steady_state=>2-1`` is on, and a
+    value that is not a number is refused by name rather than taken as off."""
+    from ...bngsim_model.expressions import action_flag
+    return action_flag(sim_params.get(key, 0), key,
+                       "The simulate action scored as '%s'" % suffix)
 
 
 def _who(config):
@@ -169,7 +169,9 @@ class MSConfig(PyBNFConfigModel):
     The unsegmented last rung has no penalty term: it is the ordinary problem, driven by
     ``gntr``'s own step machine, so ``ms_final_grad_tol`` is ``gntr_grad_tol``'s default and
     the rung stops where ``gntr`` stops (#913). At ``ms_optimality_tol`` a start on data of
-    small magnitude already met the test and the fit returned it.
+    small magnitude already met the test and the fit returned it. It cannot be below
+    ``1e-10``, the inner solver's own floor (:class:`~pybnf.shooting.solver.GaussNewtonSolver`),
+    which would otherwise have raised it without a word.
 
     ``ms_aux_decades`` is the half-width, in decades, of an auxiliary state's box around its
     own magnitude; ``ms_inner_iterations`` bounds each inner solve (an approximate inner
@@ -212,7 +214,7 @@ class MSConfig(PyBNFConfigModel):
     ms_max_penalty: float = Field(1e8, gt=1.0, allow_inf_nan=False)
     ms_feasibility_tol: float = Field(1e-6, gt=0.0, allow_inf_nan=False)
     ms_optimality_tol: float = Field(1e-6, gt=0.0, allow_inf_nan=False)
-    ms_final_grad_tol: float = Field(1e-8, gt=0.0, allow_inf_nan=False)
+    ms_final_grad_tol: float = Field(1e-8, ge=1e-10, allow_inf_nan=False)
     ms_inner_iterations: int = Field(50, ge=1)
     ms_aux_decades: float = Field(6.0, gt=0.0, allow_inf_nan=False)
     ms_knot_placement: Literal['equal_time', 'equal_observations'] = 'equal_time'
@@ -609,15 +611,28 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         an empty-suffix member of it (which is where the SBML path puts it), so a model with
         conditions declared still scores its unperturbed run under the bare action suffix.
         """
-        from ...bngsim_model.parsing import _parse_simulate_action
-        actions = []
+        from ...bngsim_model.parsing import (
+            _parse_bifurcate_action, _parse_parameter_scan_action, _parse_simulate_action)
+        actions, scans = [], []
         for line in getattr(model, 'actions', []) or []:
             sim_params = _parse_simulate_action(str(line).strip())
             if sim_params is not None:
                 actions.append((sim_params.get('suffix', 'time_course'), sim_params))
+            for parse in (_parse_parameter_scan_action, _parse_bifurcate_action):
+                scan = parse(str(line).strip())
+                if scan is not None:
+                    scans.append(scan.get('suffix', 'param_scan'))
         try:
             sim_params, mutant = resolve_output_key(model, suffix, actions)
         except PybnfError as exc:
+            if any(suffix == scan or suffix.startswith(scan) for scan in scans):
+                # A dose-response: say so, rather than that nothing produces the output.
+                raise PybnfError(
+                    "Multiple shooting segments a measured time course, and experiment '%s' "
+                    "of model '%s' is a parameter scan (a dose-response), which has no time "
+                    "axis to cut." % (suffix, getattr(model, 'name', '?')),
+                    hint='Fit with job_type = gntr (or refine_method = gntr), which needs no '
+                         'segment transcription.') from exc
             raise PybnfError(
                 "Multiple shooting could not resolve which simulate() action of model '%s' "
                 "produces the scored output '%s': %s" % (getattr(model, 'name', '?'), suffix,
@@ -759,13 +774,13 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         if method != 'ode':
             reason = ('it requests method=%r, which is not deterministic ODE integration '
                       'and so carries no forward sensitivities' % method)
-        elif _flag(sim_params.get('continue', 0)):
+        elif _flag(sim_params, 'continue', suffix):
             reason = ("it continues from a previous action's end state rather than from "
                       "the model's own initial conditions")
         elif sim_params.get('stop_if'):
             reason = ('a stop_if condition can end it before its horizon, so its knots are '
                       'not placed on a span it is guaranteed to reach')
-        elif _flag(sim_params.get('steady_state', 0)):
+        elif _flag(sim_params, 'steady_state', suffix):
             # The SBML gate's steady_state refusal, on the .net path, where it was missing:
             # the ordinary run stops once the state settles, a segment never does.
             reason = ('steady_state=>1 ends it once the state settles, so its knots are not '
@@ -805,6 +820,16 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             "Multiple shooting (%s) segments a measured time course, and "
             "experiment '%s' cannot be segmented: %s." % (who, suffix, reason),
             hint='Fit with %s, which needs no segment transcription.' % _alternative(who))
+
+    @classmethod
+    def check_models(cls, models, config):
+        """The gradient path's backend check, then the knot's: every model must have a state a
+        segment can restart from (network-free and non-bngsim models have none). Asked of a
+        refiner before the search it polishes."""
+        super().check_models(models, config)
+        who = _who(config)
+        for model in models:
+            cls._require_carryable_state(None, model, who=who)
 
     def _require_series_are_cuttable(self):
         """The load-time refusals again, against this run's own configuration, so a caller

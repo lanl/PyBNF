@@ -46,6 +46,7 @@ from .parsing import (
 )
 from .expressions import (
     TOLERANCE_KEYS,
+    action_flag,
     action_tolerance,
     _bngl_failure,
     _bngl_value,
@@ -183,7 +184,9 @@ def _require_continuation_start(where, t_start, current_time):
 def _is_continuation(sim_params):
     """Whether a parsed ``simulate`` asks to continue the run before it (``continue=>1``), read
     as :meth:`BngsimModel._prepare_simulate_run` reads it."""
-    return bool(int(_eval_numeric(str(sim_params.get('continue', 0)))))
+    return action_flag(sim_params.get('continue', 0), 'continue',
+                       'The simulate action with suffix "%s"'
+                       % sim_params.get('suffix', 'time_course'))
 
 
 def _append_continued_run(previous, continued, suffix, model_name):
@@ -1813,7 +1816,8 @@ class BngsimModel(NetModel):
         )
 
         # Gap 1: continue=>1
-        continue_flag = bool(int(_eval_numeric(str(sim_params.get('continue', 0)))))
+        continue_flag = action_flag(sim_params.get('continue', 0), 'continue',
+                                    describe_action(self._grid_label(), sim_params))
         if continue_flag and 't_start' not in sim_params:
             t_start = state.current_time
         else:
@@ -1841,7 +1845,8 @@ class BngsimModel(NetModel):
         self._current_action_suffix = suffix
 
         # Gap 4: print_functions
-        print_funcs = bool(int(_eval_numeric(str(sim_params.get('print_functions', 0)))))
+        print_funcs = action_flag(sim_params.get('print_functions', 0), 'print_functions',
+                                  where)
 
         # Gap 3: atol, rtol, seed
         run_kwargs = {}
@@ -1872,7 +1877,7 @@ class BngsimModel(NetModel):
         # resetConcentrations between them). ``t_end`` remains the max-time bound for the
         # run if steady state is not reached within the window. Additive: no existing
         # simulate action emits ``steady_state``; only parameter_scan did (its own path).
-        if bool(int(_eval_numeric(str(sim_params.get('steady_state', 0))))):
+        if action_flag(sim_params.get('steady_state', 0), 'steady_state', where):
             run_kwargs['steady_state'] = True
 
         # Gap 2: stop_if
@@ -2341,9 +2346,11 @@ class BngsimModel(NetModel):
         param_name = ps_params.get('parameter', '')
         t_start = _eval_numeric(str(ps_params.get('t_start', 0)))
         suffix = ps_params.get('suffix', 'param_scan')
-        use_ss = int(_eval_numeric(str(ps_params.get('steady_state', 0))))
+        scan_where = describe_action(self._grid_label(), ps_params, kind='parameter_scan')
+        use_ss = int(action_flag(ps_params.get('steady_state', 0), 'steady_state', scan_where))
         ss_method = _normalize_ss_method(ps_params.get('ss_method'))
-        print_funcs = bool(int(_eval_numeric(str(ps_params.get('print_functions', 0)))))
+        print_funcs = action_flag(ps_params.get('print_functions', 0), 'print_functions',
+                                  scan_where)
         method, poplevel = _normalize_action_method(
             ps_params.get('method', 'ode'),
             ps_params.get('poplevel'),
@@ -2379,7 +2386,7 @@ class BngsimModel(NetModel):
         if is_bifurcate:
             reset_conc = False
         else:
-            reset_conc = bool(int(_eval_numeric(str(ps_params.get('reset_conc', 1)))))
+            reset_conc = action_flag(ps_params.get('reset_conc', 1), 'reset_conc', scan_where)
 
         # bifurcate is a continuation scan: it carries state between points
         # (reset_conc=False) to trace hysteresis/multistability. Independent

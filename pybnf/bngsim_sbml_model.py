@@ -1152,11 +1152,13 @@ class BngsimSbmlModelNoTimeout(Model):
                            for state in info.get('other_states') or ())
             return others, len(info.get('events') or ())
         # A bngsim without describe() (before 0.17.3): its extra states are the engine's
-        # species that are not the document's, less the ones it only renamed.
+        # species that are not the document's, less the ones it only renamed (an id that is an
+        # Antimony reserved word gains an _ant_ prefix, so only those exact names are dropped).
         document = set(self._species_names or ())
+        renamed = {'_ant_' + name for name in document}
         others = tuple((name, 'a rate rule or event')
                        for name in getattr(engine, 'species_names', None) or ()
-                       if name not in document and not str(name).startswith('_ant_'))
+                       if name not in document and name not in renamed)
         return others, int(getattr(engine, 'n_events', 0) or 0)
 
     def _check_stated_species_atol(self):

@@ -1814,7 +1814,8 @@ class Configuration:
                         name, stacked, fields['measurement_params'], replicate_lengths)
                 action_type = self._infer_experiment_type(name, stacked, fields.get('type'))
                 points = sorted({float(x) for x in stacked[stacked.indvar]})
-                if fields.get('t_start') is not None and not self._time_error_active():
+                if (fields.get('t_start') is not None and float(fields['t_start']) != 0.0
+                        and not self._time_error_active()):
                     # A grid read from the data starts the run at t = 0, whatever t_start
                     # says, so the field was dropped without a word and every fit type
                     # scored the model run from 0 -- a different model when the author meant
@@ -3451,11 +3452,17 @@ class Configuration:
         # Phase 2 (ADR-0113) lifted lbfgs / gntr: the marginal-time objective assembles its own
         # dz_k/dθ by sensitivity-chaining over the stored trajectory (no augmented ODE). The
         # remaining gradient methods each refuse for their own reason (see the table above).
-        fit_type = config.get('fit_type')
-        if fit_type in Configuration._TIME_ERROR_GRADIENT_UNSUPPORTED:
-            raise UnknownObjectiveFunctionError(
-                f'job_type = {fit_type} is not supported with time_error',
-                Configuration._TIME_ERROR_GRADIENT_REASON[fit_type])
+        # The refiner too: it is built only after the search, so a refusal it made then would
+        # cost the whole search.
+        methods = [('job_type', config.get('fit_type'))]
+        if config.get('refine') == 1:
+            methods.append(('refine_method', config.get('refine_method')))
+        for key, method in methods:
+            if method in Configuration._TIME_ERROR_GRADIENT_UNSUPPORTED:
+                raise UnknownObjectiveFunctionError(
+                    f'{key} = {method} is not supported with time_error',
+                    Configuration._TIME_ERROR_GRADIENT_REASON[method].replace(
+                        f'job_type = {method}', f'{key} = {method}', 1))
 
         if config.get('noise_profiling'):
             raise UnknownObjectiveFunctionError(
