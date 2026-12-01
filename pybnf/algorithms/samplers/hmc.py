@@ -119,6 +119,15 @@ class HMCSampler(BayesianAlgorithm):
     # sample_every or max_iterations to decide what to record.
     SAMPLES_AFTER_BURN_IN = False
 
+    @classmethod
+    def check_run_budget(cls, conf, max_iterations=None):
+        """hmc's draws are its num_samples per chain, so it needs at least one (#921)."""
+        if conf['num_samples'] < 1:
+            raise PybnfError(
+                f"num_samples must be at least 1, got {conf['num_samples']}",
+                "job_type = hmc writes num_samples draws per chain to samples.txt, so with none "
+                "the run would finish with no samples, histograms or credible intervals.")
+
     def __init__(self, config):
         super().__init__(config)
         self.num_samples = config.config['num_samples']

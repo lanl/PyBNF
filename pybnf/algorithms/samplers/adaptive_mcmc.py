@@ -204,12 +204,30 @@ class Adaptive_MCMC(BayesianAlgorithm):
     trajectory_suffixes = None
 
     @classmethod
-    def recording_starts_after(cls, conf):
-        """am records into samples.txt after burn_in, but its second record of the draws,
-        Runs/combined_params.txt (copied to adaptive_files/ and read back by a later
-        continue_run with calculate_covari), keeps only iterations after burn_in + adaptive.
-        A run must put a draw into both, so the window starts at the later of the two."""
-        return 'burn_in + adaptive', conf['burn_in'] + conf['adaptive']
+    def recording_windows(cls, conf):
+        """samples.txt after burn_in, as for every sampler, and a second record of the draws,
+        Results/A_MCMC/Runs/combined_params.txt (copied to adaptive_files/ and read back by a
+        later continue_run with calculate_covari), which keeps only iterations after
+        burn_in + adaptive."""
+        return super().recording_windows(conf) + [(
+            'burn_in + adaptive', conf['burn_in'] + conf['adaptive'],
+            'Results/A_MCMC/Runs/combined_params.txt',
+            'combined_params.txt, the record of the draws a later continue_run reads, '
+            'would be empty')]
+
+    @classmethod
+    def check_run_budget(cls, conf, max_iterations=None):
+        """The windows, then am's own rule, which its constructor also applies. Both are
+        checked before a fresh run touches its output directory (review 2 of #921)."""
+        super().check_run_budget(conf, max_iterations)
+        cls._check_adaptive_budget(conf, conf['max_iterations'] if max_iterations is None
+                                   else max_iterations)
+
+    @staticmethod
+    def _check_adaptive_budget(conf, max_iterations):
+        if conf['adaptive'] + conf['burn_in'] >= max_iterations - 1:
+            raise PybnfError('The max iterations must be at least 2 more then the sum of the '
+                             'adaptive and burn-in iterations.')
 
     def __init__(self, config):  # expdata, objective, priorfile, gamma=0.1):
         super().__init__(config)
@@ -302,8 +320,7 @@ class Adaptive_MCMC(BayesianAlgorithm):
            
 
         # make sure that the adaptive and burn in iterations are less then the max iterations
-        if self.adaptive + self.burn_in >= self.max_iterations - 1:
-            raise PybnfError('The max iterations must be at least 2 more then the sum of the adaptive and burn-in iterations.')    
+        self._check_adaptive_budget(self.config.config, self.max_iterations)
     ''' Used for resuming runs and adding iterations'''
     def reset(self, bootstrap=None):
         super().reset(bootstrap)

@@ -254,21 +254,72 @@ class BayesianAlgorithm(Algorithm):
 
     #: Whether this sampler writes a draw to samples.txt at iteration ``i`` exactly when
     #: ``burn_in < i <= max_iterations`` and ``i % sample_every == 0``. mh, pt, am, dream
-    #: and p_dream all do. The configuration reads this flag to refuse, at load, a run that
-    #: can record no draw at all (#921). A sampler that draws on some other schedule (hmc
-    #: keeps every post-warmup draw) sets it to False.
+    #: and p_dream all do, and :meth:`check_run_budget` refuses a run of theirs that can record
+    #: no draw at all (#921). A sampler that draws on some other schedule (hmc keeps every
+    #: post-warmup draw) sets it to False and overrides :meth:`check_run_budget`.
     SAMPLES_AFTER_BURN_IN = True
 
     @classmethod
-    def recording_starts_after(cls, conf):
-        """``(label, n)``: this sampler records draws only at iterations after ``n``, which the
-        config calls ``label``. Read by the configuration's sampling-window check (#921) and by
-        :meth:`check_convergence`."""
-        return 'burn_in', conf['burn_in']
+    def recording_windows(cls, conf):
+        """The records of this sampler's draws, as ``[(label, after, record, empty)]``.
+
+        Each record takes the iterations ``i`` with ``after < i <= max_iterations`` and
+        ``i % sample_every == 0``. ``label`` names ``after`` as the config does, ``record`` names
+        the file(s), and ``empty`` says what the run loses if the record gets no draw.
+        """
+        return [('burn_in', conf['burn_in'], 'samples.txt',
+                 'the run would finish with no samples, histograms or credible intervals')]
+
+    @classmethod
+    def check_run_budget(cls, conf, max_iterations=None):
+        """Refuse a run in which a record of the draws gets none (#921).
+
+        Called when a fresh run starts and when one is resumed with ``-r``
+        (``Configuration.check_sampler_run_settings``, with the resumed ``max_iterations``), and
+        by :meth:`start_run`, so a sampler built and started directly is covered too.
+        """
+        if not cls.SAMPLES_AFTER_BURN_IN:
+            return
+        fit_type = conf['fit_type']
+        if max_iterations is None:
+            max_iterations = conf['max_iterations']
+        sample_every = conf['sample_every']
+        if sample_every < 1:
+            raise PybnfError(
+                f"sample_every must be at least 1, got {sample_every}",
+                f"job_type = {fit_type} records a draw every 'sample_every' iterations, so "
+                f"'sample_every' must be a positive whole number.")
+        for n, (label, after, record, empty) in enumerate(cls.recording_windows(conf)):
+            keys = label.split(' + ')
+            defaults = ("If the config file does not set %s, %s 10000."
+                        % (' or '.join(keys), 'it is' if len(keys) == 1 else 'each is'))
+            lower = ' or '.join(keys)
+            if max_iterations <= after:
+                raise PybnfError(
+                    f"max_iterations ({max_iterations}) must be greater than {label} ({after}), "
+                    + ("otherwise no samples will be collected." if n == 0 else
+                       f"otherwise {record} gets no draw."),
+                    hint=f"job_type = {fit_type} records draws into {record} only after the "
+                         f"first {label} iterations. {defaults} Raise max_iterations or lower "
+                         f"{lower}.")
+            # The last iteration that is a multiple of sample_every. It records a draw if it is
+            # an iteration at all (>= 1; burn_in may be negative) and comes after the window
+            # opens.
+            last_sampled = (max_iterations // sample_every) * sample_every
+            if last_sampled < 1 or last_sampled <= after:
+                raise PybnfError(
+                    "no iteration of this run records a sample" if n == 0 else
+                    f"no iteration of this run records a draw into {record}",
+                    f"job_type = {fit_type} records a draw into {record} at each iteration "
+                    f"after {label} ({after}) that is a multiple of sample_every "
+                    f"({sample_every}). No iteration from {max(after + 1, 1)} to "
+                    f"max_iterations ({max_iterations}) is a multiple of {sample_every}, so "
+                    f"{empty}.",
+                    f"Raise max_iterations, or lower {lower} or sample_every.")
 
     def _has_recorded_a_draw(self, iteration):
-        """Whether iterations up to ``iteration`` include one that records a draw."""
-        _, after = self.recording_starts_after(self.config.config)
+        """Whether iterations up to ``iteration`` put a draw into every record."""
+        after = max(w[1] for w in self.recording_windows(self.config.config))
         last = (iteration // self.sample_every) * self.sample_every
         return last >= 1 and last > after
 
@@ -388,6 +439,7 @@ class BayesianAlgorithm(Algorithm):
         return None
 
     def start_run(self, setup_samples=True):
+        self.check_run_budget(self.config.config, self.max_iterations)
 
         if self.config.config['initialization'] == 'lh':
             first_psets = self.random_latin_hypercube_psets(self.num_parallel)
@@ -840,7 +892,7 @@ class BayesianAlgorithm(Algorithm):
     def check_convergence(self, iteration, max_rhat):
         """Check if R-hat has converged below threshold. Returns True if should stop."""
         # Not before the first recorded draw: a stop there ends the run with an empty
-        # samples.txt, the end state #921 is about, which the load-time check cannot see.
+        # samples.txt, the end state #921 is about, which no check before the run can see.
         if (self.rhat_threshold > 0
                 and iteration > self.burn_in
                 and self._has_recorded_a_draw(iteration)

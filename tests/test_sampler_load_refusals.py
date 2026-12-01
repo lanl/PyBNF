@@ -88,27 +88,22 @@ def test_the_sampler_sets_are_the_registry_family():
 
 @pytest.mark.parametrize('job_type', BURN_IN_SAMPLERS)
 def test_max_iterations_not_above_burn_in_is_refused(tmp_path, monkeypatch, job_type):
-    """The issue's case: max_iterations = 400 and no burn_in line, so burn_in is 10000. am's
-    window opens after burn_in + adaptive, and adaptive also defaults to 10000."""
+    """The issue's case: max_iterations = 400 and no burn_in line, so burn_in is 10000."""
     error = _refusal(tmp_path, monkeypatch, _lines(job_type, 'max_iterations = 400',
                                                    'sample_every = 2', window=False))
-    opens = 'burn_in + adaptive (20000)' if job_type == 'am' else 'burn_in (10000)'
-    assert error.log_message == ('max_iterations (400) must be greater than %s, '
-                                 'otherwise no samples will be collected.' % opens)
-    assert 'burn_in defaults to 10000' in error.message
+    assert error.log_message == ('max_iterations (400) must be greater than burn_in (10000), '
+                                 'otherwise no samples will be collected.')
+    assert 'If the config file does not set burn_in, it is 10000.' in error.message
 
 
 @pytest.mark.parametrize('job_type', BURN_IN_SAMPLERS)
 def test_a_window_with_no_multiple_of_sample_every_is_refused(tmp_path, monkeypatch, job_type):
-    """max_iterations > burn_in is not enough: iterations 401..450 (406..450 for am, whose window
-    opens after burn_in + adaptive = 405) hold no multiple of 100."""
+    """max_iterations > burn_in is not enough: iterations 401..450 hold no multiple of 100."""
     error = _refusal(tmp_path, monkeypatch, _lines(
         job_type, 'max_iterations = 450', 'burn_in = 400', 'adaptive = 5',
         'sample_every = 100', window=False))
     assert error.log_message == 'no iteration of this run records a sample'
-    first = 406 if job_type == 'am' else 401
-    assert ('No iteration from %d to max_iterations (450) is a multiple of 100' % first
-            in error.message)
+    assert 'No iteration from 401 to max_iterations (450) is a multiple of 100' in error.message
 
 
 @pytest.mark.parametrize('job_type', BURN_IN_SAMPLERS)
@@ -208,7 +203,7 @@ def test_the_tempering_samplers_still_read_beta(tmp_path, monkeypatch):
 
 
 # =============================================================================================
-# #1013: starting_params checked at load
+# #1013: starting_params checked when a run starts
 # =============================================================================================
 
 _SP = ['uniform_var = kcat 0.5 50', 'uniform_var = Km 1 500', 'loguniform_var = alpha 0.1 20']
@@ -386,17 +381,27 @@ def test_a_stray_continue_run_on_an_optimizer_keeps_its_start_point(tmp_path, mo
 
 def test_am_needs_a_draw_after_burn_in_plus_adaptive(tmp_path, monkeypatch):
     """am's combined_params.txt keeps iterations after burn_in + adaptive = 35. Iterations 36..38
-    hold no multiple of 10, so the run is refused (review F4); 36..40 hold 40."""
+    hold no multiple of 10, so the run is refused (review F4), and the message says which file
+    would be empty: samples.txt does get iteration 30 (review 2, finding 2). 36..40 hold 40."""
+    combined = 'Results/A_MCMC/Runs/combined_params.txt'
     error = _refusal(tmp_path, monkeypatch, _lines('am', 'max_iterations = 38', 'burn_in = 20',
                                                    'adaptive = 15', 'sample_every = 10',
                                                    window=False))
-    assert error.log_message == 'no iteration of this run records a sample'
+    assert error.log_message == 'no iteration of this run records a draw into %s' % combined
     assert 'after burn_in + adaptive (35)' in error.message
+    assert 'no samples' not in error.message
     error = _refusal(tmp_path, monkeypatch, _lines('am', 'max_iterations = 35', 'burn_in = 20',
                                                    'adaptive = 15', 'sample_every = 1',
                                                    window=False))
     assert error.log_message == ('max_iterations (35) must be greater than burn_in + adaptive '
-                                 '(35), otherwise no samples will be collected.')
+                                 '(35), otherwise %s gets no draw.' % combined)
+    assert 'If the config file does not set burn_in or adaptive, each is 10000.' in error.message
+    # am's own rule, which its constructor applies after the output directory is cleared, is
+    # applied before it now (review 2, finding 3).
+    error = _refusal(tmp_path, monkeypatch, _lines('am', 'max_iterations = 36', 'burn_in = 20',
+                                                   'adaptive = 15', 'sample_every = 1',
+                                                   window=False))
+    assert 'at least 2 more' in error.log_message
     _load(tmp_path, monkeypatch, _lines('am', 'max_iterations = 40', 'burn_in = 20',
                                         'adaptive = 15', 'sample_every = 10', window=False))
 
@@ -419,3 +424,64 @@ def test_a_list_of_ones_is_refused_because_it_sets_population_size(tmp_path, mon
     error = _refusal(tmp_path, monkeypatch, _lines(job_type, 'beta = 1 1 1'))
     assert "'beta = 1 1 1'" in error.message
     assert 'a list of 3 betas set population_size to 3' in error.message
+
+
+# =============================================================================================
+# Review round 2
+# =============================================================================================
+
+def test_hmc_needs_at_least_one_draw(tmp_path, monkeypatch):
+    error = _refusal(tmp_path, monkeypatch, _lines('hmc', 'max_iterations = 20',
+                                                   'num_warmup = 10', 'num_samples = 0',
+                                                   window=False))
+    assert error.log_message == 'num_samples must be at least 1, got 0'
+
+
+def test_a_negative_bootstrap_still_means_none(tmp_path, monkeypatch):
+    """main bootstraps only when bootstrap > 0, so -1 was never a request for replicates."""
+    conf = _load(tmp_path, monkeypatch, _lines('mh', 'bootstrap = -1'))
+    assert conf.config['bootstrap'] == -1
+
+
+def test_a_sampler_started_directly_checks_its_own_budget(tmp_path, monkeypatch):
+    """A sampler built and started without pybnf.main (no fresh-run check) still refuses a run
+    that would record nothing: start_run applies the class's rule (review 2, finding 4)."""
+    from pybnf.pybnf import _create_algorithm
+    H.install(monkeypatch)
+    alg = _create_algorithm(_configuration(tmp_path, monkeypatch, _lines(
+        'dream', 'max_iterations = 400', window=False)))
+    os.makedirs(alg.res_dir, exist_ok=True)
+    with pytest.raises(printing.PybnfError, match='must be greater than burn_in'):
+        alg.start_run()
+
+
+def _backup_of_an_unchecked_run(tmp_path, monkeypatch, lines):
+    """Pickle a just-started run of ``lines`` as a release before these refusals would have."""
+    import pickle
+    from pybnf.pybnf import _create_algorithm
+    from . import lwf_harness as L
+    (tmp_path / 'x.conf').write_text('\n'.join(lines) + '\n')
+    alg = _create_algorithm(_configuration(tmp_path, monkeypatch, lines))
+    os.makedirs(alg.res_dir)
+    os.makedirs(alg.sim_dir)
+    with monkeypatch.context() as m:
+        m.setattr(type(alg), 'check_run_budget',
+                  classmethod(lambda cls, conf, max_iterations=None: None))
+        pending = alg.start_run()
+    with open(tmp_path / 'out' / 'alg_backup.bp', 'wb') as f:
+        pickle.dump((alg, pending), f)
+    return lambda *flags: L.run_main(monkeypatch, tmp_path, tmp_path / 'x.conf', '-r', *flags,
+                                     overwrite=False)
+
+
+def test_a_resume_that_would_record_nothing_is_refused_until_iterations_are_added(tmp_path,
+                                                                                 monkeypatch):
+    """burn_in = 10, max_iterations = 9: the resumed run would end empty, so -r alone is
+    refused; -r 41 makes it a 50-iteration run, which records iterations 11..50."""
+    resume = _backup_of_an_unchecked_run(tmp_path, monkeypatch, _lines(
+        'dream', 'max_iterations = 9', 'burn_in = 10', 'sample_every = 1', window=False))
+    assert resume() == 1
+    assert resume('41') == 0
+    rows = [line for line in open(tmp_path / 'out' / 'Results' / 'samples.txt')
+            if not line.startswith('#')]
+    assert len(rows) == 4 * 40                                # iterations 11..50, four chains

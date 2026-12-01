@@ -699,6 +699,9 @@ def main():
         if continue_file:
             # Restart the loaded algorithm
             alg, pending, config = _load_resumed_algorithm(continue_file, cmdline_args)
+            # What would make the rest of a resumed sampler run wrong or empty is refused here,
+            # with the max_iterations -r N gives it (#860, #921); how it started is not rechecked.
+            config.check_sampler_run_settings(resumed=True, max_iterations=alg.max_iterations)
             _apply_cluster_flags(config, cmdline_args)
         else:
             # Fresh run: refuse what this job type cannot write, and sampler settings that
@@ -776,8 +779,11 @@ def main():
         if alg.bootstrap_number is None:
             print0('Fitting complete')
 
-        # Bootstrapping (optional)
+        # Bootstrapping (optional). A sampler's fit is complete and written by now; refusing
+        # here (not only when a fresh run starts) also stops a run resumed with -r before a
+        # replicate can empty its samples.txt (#935, #862).
         if config.config['bootstrap'] > 0:
+            config.check_bootstrap_supported()
             _run_bootstrapping(config, alg, cluster, debug)
 
         success = True

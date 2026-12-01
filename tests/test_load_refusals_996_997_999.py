@@ -68,7 +68,8 @@ _SAMPLER_KEYS = ['burn_in = 2', 'sample_every = 1', 'adaptive = 5']
 
 
 def _beta_keys(job_type):
-    """pt runs a beta ladder; the other samplers refuse beta_range at load (#860)."""
+    """pt runs a beta ladder; a run of any other sampler refuses beta_range (#860), so it is
+    left out of their confs, which stay ones a run would accept."""
     return ['beta_range = 0.5 1'] if job_type == 'pt' else []
 
 

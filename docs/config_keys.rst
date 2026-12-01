@@ -2757,7 +2757,10 @@ For all Bayesian algorithms except ``sa``
   A draw is recorded at each iteration after ``burn_in`` that is a multiple of ``sample_every``,
   up to ``max_iterations``. A run under which no iteration records a draw is refused when it
   starts -- for example ``max_iterations = 400`` with ``burn_in`` left at its default of 10000.
-  For ``am`` the window opens after ``burn_in + adaptive``. (``hmc`` does not read ``burn_in``.)
+  ``am`` also keeps a second record of its draws, ``Results/A_MCMC/Runs/combined_params.txt``
+  (read back by a later ``continue_run``), which takes only the iterations after
+  ``burn_in + adaptive``; a run must give that record a draw too. A run resumed with ``-r`` is
+  checked again with the ``max_iterations`` it resumes with. (``hmc`` does not read ``burn_in``.)
   
   Default: 10000
   

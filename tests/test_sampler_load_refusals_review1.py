@@ -110,6 +110,10 @@ def test_the_window_rule_agrees_with_an_enumeration_of_the_iterations(tmp_path, 
                 # Author edit (review round 1, F4): am's window opens after burn_in + adaptive.
                 opens = burn_in + conf.config['adaptive'] if job_type == 'am' else burn_in
                 expected = not _recorded(max_iterations, opens, sample_every)
+                # Author edit (review round 2): am also keeps its constructor's rule,
+                # max_iterations >= burn_in + adaptive + 2, which is now checked before a run.
+                if job_type == 'am':
+                    expected = expected or opens >= max_iterations - 1
                 if refused != expected:
                     wrong.append((max_iterations, burn_in, sample_every, refused))
     assert not wrong, wrong[:10]
@@ -363,6 +367,12 @@ def test_no_shipped_conf_is_one_these_refusals_reject():
             max_iterations = int(float(keys['max_iterations']))
             burn_in = int(keys.get('burn_in', '10000'))
             sample_every = int(keys.get('sample_every', '100'))
+            # Author edit (review round 2): am's window opens after burn_in + adaptive, and am
+            # needs max_iterations >= burn_in + adaptive + 2.
+            if job == 'am':
+                burn_in += int(keys.get('adaptive', '10000'))
+                if burn_in >= max_iterations - 1:
+                    bad.append((where, "am's burn_in + adaptive leaves under 2 iterations"))
             # The first multiple of sample_every above burn_in must be an iteration of the run.
             if sample_every * (burn_in // sample_every + 1) > max_iterations:
                 bad.append((where, 'no iteration records a draw'))

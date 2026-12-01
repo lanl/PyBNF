@@ -260,7 +260,7 @@ def test_cli_override_is_applied():
     cfg = _build_effective(bench_dir, rb.synthesize_conf(
         bench_dir, 'dream', 'runs/_t/output/',
         # burn_in too: a 50-iteration run under the benchmark's burn_in of 3000 records no
-        # draw, and is refused when it loads (#921)
+        # draw, and is refused when the run starts (#921)
         cli_overrides={'max_iterations': 50, 'burn_in': 10}))
     assert cfg['max_iterations'] == 50
     assert cfg['burn_in'] == 10

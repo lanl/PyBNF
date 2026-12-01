@@ -269,8 +269,8 @@ def test_scale_is_refused_for_the_job_types_the_profiling_switches_are(tmp_path,
     for switch, lines in _SWITCHES.items():
         refused[switch] = set()
         for job_type in sorted(FIT_TYPE_REGISTRY):
-            # pt runs a beta ladder; every other sampler refuses beta_range at load (#860),
-            # which would hide the refusal this test compares.
+            # pt runs a beta ladder; a run of any other sampler refuses beta_range (#860), so
+            # it is left out of their confs, which stay ones a run would accept.
             ladder = ['beta_range = 0.5 1'] if job_type == 'pt' else []
             try:
                 _configuration(common + ['job_type = %s' % job_type] + ladder + lines)
