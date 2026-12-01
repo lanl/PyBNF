@@ -128,6 +128,12 @@ class ChainRecord:
         self._n = len(used)
 
 
+#: The samplers whose accept test applies beta (``BasicBayesMCMCAlgorithm``). Every other
+#: sampler in the family refuses a beta other than 1 at load (#860); a new sampler stays in
+#: that refusing group until it is wired to read beta_list.
+BETA_READERS = frozenset({'mh', 'pt'})
+
+
 class MCMCFamilyConfig(PyBNFConfigModel):
     """Config shared by the whole Bayesian/MCMC family (mh, pt, am, dream,
     p_dream), co-located with the family base (ADR-0002, ADR-0006). (sa was once
@@ -183,6 +189,30 @@ class MCMCFamilyConfig(PyBNFConfigModel):
         ADR-0014), which now warns about every foreign key each MCMC fit does not own
         -- more precisely than this hook's hand-listed branches did.
         """
+        # Only mh and pt temper their target with beta (BasicBayesMCMCAlgorithm reads
+        # beta_list in its accept test). am, dream, p_dream and hmc sample the beta = 1
+        # posterior whatever beta says, and the key is in their schema, so check_unused_keys
+        # cannot catch it. Refuse a beta they would ignore (#860).
+        if conf_dict['fit_type'] not in BETA_READERS:
+            fit_type = conf_dict['fit_type']
+            readers = ' and '.join(sorted(BETA_READERS))
+            if 'beta_range' in conf_dict:
+                raise PybnfError(
+                    f"'beta_range' is not read by job_type = {fit_type}",
+                    f"This config file sets 'beta_range', but job_type = {fit_type} does not "
+                    f"temper its target: it samples the beta = 1 posterior whatever beta is "
+                    f"set to. Only {readers} read beta.",
+                    "Remove the 'beta_range' line, or use job_type = pt for a tempered ladder.")
+            if 'beta' in conf_dict and any(float(b) != 1.0 for b in conf_dict['beta']):
+                values = ' '.join('%g' % float(b) for b in conf_dict['beta'])
+                raise PybnfError(
+                    f"'beta' is not read by job_type = {fit_type}",
+                    f"This config file sets 'beta = {values}', but job_type = {fit_type} does "
+                    f"not temper its target: it samples the beta = 1 posterior whatever beta "
+                    f"is set to. Only {readers} read beta.",
+                    "Remove the 'beta' line, or use job_type = mh to sample the tempered "
+                    "posterior.")
+
         # exchange_every/reps_per_beta are pt-only; pin them for the non-pt methods
         # (the warning for a user who set them on a non-pt fit comes from
         # check_unused_keys now).
@@ -244,6 +274,13 @@ class MCMCFamilyConfig(PyBNFConfigModel):
 
 class BayesianAlgorithm(Algorithm):
     """Superclass for Bayesian MCMC algorithms"""
+
+    #: Whether this sampler writes a draw to samples.txt at iteration ``i`` exactly when
+    #: ``burn_in < i <= max_iterations`` and ``i % sample_every == 0``. mh, pt, am, dream
+    #: and p_dream all do. The configuration reads this flag to refuse, at load, a run that
+    #: can record no draw at all (#921). A sampler that draws on some other schedule (hmc
+    #: keeps every post-warmup draw) sets it to False.
+    SAMPLES_AFTER_BURN_IN = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -350,6 +387,15 @@ class BayesianAlgorithm(Algorithm):
         for var in self.variables:
             if var.has_prior:
                 self.prior[var.name] = var
+
+    def _seeded_start_source(self):
+        """``'continue_run'`` or ``'starting_params'`` when start_run seeds every chain from
+        that key, else None. Mirrors the precedence in :meth:`start_run` (#1014)."""
+        if self.config.config.get('continue_run') == 1:
+            return 'continue_run'
+        if self.config.config.get('starting_params'):
+            return 'starting_params'
+        return None
 
     def start_run(self, setup_samples=True):
 

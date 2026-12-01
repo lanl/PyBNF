@@ -115,6 +115,10 @@ class HMCSampler(BayesianAlgorithm):
     :meth:`run` to drive NUTS in process instead of the dask score-column loop.
     """
 
+    # NUTS keeps every post-warmup draw (num_samples per chain); it never reads burn_in,
+    # sample_every or max_iterations to decide what to record.
+    SAMPLES_AFTER_BURN_IN = False
+
     def __init__(self, config):
         super().__init__(config)
         self.num_samples = config.config['num_samples']

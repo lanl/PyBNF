@@ -1410,6 +1410,8 @@ Algorithm Options
   
 **bootstrap**
   If assigned a positive value, estimate confidence intervals through a :ref:`bootstrapping <bootstrap>` procedure.  The assigned integer is the number of bootstrap replicates to perform.
+
+  Refused for the samplers (``mh``, ``pt``, ``am``, ``dream``, ``p_dream``, ``hmc``), whose posterior samples already describe the parameter uncertainty.
   
   Default: 0 (no bootstrapping)
   
@@ -2725,6 +2727,8 @@ For all Bayesian algorithms
   For ``pt``, should specify multiple values: the number of values should equal ``population_size``/``reps_per_beta``. Or you may instead use the ``beta_range`` key. Only the largest beta value in the list will constribute to statistical samples, and to get the true probability distribution, this maximum value should be 1.
   
   For ``sa``, should typically be set to a single, small value which will increase over the course of the fitting run. 
+
+  Only ``mh``, ``pt`` and ``sa`` read ``beta``. ``am``, ``dream``, ``p_dream`` and ``hmc`` always sample the beta = 1 posterior, so they refuse a ``beta`` other than 1.
   
   Default: 1
   
@@ -2749,6 +2753,11 @@ For all Bayesian algorithms except ``sa``
 
   This governs what reaches ``samples.txt`` and the histograms. It does **not** set the window
   the :math:`\hat{R}` / ESS diagnostics read -- see ``diagnostics_every``.
+
+  A draw is recorded at each iteration after ``burn_in`` that is a multiple of ``sample_every``,
+  up to ``max_iterations``. A configuration under which no iteration records a draw is refused
+  when it loads -- for example ``max_iterations = 400`` with ``burn_in`` left at its default of
+  10000. (``hmc`` does not read ``burn_in``.)
   
   Default: 10000
   
@@ -2838,6 +2847,8 @@ For Parallel Tempering
   
 **beta_range**
   As an alternative to setting ``beta``, the range of values of beta to use. Specify the minimum value, followed by the maximum value. The replicates will use ``population_size``/``reps_per_beta`` geometrically spaced beta values within this range. Only the replicas at the max beta value will be sampled. For the true probability distribution, the maximum value should be 1.
+
+  Refused by ``am``, ``dream``, ``p_dream`` and ``hmc``, which do not temper their target.
   
   Default: None (betas are set with the ``beta`` key)
   
@@ -2935,6 +2946,9 @@ For Adaptive MCMC
     
 **continue_run**
   When set to 1 the chains began at the MAP parameters, calculated covarience matrix, and diffusivity from the previous chain. 
+
+  It sets every chain's start, so it is refused together with ``starting_params`` or a start point
+  (``start_point`` / ``initial_value``), which it would override.
   
   Default: 0
   
@@ -2965,8 +2979,12 @@ For Adaptive MCMC
   ``kcat``), so round-tripping a result row back into it silently permutes the values — and it is
   validated against the declared bounds. It is not a drop-in replacement for a sampler, though:
   ``start_point`` pins only the first chain and the others start from independent draws, while
-  ``starting_params`` sets every chain. Note also that ``continue_run = 1`` overrides
-  ``starting_params`` entirely.
+  ``starting_params`` sets every chain.
+
+  The values are checked when the configuration loads. A line with more or fewer values than
+  there are free parameters is refused, as is a value outside its parameter's box, a value that is
+  not finite, and a value of 0 or less for a log-scaled parameter. ``starting_params`` together
+  with ``continue_run = 1`` is refused, because ``continue_run`` sets every chain itself.
 
   Default: None
 

@@ -28,6 +28,7 @@ import pytest
 
 from . import integration_harness as H
 from .context import algorithms, config
+from pybnf.printing import PybnfError
 
 DECLARED = ['kcat', 'Km', 'alpha']
 SORTED_IN_FILES = ['Km', 'alpha', 'kcat']   # case-sensitive: uppercase first
@@ -193,10 +194,23 @@ def test_sampler_files_and_starting_params_order(tmp_path, monkeypatch, objectiv
 
 
 @pytest.mark.parametrize('objective', OBJECTIVES)
-def test_continue_run_overrides_starting_params(tmp_path, monkeypatch, objective):
+def test_continue_run_and_starting_params_together_are_refused(tmp_path, monkeypatch, objective):
+    """``continue_run = 1`` starts every chain from the previous run's MLE_params.txt, so a
+    ``starting_params`` line beside it would never be used. It used to be accepted without a
+    word; now the configuration is refused when it loads (#1013)."""
+    from pybnf.parse import load_config
+    H.install(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'order.conf').write_text(
+        _sampler_conf(tmp_path, objective) + 'continue_run = 1\n')
+    with pytest.raises(PybnfError, match="both 'starting_params' and 'continue_run' are set"):
+        load_config(str(tmp_path / 'order.conf'))
+
+
+@pytest.mark.parametrize('objective', OBJECTIVES)
+def test_continue_run_starts_every_chain_from_the_previous_mle(tmp_path, monkeypatch, objective):
     """With ``continue_run = 1`` every chain starts from the previous run's
-    ``adaptive_files/MLE_params.txt`` (one value per parameter, declaration order), and
-    ``starting_params`` is ignored."""
+    ``adaptive_files/MLE_params.txt`` (one value per parameter, declaration order)."""
     from pybnf.parse import load_config
     from pybnf.pybnf import _create_algorithm
     H.install(monkeypatch)
@@ -207,8 +221,9 @@ def test_continue_run_overrides_starting_params(tmp_path, monkeypatch, objective
     np.savetxt(adaptive / 'MLE_params.txt', previous_mle)
     np.savetxt(adaptive / 'diff.txt', [0.1])
     np.savetxt(adaptive / 'diffMatrix.txt', np.eye(3))
-    (tmp_path / 'order.conf').write_text(
-        _sampler_conf(tmp_path, objective) + 'continue_run = 1\n')
+    conf_text = _sampler_conf(tmp_path, objective).replace('starting_params = 7 70 0.3\n', '')
+    assert 'starting_params' not in conf_text
+    (tmp_path / 'order.conf').write_text(conf_text + 'continue_run = 1\n')
     alg = _create_algorithm(load_config(str(tmp_path / 'order.conf')))
     os.makedirs(alg.res_dir, exist_ok=True)
 

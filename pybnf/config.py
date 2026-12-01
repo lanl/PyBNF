@@ -397,6 +397,7 @@ class Configuration:
         # naming a profiled-out parameter is caught rather than silently ignored.
         self._load_start_point()
         self._check_starting_params()
+        self._check_sampler_run_settings()
         self._load_postprocessing()
         # A postprocessing target is one more key a consumer reads (#850).
         self._check_output_keys_unique()
@@ -4239,6 +4240,59 @@ class Configuration:
         """
         return v.prior_support()
 
+    @classmethod
+    def _refuse_bad_start_value(cls, v, theta, where, box_hint=None):
+        """Refuse a start value ``theta`` (in ``v``'s own units) that ``v`` cannot start at.
+
+        Shared by the two ways a configuration gives a start value: ``start_point`` /
+        ``initial_value`` (by name) and ``starting_params`` (by position, #1013), so both
+        refuse exactly the same values. ``where`` names the line the value came from.
+        ``box_hint`` replaces the last sentence of the out-of-box message.
+        """
+        name = v.name
+        if not np.isfinite(theta):
+            raise PybnfError(
+                f"non-finite start point for '{name}'",
+                f"{where} is not a finite number. A start point is a point the fit "
+                f"evaluates, so it must be finite.")
+        if v.log_space and theta <= 0.0:
+            raise PybnfError(
+                f"non-positive start point for log-scaled parameter '{name}'",
+                f"{where} is not positive, but '{name}' is sampled on a log scale, so its "
+                f"value must be > 0.",
+                f"A start point is always given in the parameter's OWN units, never in log "
+                f"space. If you meant the point whose log10 is {theta}, write "
+                f"{10.0 ** theta:g}.")
+        lo_u, hi_u = cls._start_point_box(v)
+        u = v.to_sampling_space(theta)
+        # Two checks, because two different comparisons are made downstream and they must
+        # not disagree. The first is against the DECLARED box in sampling space, which is
+        # the only one that sees a `u`-flagged box (there lower_bound/upper_bound are
+        # +-inf). The second replays the exact theta-space comparison every consumer
+        # makes via ``set_value(..., reflect=False)``. They are not equivalent at ULP
+        # resolution: ``log10`` is monotone but not injective there, so a theta a few ULP
+        # outside a log-scaled wall maps to exactly the wall's ``u``. Checking only the
+        # first accepted such a value at load and then let it raise a bare
+        # OutOfBoundsException at run time -- reported as "an unknown error ... please
+        # report this bug", which is precisely what this method exists to prevent (#583).
+        out_of_box = not (lo_u <= u <= hi_u)
+        if not out_of_box:
+            try:
+                v.set_value(theta, reflect=False)
+            except OutOfBoundsException:
+                out_of_box = True
+        if out_of_box:
+            lo_t, hi_t = v.from_sampling_space(lo_u), v.from_sampling_space(hi_u)
+            raise PybnfError(
+                f"start point out of bounds for '{name}'",
+                f"{where} lies outside the box declared for '{name}', "
+                f"[{lo_t:g}, {hi_t:g}].",
+                "A start point is refused rather than moved. PyBNF does not clamp an "
+                "out-of-box value to the nearest bound -- it reflects it back inside, "
+                "which lands the fit on an arbitrary interior point that is neither the "
+                "point you asked for nor the bound. "
+                + (box_hint or "Widen the bounds or correct the value."))
+
     def _load_start_point(self):
         """Resolve the fit's declared start point into ``self.start_point`` (#583/#559, ADR-0117).
 
@@ -4343,47 +4397,7 @@ class Configuration:
                     f"start point for unknown parameter '{name}'",
                     f"{where} names '{name}', which is not a declared free parameter. "
                     f"The declared free parameters are: {known}.")
-            if not np.isfinite(theta):
-                raise PybnfError(
-                    f"non-finite start point for '{name}'",
-                    f"{where} is not a finite number. A start point is a point the fit "
-                    f"evaluates, so it must be finite.")
-            if v.log_space and theta <= 0.0:
-                raise PybnfError(
-                    f"non-positive start point for log-scaled parameter '{name}'",
-                    f"{where} is not positive, but '{name}' is sampled on a log scale, so its "
-                    f"value must be > 0.",
-                    f"A start point is always given in the parameter's OWN units, never in log "
-                    f"space. If you meant the point whose log10 is {theta}, write "
-                    f"{10.0 ** theta:g}.")
-            lo_u, hi_u = self._start_point_box(v)
-            u = v.to_sampling_space(theta)
-            # Two checks, because two different comparisons are made downstream and they must
-            # not disagree. The first is against the DECLARED box in sampling space, which is
-            # the only one that sees a `u`-flagged box (there lower_bound/upper_bound are
-            # +-inf). The second replays the exact theta-space comparison every consumer
-            # makes via ``set_value(..., reflect=False)``. They are not equivalent at ULP
-            # resolution: ``log10`` is monotone but not injective there, so a theta a few ULP
-            # outside a log-scaled wall maps to exactly the wall's ``u``. Checking only the
-            # first accepted such a value at load and then let it raise a bare
-            # OutOfBoundsException at run time -- reported as "an unknown error ... please
-            # report this bug", which is precisely what this method exists to prevent (#583).
-            out_of_box = not (lo_u <= u <= hi_u)
-            if not out_of_box:
-                try:
-                    v.set_value(theta, reflect=False)
-                except OutOfBoundsException:
-                    out_of_box = True
-            if out_of_box:
-                lo_t, hi_t = v.from_sampling_space(lo_u), v.from_sampling_space(hi_u)
-                raise PybnfError(
-                    f"start point out of bounds for '{name}'",
-                    f"{where} lies outside the box declared for '{name}', "
-                    f"[{lo_t:g}, {hi_t:g}].",
-                    "A start point is refused rather than moved. PyBNF does not clamp an "
-                    "out-of-box value to the nearest bound -- it reflects it back inside, "
-                    "which lands the fit on an arbitrary interior point that is neither the "
-                    "point you asked for nor the bound. Widen the bounds or correct the value.")
+            self._refuse_bad_start_value(v, theta, where)
             self.start_point[name] = theta
             self.start_point_spelling[name] = spelling
 
@@ -4395,6 +4409,17 @@ class Configuration:
                 "matched differently -- 'starting_params' is positional, by declaration order, "
                 "while a start point is by name. Keep the start point and delete "
                 "'starting_params'.")
+        if self.config.get('continue_run') == 1:
+            # The sampler base seeds the start point into the first chain and then overwrites
+            # every chain with adaptive_files/MLE_params.txt, so the start point was accepted
+            # and never used (found with #1013).
+            raise PybnfError(
+                'both start_point and continue_run are set',
+                "This config file declares a start point (start_point / initial_value) and also "
+                "sets 'continue_run = 1'. continue_run starts every chain from the previous "
+                "run's adaptive_files/MLE_params.txt, so the start point would never be used. "
+                "Delete the 'start_point' line(s) and 'initial_value:' field(s) (every sampler "
+                "parameter has a prior, so the field is optional), or remove 'continue_run = 1'.")
 
         self._warn_unbounded_start_points()
 
@@ -4412,22 +4437,114 @@ class Configuration:
         caused the bug report. The key keeps working unchanged for the six sampler fit_types
         that do read it.
         """
-        if not self.config.get('starting_params'):
+        values = self.config.get('starting_params')
+        if not values:
             return
         fit_type = self.config['fit_type']
         entry = FIT_TYPE_REGISTRY.get(fit_type)
-        if entry is not None and entry.family == 'sampler':
+        if entry is None or entry.family != 'sampler':
+            samplers = ' / '.join(sorted(c for c, e in FIT_TYPE_REGISTRY.items()
+                                         if e.family == 'sampler'))
+            raise PybnfError(
+                f"'starting_params' is not read by job_type = {fit_type}",
+                f"This config file sets 'starting_params', but job_type = {fit_type} has never "
+                f"read it -- only the samplers ({samplers}) do. Until now the line was accepted "
+                f"and then silently discarded, so the fit started somewhere else entirely.",
+                "Use the start point instead, which every job_type reads and which is matched by "
+                "NAME rather than by declaration order: one 'start_point = <parameter> <value>' "
+                "line per parameter you want to pin.")
+
+        # The sampler copies the values into every chain by position, in declaration order
+        # (samplers/base.py start_run), so each value is checked here against the parameter it
+        # will land on (#1013). Before this, an out-of-box value left am stuck outside the box
+        # for the whole run, an extra value was dropped and a missing one was an IndexError.
+        if self.config.get('continue_run') == 1:
+            raise PybnfError(
+                "both 'starting_params' and 'continue_run' are set",
+                "This config file sets 'starting_params' and also 'continue_run = 1'. "
+                "continue_run starts every chain from the previous run's "
+                "adaptive_files/MLE_params.txt, so 'starting_params' would never be used. "
+                "Delete one of the two lines.")
+        order = ', '.join(v.name for v in self.variables)
+        if len(values) != len(self.variables):
+            raise PybnfError(
+                f"'starting_params' has {len(values)} values for {len(self.variables)} "
+                f"free parameters",
+                f"'starting_params' gives one value per free parameter, in the order the "
+                f"parameters are declared: {order}. This config file gives {len(values)} "
+                f"value(s) for {len(self.variables)} parameter(s), so the values cannot be "
+                f"matched to the parameters.",
+                "Give exactly one value per parameter in that order, or use one "
+                "'start_point = <parameter> <value>' line per parameter instead, which is "
+                "matched by name.")
+        for i, (v, raw) in enumerate(zip(self.variables, values)):
+            self._refuse_bad_start_value(
+                v, float(raw),
+                f"Value {i + 1} of 'starting_params' ({raw}), which is for '{v.name}' "
+                f"(declaration order: {order}),",
+                box_hint="'starting_params' is matched to the parameters by declaration "
+                         "order. samples.txt and sorted_params*.txt sort their columns by "
+                         "name, so a row pasted from one of them can put a value on the wrong "
+                         "parameter. Check the order, widen the bounds, or correct the value.")
+
+    def _check_sampler_run_settings(self):
+        """Refuse sampler settings that cannot give the run the user asked for.
+
+        * ``bootstrap`` on any sampler (#935, #862). No sampler restores its own state for a
+          replicate: mh, pt and am stopped with a TypeError at the first replicate, after the
+          whole main run; dream and p_dream stopped each replicate after its initial
+          population, so every replicate's "fit" was a prior draw, and the replicate emptied
+          the main run's samples.txt; hmc has no reset at all.
+        * A ``max_iterations`` / ``burn_in`` / ``sample_every`` combination under which no
+          iteration records a draw (#921). mh, pt and am checked only
+          ``max_iterations > burn_in``, each in its own place, and dream and p_dream not at
+          all, so a dream run with the default burn_in finished "successfully" with an empty
+          samples.txt and no histograms or credible intervals.
+        """
+        fit_type = self.config['fit_type']
+        entry = FIT_TYPE_REGISTRY.get(fit_type)
+        if entry is None or entry.family != 'sampler':
             return
-        samplers = ' / '.join(sorted(c for c, e in FIT_TYPE_REGISTRY.items()
-                                     if e.family == 'sampler'))
-        raise PybnfError(
-            f"'starting_params' is not read by job_type = {fit_type}",
-            f"This config file sets 'starting_params', but job_type = {fit_type} has never "
-            f"read it -- only the samplers ({samplers}) do. Until now the line was accepted "
-            f"and then silently discarded, so the fit started somewhere else entirely.",
-            "Use the start point instead, which every job_type reads and which is matched by "
-            "NAME rather than by declaration order: one 'start_point = <parameter> <value>' "
-            "line per parameter you want to pin.")
+
+        if self.config.get('bootstrap'):
+            raise PybnfError(
+                f"bootstrap is not supported for job_type = {fit_type}",
+                f"This config file sets 'bootstrap = {self.config['bootstrap']}' with the sampler "
+                f"job_type = {fit_type}. No sampler restarts cleanly for a bootstrap replicate: "
+                f"depending on the sampler, the run either stopped with an error after the "
+                f"whole main run, or reported a random draw from the prior as each replicate's "
+                f"fit. A sampler's posterior samples already describe the parameter "
+                f"uncertainty.",
+                "Remove the 'bootstrap' line and use the credible intervals the sampler writes, "
+                "or bootstrap a fit with an optimizer job_type.")
+
+        if not getattr(entry.cls, 'SAMPLES_AFTER_BURN_IN', False):
+            return
+        max_iterations = self.config['max_iterations']
+        burn_in = self.config['burn_in']
+        sample_every = self.config['sample_every']
+        if sample_every < 1:
+            raise PybnfError(
+                f"sample_every must be at least 1, got {sample_every}",
+                f"job_type = {fit_type} records a draw every 'sample_every' iterations, so "
+                f"'sample_every' must be a positive whole number.")
+        if max_iterations <= burn_in:
+            raise PybnfError(
+                f"max_iterations ({max_iterations}) must be greater than burn_in ({burn_in}), "
+                f"otherwise no samples will be collected.",
+                hint=f"job_type = {fit_type} records draws only after the first 'burn_in' "
+                     f"iterations, and burn_in defaults to 10000 when the config file does not "
+                     f"set it. Raise max_iterations or lower burn_in.")
+        last_sampled = (max_iterations // sample_every) * sample_every
+        if last_sampled <= burn_in:
+            raise PybnfError(
+                "no iteration of this run records a sample",
+                f"job_type = {fit_type} records a draw at each iteration after burn_in "
+                f"({burn_in}) that is a multiple of sample_every ({sample_every}). No "
+                f"iteration from {burn_in + 1} to max_iterations ({max_iterations}) is a "
+                f"multiple of {sample_every}, so the run would finish with no samples, "
+                f"histograms or credible intervals.",
+                "Raise max_iterations, or lower burn_in or sample_every.")
 
     def _warn_unbounded_start_points(self):
         """Warn once for start points that no declared box can validate (#583 item 3, #559 §2).

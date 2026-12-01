@@ -264,15 +264,22 @@ def test_scale_is_refused_for_the_job_types_the_profiling_switches_are(tmp_path,
     common = ['edition = 2', 'model: parabola_v2.bngl', 'experiment: par1, data: par1.exp',
               'normal_var = v1 5 2', 'normal_var = v2 5 2', 'normal_var = v3 5 2',
               'population_size = 4', 'max_iterations = 20', 'verbosity = 0', 'burn_in = 2',
-              'sample_every = 1', 'adaptive = 5', 'beta_range = 0.5 1']
+              'sample_every = 1', 'adaptive = 5']
     refused = {}
     for switch, lines in _SWITCHES.items():
         refused[switch] = set()
         for job_type in sorted(FIT_TYPE_REGISTRY):
+            # pt runs a beta ladder; every other sampler refuses beta_range at load (#860),
+            # which would hide the refusal this test compares.
+            ladder = ['beta_range = 0.5 1'] if job_type == 'pt' else []
             try:
-                _configuration(common + ['job_type = %s' % job_type] + lines)
+                _configuration(common + ['job_type = %s' % job_type] + ladder + lines)
             except printing.PybnfError as error:
                 if _SAMPLER_REFUSAL.search(error.log_message):
                     refused[switch].add(job_type)
     assert refused['noise_profiling'], refused
     assert refused['scale'] == refused['noise_profiling'] == refused['linear_profiling'], refused
+    # Every sampler must reach the refusal under comparison; an earlier refusal of its own
+    # (a key it does not read, say) would silently shrink the sets.
+    samplers = {c for c, e in FIT_TYPE_REGISTRY.items() if e.family == 'sampler'}
+    assert refused['noise_profiling'] == samplers, refused

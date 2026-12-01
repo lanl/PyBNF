@@ -64,7 +64,12 @@ _E2 = ['edition = 2', 'model: parabola_v2.bngl', 'experiment: par1, data: par1.e
 _E1 = ['model = parabola.bngl : par1.exp', 'uniform_var = v1__FREE 0 10',
        'uniform_var = v2__FREE 0 10', 'uniform_var = v3__FREE 0 10',
        'population_size = 4', 'max_iterations = 20', 'verbosity = 0']
-_SAMPLER_KEYS = ['burn_in = 2', 'sample_every = 1', 'adaptive = 5', 'beta_range = 0.5 1']
+_SAMPLER_KEYS = ['burn_in = 2', 'sample_every = 1', 'adaptive = 5']
+
+
+def _beta_keys(job_type):
+    """pt runs a beta ladder; the other samplers refuse beta_range at load (#860)."""
+    return ['beta_range = 0.5 1'] if job_type == 'pt' else []
 
 
 # =============================================================================================
@@ -80,7 +85,8 @@ def test_the_sampler_set_is_the_registry_family():
 
 @pytest.mark.parametrize('job_type', SAMPLERS)
 def test_scale_is_refused_for_every_sampler(tmp_path, monkeypatch, job_type):
-    lines = _E2 + ['job_type = %s' % job_type, 'objective = chi_sq', *_SAMPLER_KEYS]
+    lines = _E2 + ['job_type = %s' % job_type, 'objective = chi_sq', *_SAMPLER_KEYS,
+                   *_beta_keys(job_type)]
     _load(tmp_path, monkeypatch, lines)          # the same job without scale loads
     error = _refusal(tmp_path, monkeypatch, lines + ['normalization y = scale'])
     assert error.log_message == ('normalization scales y analytically (scale), which is not '

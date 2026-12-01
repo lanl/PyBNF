@@ -119,7 +119,10 @@ giving the start value, where it came from, and the box it was checked against::
 The ``source`` column is the thing to read. ``start_point`` / ``initial_value`` mean you pinned
 that coordinate; ``box_center`` means it came from the 0.5 quantile of the bounded prior;
 ``sampled`` means it was drawn from the prior or bounds, as a population algorithm or sampler
-does; ``refine`` means the previous phase's best fit was injected by a method chain.
+does; ``refine`` means the previous phase's best fit was injected by a method chain. For a
+sampler, ``starting_params`` and ``continue_run`` mean every chain was set from that key: the
+``starting_params`` line, or the previous run's ``adaptive_files/MLE_params.txt``. (``hmc`` does
+not write this file.)
 
 This matters most when a fit converges to a plausible-looking number from the wrong place, which
 has no symptom of its own. In particular, ``box_center`` for a **truncated non-uniform** prior is
