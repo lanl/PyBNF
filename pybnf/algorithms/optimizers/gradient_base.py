@@ -456,7 +456,7 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
 
     def _require_sensitivity_backend(self):
         """Refuse a model whose backend has no forward-sensitivity hooks."""
-        self.check_models(self.model_list, self.config)
+        self.check_models(self.model_list, getattr(self, 'config', None))
 
     @classmethod
     def check_models(cls, models, config):
@@ -465,7 +465,8 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
         BNG2.pl, a RoadRunner SBML model. :meth:`Algorithm._check_refiner_against_models` asks
         this of a refiner before the search it polishes, which hands the refiner these models;
         asked when the refiner was built, it came after that whole search."""
-        key = ('job_type' if config.config.get('fit_type') == cls.fit_type
+        settings = getattr(config, 'config', None) or {}
+        key = ('job_type' if settings.get('fit_type', cls.fit_type) == cls.fit_type
                else 'refine_method')
         for model in models:
             if not hasattr(model, 'enable_output_sensitivities'):

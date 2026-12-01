@@ -133,7 +133,8 @@ def _flag(sim_params, key, suffix):
 def _who(config):
     """The setting that chose multiple shooting, for a refusal to name: the job's own
     ``job_type``, or the ``refine_method`` of a fit that refines with it."""
-    return ('job_type = ms' if config.config.get('fit_type') == 'ms'
+    settings = getattr(config, 'config', None) or {}
+    return ('job_type = ms' if settings.get('fit_type', 'ms') == 'ms'
             else 'refine_method = ms')
 
 
