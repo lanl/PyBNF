@@ -451,6 +451,10 @@ of the answer.
 * **A stage that cannot be built faithfully at its point is skipped, not fatal.** A stage callable
   may raise `StageSkipped`; `run_homotopy` records it (`HomotopyResult.skipped`, shown in the
   trace) and starts the next stage from the same point. Multiple shooting raises it for a rung
-  whose seed puts a negative state at a knot, or a 0 that its floor stands in for and the model
-  amplifies: a property of the point the rung is seeded from, which ended a whole multi-start fit
-  when it was an error, though the fit's answer was positive throughout.
+  whose seed puts a negative state at a knot (below the integrator's own noise), or a 0 that its
+  floor stands in for and the model amplifies: a property of the point the rung is seeded from,
+  which ended a whole multi-start fit when it was an error, though the fit's answer was positive
+  throughout. Whether the floor matters is measured by moving it further down and rescoring the
+  same seeded rung, so the restart's own integration error, common to both, does not count: a
+  first version compared the seeded segments with the single-shoot certificate, and skipped
+  rungs the floor could not touch once an action loosened its tolerances.

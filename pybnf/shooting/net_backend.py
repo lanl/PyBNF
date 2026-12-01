@@ -259,6 +259,12 @@ class NetSegmentBackend(SegmentBackend):
         self._lanes[lane] = (prepared, engine, sim)
         return self._lanes[lane]
 
+    def integration_tolerances(self):
+        """The scored action's own ``atol``/``rtol`` where it states them, else bngsim's."""
+        from .backend import DEFAULT_ATOL, DEFAULT_RTOL
+        return (float(self._tolerances.get('atol', DEFAULT_ATOL)),
+                float(self._tolerances.get('rtol', DEFAULT_RTOL)))
+
     def _run_kwargs(self):
         """The action's own tolerances and this fit's ``wall_time_sim``, as the ordinary
         net simulate path passes them."""

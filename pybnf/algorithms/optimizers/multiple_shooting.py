@@ -393,13 +393,17 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         for index, start in enumerate(self.start_psets):
             if self._budget_spent():
                 break
+            if self._reached_min_objective():
+                logger.info('Minimum objective value achieved')
+                print1('Minimum objective value achieved')
+                break
             solver = GaussNewtonSolver(max_iterations=self.inner_iterations,
-                                       stop_check=self._budget_spent)
+                                       stop_check=self._should_stop)
             result = run_multiple_shooting(
                 specs, self.objective, self.variables, self._pset_from_u,
                 self._param_vec(start), ladder=rungs, schedule=self.schedule,
                 inner_solver=solver, max_outer=self.max_outer,
-                aux_decades=self.aux_decades, stop_check=self._budget_spent,
+                aux_decades=self.aux_decades, stop_check=self._should_stop,
                 on_iterate=self._record_iterate, on_stage=self._report_stage,
                 pool=self.pool)
             # Segment integrations, not augmented-model evaluations: one evaluation is m
@@ -420,6 +424,16 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                 print0('Warning: some of this run\'s scores did not go through the '
                        'ordinary single-shoot path and are not comparable with an '
                        'ordinary fit\'s.')
+
+    def _reached_min_objective(self):
+        """Whether a certified iterate has scored below ``min_objective``, the stop every fit
+        type that runs the propose/score loop makes; this one drives its own search and used
+        to ignore the key."""
+        return (len(self.trajectory) > 0
+                and self.trajectory.best_score() < self.config.config['min_objective'])
+
+    def _should_stop(self):
+        return self._budget_spent() or bool(self._reached_min_objective())
 
     def multistart_records(self):
         """One row per start for ``Results/multistart_summary.txt`` (#658).

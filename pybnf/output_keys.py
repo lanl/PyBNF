@@ -53,12 +53,22 @@ def _action_suffixes(model):
 
 
 def _truthy(value):
+    """An action's on/off setting as the bngsim bridges read it (``action_flag``): BNGL
+    arithmetic, on when not zero. A value that is not a number at all is taken as on here,
+    where only an output's key is decided, and is refused by name when the action runs. An
+    expression used to be on whatever it evaluated to, so ``continue=>1-1`` was keyed as a
+    continuation of the run before it, though the run did not continue."""
     text = str(value).strip().strip('"\'') if value is not None else ''
     if text in ('', '0'):
         return False
     try:
         return float(text) != 0.0
     except ValueError:
+        pass
+    from .bngsim_model.expressions import _eval_numeric
+    try:
+        return float(_eval_numeric(text)) != 0.0
+    except Exception:       # not a number: the run refuses it, naming the setting
         return True
 
 

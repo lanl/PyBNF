@@ -1,5 +1,5 @@
-- **A gradient fit of a network-free model ended in "an unknown error".** `job_type = gntr`,
-  `trf` or `lbfgs` on a model simulated with NFsim or RuleMonkey, which has no forward
-  sensitivities, failed with an `AttributeError`; as a `refine_method`, after the whole
-  search. It is now refused by name when the fit sets its models up, before any search, as is
-  a gradient refiner given a model `bngl_backend = auto` sent to BNG2.pl.
+- **A gradient fit of a model it cannot differentiate failed late or with "an unknown
+  error".** On a network-free model (NFsim, RuleMonkey) `gntr`, `trf` and `lbfgs` ended in an
+  `AttributeError`, and a gradient `refine_method` failed only after the whole search, there
+  and on a scored stochastic action (`method=>"ssa"`) or a model `bngl_backend = auto` sent to
+  BNG2.pl. Each is now refused by name when the fit sets its models up, before any search.

@@ -777,3 +777,58 @@ def test_a_network_free_action_reads_its_numbers_as_bngl_arithmetic(tmp_path, mo
     H.drive(alg)
     # Stochastic, so the score is not zero; it is finite only if every row was simulated.
     assert np.isfinite(alg.trajectory.best_score())
+
+
+# ---------------------------------------------------------------------------
+# Found by the fourth independent review
+# ---------------------------------------------------------------------------
+
+@pytest.mark.bngsim
+def test_a_gradient_refiner_refuses_a_scored_stochastic_run_before_the_search(tmp_path):
+    """A scored method=>"ssa" has no forward sensitivities; the backend refused it per
+    evaluation, which for a refine_method came after the whole search (as on main)."""
+    H.require_bng2pl()
+    model = _decay_bngl(tmp_path / 'm.bngl', action=(
+        'simulate({method=>"ssa",t_end=>3,n_steps=>3,suffix=>"tc"})'))
+    exp = _exp_file(tmp_path / 'tc.exp', [0.0, 1.0, 2.0, 3.0], [1.0, 0.6, 0.4, 0.2], 'A_tot')
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim',
+                 'model = %s : %s' % (model, exp), 'job_type = de', 'objective = sos',
+                 'population_size = 4', 'max_iterations = 2', 'refine = 1',
+                 'refine_method = gntr', 'uniform_var = k_deg 0.1 10')
+    with pytest.raises(PybnfError, match=r"refine_method = gntr.*method 'ssa'"):
+        H.build(conf, 'de')
+
+
+@_end_to_end
+def test_ms_stops_once_min_objective_is_reached(tmp_path, monkeypatch):
+    """Every fit type on the propose/score loop stops at min_objective; ms drives its own
+    search and ran every start to convergence instead."""
+    t = np.arange(0.0, 10.01, 0.5)
+    model = _ab_bngl(tmp_path / 'ab.bngl', 1.0)
+    exp = _exp_file(tmp_path / 'ab.exp', t, _b_of_t(t, 0.5, 0.2), 'Btot')
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+                 'job_type = ms', 'objective = sos', 'uniform_var = k1 0.01 3',
+                 'uniform_var = k2 0.01 3', 'experiment: ab, data: %s' % exp,
+                 'population_size = 3', 'max_iterations = 25', 'min_objective = 1e6')
+    alg = _fit(conf, monkeypatch)
+    assert len(alg.homotopies) == 1
+    assert alg.homotopies[0].stop_reason == 'stopped'
+
+
+def test_the_lwf_segment_reads_a_fractional_flag_as_on():
+    """The Liu-West filter's segment integrator read steady_state=>0.5 as off with int(),
+    where every other bngsim path now reads a setting as on when it is not zero."""
+    from pybnf.bngsim_model.segment import _field_in_force
+    assert _field_in_force('m', 'simulate(...)', 'steady_state', '0.5') is True
+    assert _field_in_force('m', 'simulate(...)', 'steady_state', '0') is False
+
+
+@pytest.mark.parametrize('text, on', [('1-1', False), ('2-1', True), ('"0.5*2"', True),
+                                      ('0', False), ('1', True)])
+def test_an_output_key_reads_a_continue_flag_as_the_run_reads_it(text, on):
+    """continue=>1-1 was keyed as a continuation of the run before it, whatever the
+    expression evaluated to, while the run read it as off."""
+    from pybnf.bngsim_model.expressions import action_flag
+    from pybnf.output_keys import _truthy
+    assert _truthy(text) is on
+    assert action_flag(text, 'continue', 'here') is on

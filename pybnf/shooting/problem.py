@@ -610,7 +610,7 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
     pset = pset_from_u(reported)
     name = name or ('m=%i' % n_segments)
     staged, blocks, scales = [], [], {}
-    floored = False
+    floored = []                  # (block name, mask) of the zeros written as the floor
     for spec in specs:
         experiment = SegmentedExperiment(spec, spec.grid(n_segments))
         nominal = np.maximum(np.asarray(spec.backend.nominal_state, dtype=float), STATE_FLOOR)
@@ -623,17 +623,20 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
             _require_positive_knot(experiment, knot_time, seed, magnitude, name)
             # Every positive value is stored exactly, however small: a floor that does not
             # know the model's units moved a decay that had reached 5e-13 at a knot up to 1e-12.
-            # Only a value a log10 cannot hold -- zero, or the rounding a solver leaves around
-            # it -- is written as the floor, and checked below.
+            # Only a value a log10 cannot hold -- zero, or the solver's noise around it -- is
+            # written as the floor, and checked below.
             representable = seed > 0.0
-            floored = floored or not np.all(representable)
+            if not np.all(representable):
+                floored.append((block_name, ~representable))
             initial = np.log10(np.where(representable, seed, STATE_FLOOR))
             # A knot's own value is always inside its box. A state that has fallen more than
             # aux_decades below its peak by the knot used to be clipped up to the box's floor,
             # so the rung started from a state the trajectory does not reach, and the scaled
             # defect, measured against the peak, still read as continuous (a decay scored as
             # ln(A) fitted a different series on its segmented rungs).
-            block_lower = np.minimum(lower, initial - 1.0)
+            # A floored zero's box also holds the probe _require_floor_is_inert scores it at.
+            margin = np.where(representable, 1.0, 1.0 + FLOOR_PROBE_DECADES)
+            block_lower = np.minimum(lower, initial - margin)
             block_upper = np.maximum(upper, initial + 1.0)
             blocks.append(VariableBlock(block_name, experiment.state_names, block_lower,
                                         block_upper, initial))
@@ -641,7 +644,7 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
     problem = MultipleShootingProblem(staged, objective, variables, pset_from_u, blocks, scales,
                                       name=name, pool=pool)
     if floored:
-        _require_faithful_seed(problem, reported)
+        _require_floor_is_inert(problem, reported, floored)
     return problem
 
 
@@ -674,19 +677,32 @@ def _seed_knots(experiment, pset, nominal):
     return seeds, np.maximum(magnitude, STATE_FLOOR)
 
 
-#: How far below zero, relative to a state's own magnitude, a knot value may sit and still be
-#: read as zero: an integrator leaves a species that should be 0 at about -1e-15 of its scale.
-NEGATIVE_KNOT_TOLERANCE = 1e-8
+#: How far below zero, in units of a state's numerical error, a knot value may sit and still be
+#: the solver's noise around zero rather than a negative state.
+NEGATIVE_KNOT_NOISE = 10.0
 
-#: How closely a rung seeded with a floored zero must reproduce the series' own score at the
-#: seed for its transcription to be the requested fit there (relative, absolute).
-SEED_FIDELITY_RTOL = 1e-6
-SEED_FIDELITY_ATOL = 1e-9
+#: How far down a floored zero is moved to see whether the floor matters, in decades.
+FLOOR_PROBE_DECADES = 6.0
+
+#: How much a rung's score may change when its floored zeros move FLOOR_PROBE_DECADES further
+#: down, relative to the score, before the floor counts as changing the fit: this, or
+#: FLOOR_SENSITIVITY_PER_RTOL times the integrator's relative tolerance if that is larger. The
+#: probe is not quite neutral to the integrator: bngsim gives each species an absolute tolerance
+#: from its own starting value, so moving a floored state moves the step control, by about
+#: 0.1 rtol of the score at rtol = 1e-4. An amplified floor moves it by order one.
+FLOOR_SENSITIVITY_RTOL = 1e-6
+FLOOR_SENSITIVITY_PER_RTOL = 100.0
 
 
 def _require_positive_knot(experiment, knot_time, seed, magnitude, stage):
     """Skip a rung whose seed puts a negative state at a knot: a knot is stored as the log10 of
     each state, so it cannot hold one.
+
+    "Negative" means below the solver's own noise: a species that has decayed to 3e-8 and is
+    integrated at ``atol = 1e-4`` may come back as -4e-8, which is a zero to this test. The
+    noise is ``atol + rtol * |state|`` at the backend's tolerances
+    (:meth:`~pybnf.shooting.backend.SegmentBackend.integration_tolerances`), with room for the
+    gap between local and global error.
 
     The rung is skipped, not the run ended: whether a state is negative at a knot depends on
     the point the rung is seeded from (a start whose trajectory dips below zero, in a fit whose
@@ -694,9 +710,10 @@ def _require_positive_knot(experiment, knot_time, seed, magnitude, stage):
     counts time up from -10 used to be floored and clipped to a positive value there, so the
     segments after the knot integrated a different series.
     """
+    atol, rtol = experiment.backend.integration_tolerances()
     negative = [(name, value) for name, value, scale
                 in zip(experiment.state_names, seed, magnitude)
-                if value < -NEGATIVE_KNOT_TOLERANCE * max(scale, STATE_FLOOR)]
+                if value < -NEGATIVE_KNOT_NOISE * (atol + rtol * max(scale, STATE_FLOOR))]
     if not negative:
         return
     raise StageSkipped(stage, (
@@ -706,33 +723,44 @@ def _require_positive_knot(experiment, knot_time, seed, magnitude, stage):
             ', '.join("'%s' is %.6g" % (name, value) for name, value in negative))))
 
 
-def _require_faithful_seed(problem, reported):
-    """Skip a rung that, seeded with a zero state written as :data:`STATE_FLOOR`, does not
-    reproduce the series' own score at the seed.
+def _require_floor_is_inert(problem, reported, floored):
+    """Skip a rung whose score depends on the floor its zero states are written as.
 
-    A knot cannot hold an exact 0, so the floor stands in for it, which is harmless unless the
-    model amplifies it: an unseeded autocatalyst ``X + F -> 2 X`` regrows from 1e-12 after the
-    knot, and the segments then score a different series while the scaled defect reads 1e-12.
-    Seeded from a continuous run, a faithful rung scores what the series scores, so the
-    single-shoot certificate at the same point is the test. Asked only when a zero was floored,
-    so an ordinary rung pays nothing for it.
+    A knot cannot hold an exact 0, so :data:`STATE_FLOOR` stands in for it, which is harmless
+    unless the model amplifies it: an unseeded autocatalyst ``X + F -> 2 X`` regrows from the
+    floor after the knot, and the segments then score a different series while the scaled
+    defect reads 1e-12. The test is the floor's own effect, measured in isolation: the rung is
+    scored with its floored zeros at the floor and again :data:`FLOOR_PROBE_DECADES` lower,
+    with every other coordinate the same. Both passes restart at the same knots from the same
+    states, so the integrator's own error is common to them, and only what the floor does
+    moves the score, apart from the step control the floored states' own tolerances steer (see
+    :data:`FLOOR_SENSITIVITY_PER_RTOL`); the test is relative, so it does not depend on the
+    model's units.
+    (Comparing the seeded segments with the single-shoot certificate instead measured the
+    restart error too, and skipped rungs the floor could not affect once an action set its
+    tolerances to 1e-4.) Asked only when a zero was floored, so an ordinary rung pays nothing.
     """
-    u0 = problem.layout.initial_point(reported)
-    segmented = problem.objective_at(u0).value
-    if not np.isfinite(segmented):
+    layout = problem.layout
+    u0 = layout.initial_point(reported)
+    probe = u0.copy()
+    for block_name, mask in floored:
+        coordinates = np.arange(layout.slice_of(block_name).start,
+                                layout.slice_of(block_name).stop)[mask]
+        probe[coordinates] -= FLOOR_PROBE_DECADES
+    lower = problem.objective_at(probe).value
+    at_floor = problem.objective_at(u0).value     # last, so the memo holds the start point
+    if not (np.isfinite(lower) and np.isfinite(at_floor)):
         return              # a seed that does not simulate is the outer loop's to handle
-    certificate = problem.certify(reported)
-    if not certificate.accepted:
-        return
-    whole = certificate.objective
-    if abs(segmented - whole) <= (SEED_FIDELITY_RTOL * max(abs(segmented), abs(whole))
-                                  + SEED_FIDELITY_ATOL):
+    rtol = max(experiment.backend.integration_tolerances()[1]
+               for experiment in problem.experiments)
+    allowed = max(FLOOR_SENSITIVITY_RTOL, FLOOR_SENSITIVITY_PER_RTOL * rtol)
+    if abs(at_floor - lower) <= allowed * max(abs(at_floor), abs(lower)):
         return
     raise StageSkipped(problem.name, (
         "a knot stores the log10 of each state, so a state that is 0 at a knot restarts at "
-        "%g, and from the point this rung is seeded from the model grows it: the segments "
-        "score %.6g where the series scores %.6g" % (STATE_FLOOR, segmented, whole)))
-
+        "%g, and from the point this rung is seeded from the model amplifies it: written "
+        "%g decades lower, the segments score %.6g instead of %.6g"
+        % (STATE_FLOOR, FLOOR_PROBE_DECADES, lower, at_floor)))
 
 # ---------------------------------------------------------------------------
 # Small helpers

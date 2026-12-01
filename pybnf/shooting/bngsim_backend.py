@@ -219,6 +219,16 @@ class BngsimSegmentBackend(SegmentBackend):
         self.model._current_action_suffix = self.suffix
         self._point = pset
 
+    def integration_tolerances(self):
+        """The SBML model's own ``(rtol, atol)`` pair (``sbml_rtol`` / ``sbml_atol``, or what it
+        derives from its scale), read off a prepared lane; bngsim's defaults before one is."""
+        lane = next((entry for entry in self._lanes if entry is not None), None)
+        tolerances = getattr(self.model, '_effective_tolerances', None)
+        if lane is None or tolerances is None:
+            return super().integration_tolerances()
+        rtol, atol = tolerances(lane[1])
+        return float(atol), float(rtol)
+
     def _context(self, pset, lane):
         """Lane ``lane``'s engine model and ``Simulator``, built on demand.
 

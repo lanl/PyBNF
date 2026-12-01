@@ -375,7 +375,9 @@ def _field_in_force(model_name, line, key, value):
     """Whether the ordinary path applies ``key`` of a simulate() action, read as it reads it."""
     if key == 'stop_if':
         return bool(str(value).strip().strip('"').strip("'"))
-    return bool(_number(model_name, line, key, value, int))
+    # On when not zero, as action_flag reads a setting on every other bngsim path (int() read
+    # steady_state=>0.5 as off here while the ordinary path ran it to steady state).
+    return _number(model_name, line, key, value) != 0.0
 
 
 def _number(model_name, line, key, value, cast=float):

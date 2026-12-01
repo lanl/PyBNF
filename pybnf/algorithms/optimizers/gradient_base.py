@@ -226,6 +226,51 @@ _FALLBACK_HINT = (
 )
 
 
+
+def _stochastic_scored_output(model, exp_data):
+    """``(output, method)`` for the first scored output of a bngsim ``.net`` or SBML model that
+    a non-ODE run produces, else ``None``.
+
+    An unscored stochastic action needs no sensitivities and runs (#475); a scored one cannot
+    be differentiated. An output this cannot resolve to one action is left to the run, which
+    reports it.
+    """
+    outputs = (exp_data or {}).get(getattr(model, 'name', None)) or {}
+    if not outputs:
+        return None
+    from ...bngsim_model.classification import _normalize_action_method
+    from ...bngsim_model.parsing import (
+        _parse_bifurcate_action, _parse_parameter_scan_action, _parse_simulate_action)
+    actions = []
+    for action in getattr(model, 'actions', None) or []:
+        if isinstance(action, str):
+            for parse in (_parse_simulate_action, _parse_parameter_scan_action,
+                          _parse_bifurcate_action):
+                params = parse(action.strip())
+                if params is not None:
+                    default = 'time_course' if parse is _parse_simulate_action else 'param_scan'
+                    actions.append((params.get('suffix', default), params))
+        elif getattr(action, 'suffix', None) is not None:
+            actions.append((action.suffix, action))
+    for output in outputs:
+        try:
+            action, _condition = resolve_output_key(model, output, actions)
+        except PybnfError:
+            continue
+        if isinstance(action, dict):
+            try:
+                method = _normalize_action_method(action.get('method', 'ode'),
+                                                  action.get('poplevel'))[0]
+            except ValueError:
+                continue
+        elif getattr(model, '_resolve_method', None) is not None:
+            method = model._resolve_method(action)
+        else:
+            method = getattr(action, 'method', 'ode')
+        if method != 'ode':
+            return output, method
+    return None
+
 class GradientOptimizer(ConcurrentMultiStartOptimizer):
     """The gradient-based leg of the concurrent multi-start base (#386/#500).
 
@@ -487,6 +532,16 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
                     hint=["Simulate the model through bngsim (an SBML model needs "
                           "'sbml_backend = bngsim'), which provides them.",
                           _FALLBACK_HINT])
+            stochastic = _stochastic_scored_output(model, getattr(config, 'exp_data', None))
+            if stochastic is not None:
+                # The backend refuses this per evaluation, which under refine came only once
+                # the whole search had run.
+                raise PybnfError(
+                    "Gradient-based fitting (%s = %s) requires deterministic ODE integration, "
+                    "and model '%s' scores output '%s' from a run with method %r, which has "
+                    "no forward sensitivities." % ((key, cls.fit_type,
+                                                    getattr(model, 'name', '?')) + stochastic),
+                    hint=[_FALLBACK_HINT])
 
     def _require_differentiable_dynamics(self):
         """Refuse a discrete-event model on a build that cannot differentiate one (#461/#536).

@@ -103,6 +103,12 @@ class SegmentTrace:
             None if self.d_end_ic is None else self.d_end_ic.shape)
 
 
+#: bngsim's own defaults where nothing else is stated (``Simulator.run``): a relative tolerance
+#: of 1e-8 and an absolute tolerance whose ceiling is 1e-8.
+DEFAULT_RTOL = 1e-8
+DEFAULT_ATOL = 1e-8
+
+
 class SegmentBackend(ABC):
     """What multiple shooting needs from a simulator, and nothing else.
 
@@ -138,6 +144,12 @@ class SegmentBackend(ABC):
         """
         del pset, n_lanes
         return 1
+
+    def integration_tolerances(self):
+        """``(atol, rtol)`` a segment is integrated at: the largest values in force, so a
+        state's numerical error at a knot is about ``atol + rtol * |state|`` at most. bngsim's
+        defaults unless the backend knows better."""
+        return DEFAULT_ATOL, DEFAULT_RTOL
 
     @property
     @abstractmethod
