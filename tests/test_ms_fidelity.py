@@ -16,10 +16,14 @@ PyBNF's own fitting code: a closed form, numpy by hand, or scipy.
   refused a negative or non-finite one;
 * #1049 -- the per-measurement binding table was dropped from every segment;
 
-and two that reviewing those turned up: ``ind_var_rounding = 1`` (a nearest-row match ms
-cannot reproduce) and ``steady_state=>1`` on a scored ``.net`` action (an early stop a
-segment never makes); and bngsim >= 0.17.3, which refuses a sensitivity run from a knot
-written over an advanced state, so every segment after the first failed.
+and what fixing and reviewing them turned up: ``ind_var_rounding = 1`` (a nearest-row match
+ms cannot reproduce); ``steady_state=>1`` on a scored ``.net`` action (an early stop a
+segment never makes), read as BNGL arithmetic; bngsim >= 0.17.3, which refuses a sensitivity
+run from a knot written over an advanced state, so every segment after the first failed; an
+SBML state a knot does not carry (a rate-ruled parameter, an event); ms's gates firing only
+after the search under ``refine_method = ms``; the last rung's tolerance on data of small
+magnitude; ``t_start:`` dropped from an experiment with data; a column-joint objective under
+a gradient fit; and a fraction given for a whole-number key.
 """
 
 import types
@@ -210,6 +214,7 @@ def test_a_postprocess_script_is_refused_for_an_ms_refine_before_the_search(tmp_
     ('ms_inner_iterations = 0', 'ms_inner_iterations'),
     ('ms_aux_decades = 0', 'ms_aux_decades'),
     ('ms_optimality_tol = 0', 'ms_optimality_tol'),
+    ('ms_final_grad_tol = 0', 'ms_final_grad_tol'),
     ('ms_max_penalty = 5', 'ms_max_penalty'),
 ])
 def test_an_ms_setting_out_of_range_is_refused_at_load(tmp_path, line, key):
@@ -229,8 +234,10 @@ def test_a_penalty_just_above_one_loads(tmp_path):
     exp = _exp_file(tmp_path / 'd.exp', [0.0, 1.0, 2.0], [1.0, 0.6, 0.4], 'A_tot')
     conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
                  'job_type = ms', 'objective = sos', 'uniform_var = k_deg 0.01 5',
-                 'experiment: d, data: %s' % exp, 'ms_penalty = 1.5')
+                 'experiment: d, data: %s' % exp, 'ms_penalty = 1.5',
+                 'ms_final_grad_tol = 1e-9')
     assert conf.config['ms_penalty'] == 1.5
+    assert conf.config['ms_final_grad_tol'] == 1e-9
 
 
 def test_nearest_row_matching_is_refused_for_ms(tmp_path):
@@ -494,3 +501,137 @@ def test_consecutive_knots_on_one_lane_restart_from_literal_states():
         assert trace.end_state[0] == pytest.approx(z * decay, rel=1e-5)
         assert trace.d_end_ic[0, 0] == pytest.approx(decay, rel=1e-5)
         assert trace.d_end_param[0, 0] == pytest.approx(-z * span * decay, rel=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Found by the first independent review
+# ---------------------------------------------------------------------------
+
+@_end_to_end
+def test_a_start_on_smaller_data_is_moved_as_gntr_would_move_it(tmp_path, monkeypatch):
+    """#914 a decade further down (A0 = 3e-4): the gradient at the box centre is below
+    ms_optimality_tol, so every rung met its test where it started and the run returned the
+    start, now labelled converged. The last rung is the ordinary problem and is solved to
+    gntr's own tolerance, so it moves. The oracle is the closed form at the start: k1 = k2 =
+    10**-0.5, where B(t) = A0 k t exp(-k t)."""
+    a0, times = 3e-4, np.arange(1.0, 11.0)
+    data = _b_of_t(times, 0.5, 0.2, a0=a0)
+    k = 10 ** -0.5
+    at_start = 0.5 * np.sum((a0 * k * times * np.exp(-k * times) - data) ** 2)
+    model = _ab_bngl(tmp_path / 'ab.bngl', a0)
+    exp = _exp_file(tmp_path / 'ab.exp', times, data, 'Btot')
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+                 'job_type = ms', 'objective = sos', 'loguniform_var = k1 0.01 10',
+                 'loguniform_var = k2 0.01 10', 'experiment: ab, data: %s' % exp,
+                 'population_size = 1', 'max_iterations = 25')
+    alg = _fit(conf, monkeypatch)
+    assert alg.trajectory.best_score() < 1e-2 * at_start
+    assert alg.multistart_records()[0].stop_reason == 'completed, last stage m=1 converged'
+
+
+def _refined_by_ms(tmp_path, action, *extra):
+    model = _decay_bngl(tmp_path / 'm.bngl', action=action)
+    exp = _exp_file(tmp_path / 'tc.exp', [0.0, 1.0, 2.0, 3.0],
+                    np.exp(-0.5 * np.array([0.0, 1.0, 2.0, 3.0])), 'A_tot')
+    return _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim',
+                 'model = %s : %s' % (model, exp), 'job_type = de', 'objective = sos',
+                 'population_size = 4', 'max_iterations = 2', 'refine = 1',
+                 'refine_method = ms', 'uniform_var = k_deg 0.1 10', *extra)
+
+
+@pytest.mark.parametrize('action, extra, why', [
+    ('simulate({method=>"ode",t_end=>3,n_steps=>3,suffix=>"tc",steady_state=>1})', (),
+     'steady_state=>1'),
+    ('simulate({method=>"ode",t_end=>3,n_steps=>3,suffix=>"tc",stop_if=>"A_tot<0.1"})', (),
+     'stop_if'),
+    ('simulate({method=>"ode",t_end=>3,n_steps=>3,suffix=>"tc"})', ('ms_knots = 7',),
+     'knot'),
+    ('simulate({method=>"ode",t_end=>3,n_steps=>3,suffix=>"tc"})',
+     ('ms_max_iterations = 0',), 'ms_max_iterations'),
+])
+def test_an_ms_refine_is_refused_before_the_search(tmp_path, action, extra, why):
+    """The refiner is built only once the search has finished, so its gates used to fire
+    after the whole search; each is now asked as the configuration loads, by the key that
+    chose ms."""
+    with pytest.raises(PybnfError, match=why) as err:
+        _refined_by_ms(tmp_path, action, *extra)
+    if why != 'knot':
+        assert 'refine_method = ms' in str(err.value.message)
+
+
+def test_an_action_flag_is_read_as_bngl_arithmetic():
+    """steady_state=>2-1 is on for the ordinary path (BNGL arithmetic, then int); ms read it
+    with float(), took it as off, and fitted a run the ordinary path stops early."""
+    with pytest.raises(PybnfError, match='steady_state=>1'):
+        MS._require_simple_net_action(None, {'steady_state': '2-1', 'suffix': 'tc'}, 'tc')
+    with pytest.raises(PybnfError, match='continues from a previous'):
+        MS._require_simple_net_action(None, {'continue': '"0.5*2"', 'suffix': 'tc'}, 'tc')
+
+
+_EVENT_SBML = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <model id="ev">
+    <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="S" compartment="c" initialConcentration="100" hasOnlySubstanceUnits="false"
+               boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters><parameter id="k" value="0.5" constant="true"/></listOfParameters>
+    <listOfReactions>
+      <reaction id="deg" reversible="false" fast="false">
+        <listOfReactants><speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><ci>k</ci><ci>S</ci></apply></math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+    <listOfEvents>
+      <event id="dose" useValuesFromTriggerTime="true">
+        <trigger initialValue="false" persistent="true"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><geq/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>5</cn></apply></math></trigger>
+        <listOfEventAssignments><eventAssignment variable="S"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>100</cn></math></eventAssignment></listOfEventAssignments>
+      </event>
+    </listOfEvents>
+  </model>
+</sbml>
+"""
+
+
+@pytest.mark.bngsim_sbml
+def test_an_sbml_model_with_events_is_refused_for_ms(tmp_path):
+    """A knot carries the species; an event's trigger state does not cross it, so a segment
+    that starts after the trigger time cannot be the model's own trajectory."""
+    xml = Path(tmp_path) / 'ev.xml'
+    xml.write_text(_EVENT_SBML)
+    exp = _exp_file(tmp_path / 'tc.exp', np.linspace(0, 10, 11), np.ones(11), 'S')
+    with pytest.raises(PybnfError, match='1 event'):
+        _load(tmp_path, 'edition = 2', 'model: %s' % xml, 'sbml_backend = bngsim',
+              'job_type = ms', 'objective = sos', 'uniform_var = k 0.01 3',
+              'experiment: tc, data: %s' % exp)
+
+
+def test_t_start_on_an_experiment_with_data_is_refused(tmp_path):
+    """Its simulation starts at t = 0 and outputs at the data's times, so the field was
+    dropped and every fit type scored the model run from 0."""
+    model = _decay_bngl(tmp_path / 'decay.bngl')
+    times = np.array([1.0, 2.0, 3.0])
+    exp = _exp_file(tmp_path / 'tc.exp', times, np.exp(-1.5 * (times - 1.0)), 'A_tot')
+    with pytest.raises(PybnfError, match='t_start: 1'):
+        _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+              'job_type = de', 'objective = sos', 'uniform_var = k_deg 0.1 10',
+              'experiment: tc, data: %s, t_start: 1' % exp)
+
+
+@pytest.mark.parametrize('fit, extra', [
+    ('gntr', ()), ('ms', ()), ('de', ('refine = 1', 'refine_method = lbfgs'))])
+def test_a_column_joint_objective_is_refused_for_a_gradient_fit(tmp_path, fit, extra):
+    """kl and wasserstein compare whole columns' distributions, with no per-point residual
+    to differentiate; a gradient fit ended with "an unknown error" at its first gradient."""
+    model = _decay_bngl(tmp_path / 'decay.bngl')
+    exp = _exp_file(tmp_path / 'tc.exp', [0.0, 1.0, 2.0], [1.0, 0.6, 0.4], 'A_tot')
+    with pytest.raises(PybnfError, match='column-joint'):
+        _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+              'job_type = %s' % fit, 'profile_objective = kl', 'uniform_var = k_deg 0.1 10',
+              'experiment: tc, data: %s' % exp, *extra)
+
+
+def test_a_fraction_for_a_whole_number_key_is_refused_by_name():
+    with pytest.raises(PybnfError, match='population_size takes a whole number; got 2.5'):
+        ploop(['population_size = 2.5\n'])

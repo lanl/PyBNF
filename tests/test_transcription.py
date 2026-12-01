@@ -778,41 +778,72 @@ class TestAugmentedLagrangian:
         assert seen == [schedule.optimality_tol]
         assert result.optimality <= schedule.optimality_tol
 
-    def test_an_unconstrained_rung_does_not_take_the_inner_flag_as_convergence(self):
-        """#913: the unsegmented rung used to stop after one inner solve whenever the solver
-        reported success, at whatever tolerance it met. A solver that reports success while
-        still far from stationary is not convergence: the loop asks again, and calls the
-        rung stalled -- not converged -- if the point will not move."""
-        problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
-        start = problem.layout.initial_point([0.4])
-
-        def lazy(subproblem, u0, tolerance):
-            # Claims success without taking a step: the shape of a solver whose own
-            # stopping test passed where the outer loop's measurement does not.
-            return InnerOutcome(u0, converged=True, n_evaluations=1)
-
-        result = AugmentedLagrangian(problem, lazy, max_stall=3).run(start)
-        assert not result.converged
-        assert result.stop_reason == 'stalled'
-        assert len(result.iterates) == 3
-        assert result.optimality > PenaltySchedule().optimality_tol
-
-    def test_an_unconstrained_rung_tightens_until_the_measurement_is_met(self):
-        """Each unmoved solve hands the next a tolerance ten times tighter, so a solver whose
-        scaled stopping test is looser than the projected-gradient measurement gets there."""
+    def test_an_unconstrained_rung_asks_for_its_own_tolerance(self):
+        """#913: the unsegmented rung was handed omega = 1/rho_0 = 0.1, took the solver's
+        success at that tolerance as convergence, and stopped one loose solve short of the
+        optimum. It is now handed its own tolerance, and a solver that finishes there has
+        finished the rung -- the test gntr itself applies."""
         problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
         seen = []
 
-        def picky(subproblem, u0, tolerance):
+        def finishes(subproblem, u0, tolerance):
             seen.append(tolerance)
-            if tolerance > 1e-8:
-                return InnerOutcome(u0, converged=True, n_evaluations=1)
-            return least_squares_inner_solver(subproblem, u0, 1e-12)
+            return InnerOutcome(u0, converged=True, n_evaluations=1)
 
-        result = AugmentedLagrangian(problem, picky, max_stall=3).run(
+        schedule = PenaltySchedule(unconstrained_tol=1e-9)
+        result = AugmentedLagrangian(problem, finishes, schedule=schedule).run(
+            problem.layout.initial_point([0.4]))
+        assert seen == [1e-9]
+        assert result.converged and result.stop_reason == 'converged'
+
+    def test_an_unconstrained_rung_that_will_not_move_or_finish_stalls(self):
+        """A solver that neither finishes nor moves (a failed start, an exhausted budget with
+        every step rejected) is not convergence: the rung is reported stalled."""
+        problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
+
+        def stuck(subproblem, u0, tolerance):
+            return InnerOutcome(u0, converged=False, n_evaluations=1)
+
+        result = AugmentedLagrangian(problem, stuck, max_stall=3).run(
+            problem.layout.initial_point([0.4]))
+        assert not result.converged
+        assert result.stop_reason == 'stalled'
+        assert len(result.iterates) == 3
+
+    def test_an_unconstrained_rung_keeps_solving_while_it_moves(self):
+        """An inner solve that runs out of iterations but moved is followed by another, until
+        the solver finishes -- not abandoned after the first."""
+        problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
+        calls = {'n': 0}
+
+        def capped(subproblem, u0, tolerance):
+            calls['n'] += 1
+            out = least_squares_inner_solver(subproblem, u0, tolerance)
+            if calls['n'] < 3:
+                halfway = 0.5 * (np.asarray(u0) + out.point)
+                return InnerOutcome(halfway, converged=False, n_evaluations=1)
+            return out
+
+        result = AugmentedLagrangian(problem, capped, max_outer=10).run(
             problem.layout.initial_point([0.4]))
         assert result.converged, result.stop_reason
-        assert seen[:3] == pytest.approx([1e-6, 1e-7, 1e-8])
+        assert calls['n'] == 3
+
+    def test_a_tolerance_below_the_schedule_floor_does_not_spin_to_max_outer(self):
+        """The #914 exemption waits for omega to reach optimality_tol; omega is floored at
+        TARGET_FLOOR, so a tolerance below the floor would wait forever. The wait ends at the
+        floor, and an unmoved accepted point then stalls."""
+        problem = ConstrainedQuadratic()
+
+        def claims_success(subproblem, u0, tolerance):
+            return InnerOutcome(ConstrainedQuadratic.OPTIMUM + np.array([1e-3, -1e-3]),
+                                converged=True, n_evaluations=1)
+
+        schedule = PenaltySchedule(optimality_tol=1e-20)
+        result = AugmentedLagrangian(problem, claims_success, schedule=schedule, max_outer=60,
+                                     max_stall=3).run(np.array([0.9, 0.0]))
+        assert result.stop_reason == 'stalled'
+        assert len(result.iterates) < 25
 
     def test_an_infeasible_system_stops_at_the_penalty_ceiling(self):
         class Infeasible(ConstrainedQuadratic):

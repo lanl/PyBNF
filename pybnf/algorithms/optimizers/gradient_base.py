@@ -272,6 +272,29 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
     _stop_verb = 'stopping'
 
     # --- construction / reset hooks ---------------------------------------- #
+    @classmethod
+    def check_loaded_config(cls, config):
+        """Refuse, as the configuration loads, an objective no gradient fit can differentiate.
+
+        A column-joint objective (``profile_objective = kl`` / ``wasserstein``) compares each
+        column's whole distribution, so there is no per-point residual for the assembly to
+        differentiate; such a fit ended with "an unknown error" at its first gradient, on every
+        gradient fit type. Called by :class:`~pybnf.config.Configuration` for the job's fit
+        type and for a ``refine_method``.
+        """
+        from ...objective import ColumnSummationObjective
+        objective = getattr(config, 'obj', None)
+        if not isinstance(objective, ColumnSummationObjective):
+            return
+        key = 'job_type' if config.config.get('fit_type') == cls.fit_type else 'refine_method'
+        raise PybnfError(
+            "%s = %s fits by the gradient of the objective, and this fit's objective, %s, is "
+            "column-joint: it compares each column's whole distribution, with no per-point "
+            "residual to differentiate." % (key, cls.fit_type, type(objective).__name__),
+            hint='Use a metaheuristic (job_type = de, pso, ss or cmaes) for a kl or '
+                 'wasserstein objective, or a per-point objective (sos, chi_sq, a noise_model) '
+                 'for a gradient fit.')
+
     def _check_config_supported(self, config):
         """Refuse a legacy (edition < 2) config before the base builds a single model --
         the cheapest gate, before the expensive network generation in ``Algorithm.__init__``

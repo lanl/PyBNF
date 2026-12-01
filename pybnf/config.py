@@ -1814,6 +1814,22 @@ class Configuration:
                         name, stacked, fields['measurement_params'], replicate_lengths)
                 action_type = self._infer_experiment_type(name, stacked, fields.get('type'))
                 points = sorted({float(x) for x in stacked[stacked.indvar]})
+                if fields.get('t_start') is not None and not self._time_error_active():
+                    # A grid read from the data starts the run at t = 0, whatever t_start
+                    # says, so the field was dropped without a word and every fit type
+                    # scored the model run from 0 -- a different model when the author meant
+                    # it to start late. Only a time_error grid and a constraint-only
+                    # experiment, which have no data grid, read it.
+                    raise PybnfError(
+                        f"Experiment '{name}' sets t_start: {fields['t_start']}, which an "
+                        "experiment with .exp data does not use: its simulation starts at "
+                        "t = 0 and outputs at the data's own times.",
+                        f"Experiment '{name}' sets t_start: {fields['t_start']}, which an "
+                        "experiment with .exp data does not use: its simulation starts at "
+                        "t = 0 and outputs at the data's own times, so the line was being "
+                        "dropped. Remove t_start: from the experiment line, or, to start the "
+                        "model at a later time, put the simulate() with its t_start in the "
+                        "model's actions block and map the data to it.")
                 if self._time_error_active():
                     # A time_error (marginalized) fit integrates the likelihood over the latent
                     # measurement time, which is only defined for a time course sampled densely

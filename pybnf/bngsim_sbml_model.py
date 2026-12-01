@@ -1133,6 +1133,32 @@ class BngsimSbmlModelNoTimeout(Model):
         self._engine_species_names = tuple(getattr(engine, 'species_names', None) or ())
         self._check_stated_species_atol()
 
+    def state_beyond_species(self):
+        """``(other states, events)``: what this model's ODE state holds besides its species,
+        and its events, as bngsim reads the document.
+
+        ``other states`` is a tuple of ``(name, what drives it)`` for each parameter or
+        compartment a rate rule or event assignment makes a state variable; ``events`` is how
+        many events the model has. Multiple shooting restarts a segment from the species
+        alone, so it refuses a model with either (an event's trigger state is not carried
+        either). Read from a fresh engine load, so asking costs one parse and is only done by
+        the fit type that needs the answer.
+        """
+        engine = self._load_bngsim_model_from_text(self._base_sbml_text)
+        describe = getattr(engine, 'describe', None)
+        if callable(describe):
+            info = describe()
+            others = tuple((str(state['name']), ', '.join(state.get('set_by') or ()) or '?')
+                           for state in info.get('other_states') or ())
+            return others, len(info.get('events') or ())
+        # A bngsim without describe() (before 0.17.3): its extra states are the engine's
+        # species that are not the document's, less the ones it only renamed.
+        document = set(self._species_names or ())
+        others = tuple((name, 'a rate rule or event')
+                       for name in getattr(engine, 'species_names', None) or ()
+                       if name not in document and not str(name).startswith('_ant_'))
+        return others, int(getattr(engine, 'n_events', 0) or 0)
+
     def _check_stated_species_atol(self):
         """Refuse a ``species_atol`` naming a species this model does not integrate (#586).
 

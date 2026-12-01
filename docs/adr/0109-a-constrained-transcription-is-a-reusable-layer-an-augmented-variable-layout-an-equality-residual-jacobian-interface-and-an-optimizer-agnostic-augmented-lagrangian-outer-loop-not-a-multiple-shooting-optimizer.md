@@ -427,15 +427,21 @@ of the answer.
   rung stalls short of the optimum, and at 0.1 never leaves its start. `PenaltySchedule` and the
   `ms_penalty` key now refuse `ρ₀ ≤ 1`, as they already refused `γ ≤ 1`. The 0.1 measurement stays
   above as history, not as a usable setting.
-* **The unconstrained rung converges on its measured optimality.** It used to make one inner
-  solve at `ω = 1/ρ₀` and accept the solver's own success flag, contradicting "convergence is
-  measured, not delegated" above. With no constraints there is nothing to gain from a loose first
-  solve, so it is asked for `optimality_tol` at once, and it converges only when the measured
-  projected gradient meets that; an unmoved point that does not is re-solved at a tighter tolerance
-  and then reported `stalled`.
+* **The unconstrained rung is solved to its own tolerance.** It used to make one inner solve at
+  `ω = 1/ρ₀` and accept the solver's success flag, so a fit could stop one loose solve short of
+  the optimum. With no constraints there is nothing to gain from a loose first solve, so the
+  rung's solver is now asked for a tolerance of its own (`unconstrained_tol`; multiple shooting
+  passes `ms_final_grad_tol`, `gntr_grad_tol`'s default of `1e-8`, because this rung *is* the
+  ordinary problem on `gntr`'s step machine). It converges when that solver says it finished or
+  the measured optimality meets the tolerance, and runs on while the point still moves. "Measured,
+  not delegated" holds for the constrained rungs. On this rung the measurement alone was tried and
+  is the wrong test: an absolute `1e-6` sits below the gradient's rounding noise at an objective of
+  order 1, and fits bit-identical to `gntr`'s read as `stalled`. At `optimality_tol` the test also
+  passed at the start on data of small magnitude, and the fit returned its start.
 * **An accepted point that did not move is not a stall while `ω` is above `optimality_tol`.** Every
   multiple-shooting rung is seeded feasible, so it starts on the accepting branch with `ω = 1/ρ₀`.
   A trust-region solver whose start already meets that returns it unmoved, and three such
   iterations ended the rung `stalled` at its start with `ω` still `1e-4`. Those iterations are the
   schedule tightening; they count toward the stall limit once `ω` has reached the run's own
-  tolerance, and on the penalty-raising branch always, so the penalty-raise death spiral stays cut.
+  tolerance (or the schedule's floor, if that is higher), and on the penalty-raising branch
+  always, so the penalty-raise death spiral stays cut.

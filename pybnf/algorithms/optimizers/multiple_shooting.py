@@ -79,7 +79,7 @@ from ...shooting import (
     feasible_ladder,
     run_multiple_shooting,
 )
-from ...shooting.grid import KNOT
+from ...shooting.grid import KNOT, SegmentGrid
 from ...transcription import PenaltySchedule, coarsening_ladder
 
 logger = logging.getLogger('pybnf.algorithms')
@@ -122,10 +122,24 @@ def _state_names(model):
 
 
 def _flag(value):
-    try:
-        return bool(int(float(str(value).strip().strip('"\''))))
-    except (TypeError, ValueError):
-        return False
+    """An action's on/off setting (``continue``, ``steady_state``, ``print_functions``), read
+    as the ordinary ``.net`` path reads it: BNGL arithmetic, then ``int``. ``steady_state=>2-1``
+    is on there, and it used to be off here, where the value was read with ``float()`` and
+    anything that could not be was taken as off."""
+    from ...bngsim_model.expressions import _eval_numeric
+    return bool(int(_eval_numeric(str(value))))
+
+
+def _who(config):
+    """The setting that chose multiple shooting, for a refusal to name: the job's own
+    ``job_type``, or the ``refine_method`` of a fit that refines with it."""
+    return ('job_type = ms' if config.config.get('fit_type') == 'ms'
+            else 'refine_method = ms')
+
+
+def _alternative(who):
+    """The gradient fit to suggest instead, on the same setting."""
+    return 'job_type = gntr' if who.startswith('job_type') else 'refine_method = gntr'
 
 
 class MSConfig(PyBNFConfigModel):
@@ -152,6 +166,10 @@ class MSConfig(PyBNFConfigModel):
     penalty term carries a factor of ``rho``, so it is deliberately looser than ``gntr``'s
     ``1e-8`` on the fit's own gradient: the answer is certified by reconstruction, not by a
     KKT residual, so the extra digits buy nothing a certificate does not already establish.
+    The unsegmented last rung has no penalty term: it is the ordinary problem, driven by
+    ``gntr``'s own step machine, so ``ms_final_grad_tol`` is ``gntr_grad_tol``'s default and
+    the rung stops where ``gntr`` stops (#913). At ``ms_optimality_tol`` a start on data of
+    small magnitude already met the test and the fit returned it.
 
     ``ms_aux_decades`` is the half-width, in decades, of an auxiliary state's box around its
     own magnitude; ``ms_inner_iterations`` bounds each inner solve (an approximate inner
@@ -194,6 +212,7 @@ class MSConfig(PyBNFConfigModel):
     ms_max_penalty: float = Field(1e8, gt=1.0, allow_inf_nan=False)
     ms_feasibility_tol: float = Field(1e-6, gt=0.0, allow_inf_nan=False)
     ms_optimality_tol: float = Field(1e-6, gt=0.0, allow_inf_nan=False)
+    ms_final_grad_tol: float = Field(1e-8, gt=0.0, allow_inf_nan=False)
     ms_inner_iterations: int = Field(50, ge=1)
     ms_aux_decades: float = Field(6.0, gt=0.0, allow_inf_nan=False)
     ms_knot_placement: Literal['equal_time', 'equal_observations'] = 'equal_time'
@@ -271,7 +290,8 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             growth=config.config['ms_penalty_growth'],
             max_penalty=config.config['ms_max_penalty'],
             optimality_tol=config.config['ms_optimality_tol'],
-            feasibility_tol=config.config['ms_feasibility_tol'])
+            feasibility_tol=config.config['ms_feasibility_tol'],
+            unconstrained_tol=config.config['ms_final_grad_tol'])
         self.homotopies = []
 
     def reset(self, bootstrap=None):
@@ -415,7 +435,7 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                 objective=result.best_score,
                 iterations=sum(len(stage.outer.iterates) for stage in result.stages),
                 evaluations=result.n_evaluations,
-                stop_reason=result.stop_reason))
+                stop_reason=_start_stop_reason(result)))
         return rows
 
     def _record_iterate(self, record):
@@ -451,12 +471,13 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         not depend on the segment count, so every rung of the ladder reuses them.
         """
         self._require_series_are_cuttable()
+        who = _who(self.config)
         specs = []
         for model in self.model_list:
-            self._require_carryable_state(model)
+            self._require_carryable_state(model, who=who)
             self._request_state_sensitivities(model)
             for suffix, exp_data in self.exp_data.get(model.name, {}).items():
-                backend, start = self._make_backend(model, suffix)
+                backend, start = self._make_backend(model, suffix, who=who)
                 label = str(suffix)
                 if KNOT in label:
                     raise PybnfError(
@@ -466,12 +487,12 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                 routing = self._routings[(model.name, suffix)]
                 if routing.is_point_dependent:
                     raise PybnfError(
-                        "Multiple shooting (job_type = ms) does not yet support a fit whose "
+                        "Multiple shooting (%s) does not yet support a fit whose "
                         "chain-rule factors are point-dependent -- experiment '%s' has a "
                         "seed derivative that reads other model symbols, so its routing has "
-                        "to be re-evaluated at every fit point (#530)." % suffix,
-                        hint='Fit this model with job_type = gntr, which resolves the '
-                             'routing per evaluation.')
+                        "to be re-evaluated at every fit point (#530)." % (who, suffix),
+                        hint='Fit this model with %s, which resolves the routing per '
+                             'evaluation.' % _alternative(who))
                 specs.append(ShootingExperiment((model.name, suffix), backend, exp_data,
                                                 routing, label=label, start=start,
                                                 placement=self.placement,
@@ -526,7 +547,7 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                 {condition: (read_params, frozenset(read_ic) | frozenset(states))
                  for condition, (read_params, read_ic) in columns.items()})
 
-    def _make_backend(self, model, suffix):
+    def _make_backend(self, model, suffix, who='job_type = ms'):
         """``(segment simulator, start time)`` for one scored ``(model, condition)`` pair.
 
         Two backends, because the two model paths differ in *what a simulation returns*,
@@ -545,12 +566,12 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         timeout = self.config.config['wall_time_sim']
         if _is_sbml_path(model):
             action, mutant = self._resolve_sbml_action(model, suffix)
-            self._require_simple_time_course(model, action, suffix)
+            self._require_simple_time_course(model, action, suffix, who=who)
             return (BngsimSegmentBackend(model, action, mutant, suffix, timeout=timeout),
                     0.0)
         sim_params, mutant = self._resolve_net_action(model, suffix)
-        self._require_simple_net_action(sim_params, suffix)
-        self._require_fresh_net_start(model, sim_params, suffix)
+        self._require_simple_net_action(sim_params, suffix, who=who)
+        self._require_fresh_net_start(model, sim_params, suffix, who=who)
         return (NetSegmentBackend(model, sim_params, mutant, suffix, timeout=timeout),
                 _net_start_time(model, sim_params, suffix))
 
@@ -604,7 +625,7 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         return sim_params, mutant if mutant is not None else _model_as_written(model)
 
     # --- gates ------------------------------------------------------------- #
-    def _require_carryable_state(self, model):
+    def _require_carryable_state(self, model, who='job_type = ms'):
         """Refuse a model whose state no segment backend can surface.
 
         Both bngsim paths qualify (#577): the SBML/Antimony one reports species columns and
@@ -615,21 +636,30 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         expanded network to carry at all (network-free NFsim) or no bngsim seam (a
         RoadRunner/SBML model), and the message names that rather than implying the model
         has no state.
+
+        An SBML/Antimony model must also have no state a knot does not carry. A knot is the
+        species: a parameter or compartment a rate rule drives is an ODE state too, and a
+        segment restarted at a knot would start it from its initial value, so the segmented
+        rungs would fit a model nobody wrote; an event's trigger state and what it assigns
+        are not carried either.
         """
-        if _is_sbml_path(model) or _is_net_path(model):
+        if _is_net_path(model):
+            return
+        if _is_sbml_path(model):
+            _require_species_only_state(model, who)
             return
         raise PybnfError(
-            "Multiple shooting (job_type = ms) restarts a simulation from the model's own "
+            "Multiple shooting (%s) restarts a simulation from the model's own "
             "state at each knot, and model '%s' uses a backend that has no such state to "
             "restart from -- a network-free (NFsim) model never enumerates one, and a "
             "non-bngsim backend exposes neither the state nor its forward sensitivities."
-            % getattr(model, 'name', '?'),
+            % (who, getattr(model, 'name', '?')),
             hint=['Simulate the model through bngsim -- a generated network (.net) or an '
                   'SBML model with \'sbml_backend = bngsim\' -- whose species and '
                   'initial-condition sensitivities are what a knot carries.',
-                  'Or fit with job_type = gntr, which needs no segment transcription.'])
+                  'Or fit with %s, which needs no segment transcription.' % _alternative(who)])
 
-    def _require_fresh_net_start(self, model, sim_params, suffix):
+    def _require_fresh_net_start(self, model, sim_params, suffix, who='job_type = ms'):
         """Refuse a ``.net`` experiment whose scored ``simulate()`` does not start from the
         model's own state and parameters (#910).
 
@@ -709,16 +739,16 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         if culprit is None:
             return
         raise PybnfError(
-            "Multiple shooting (job_type = ms) restarts experiment '%s' from the model's own "
+            "Multiple shooting (%s) restarts experiment '%s' from the model's own "
             "initial state and parameters, but its action list runs '%s' before the scored "
             "simulate() with no reset in between, so the run the fit scores starts from what "
             "that action left: a different experiment from the one segmented (#910)."
-            % (suffix, culprit),
-            hint=['Fit with job_type = gntr, which runs the whole action list.',
+            % (who, suffix, culprit),
+            hint=['Fit with %s, which runs the whole action list.' % _alternative(who),
                   'Or give the scored simulate() a fresh start: resetConcentrations() (and '
                   'resetParameters() after any setParameter) immediately before it.'])
 
-    def _require_simple_net_action(self, sim_params, suffix):
+    def _require_simple_net_action(self, sim_params, suffix, who='job_type = ms'):
         """Refuse a ``.net`` ``simulate()`` action that is not a plain measured time course.
 
         The ``.net`` peer of :meth:`_require_simple_time_course`, on the parsed action rather
@@ -743,11 +773,11 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         if reason is None:
             return
         raise PybnfError(
-            "Multiple shooting (job_type = ms) segments a measured time course, and "
-            "experiment '%s' cannot be segmented: %s." % (suffix, reason),
-            hint='Fit with job_type = gntr, which needs no segment transcription.')
+            "Multiple shooting (%s) segments a measured time course, and "
+            "experiment '%s' cannot be segmented: %s." % (who, suffix, reason),
+            hint='Fit with %s, which needs no segment transcription.' % _alternative(who))
 
-    def _require_simple_time_course(self, model, action, suffix):
+    def _require_simple_time_course(self, model, action, suffix, who='job_type = ms'):
         """Refuse an experiment that is not a plain measured time course."""
         reason = None
         if type(action).__name__ != 'TimeCourse':
@@ -772,9 +802,9 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         if reason is None:
             return
         raise PybnfError(
-            "Multiple shooting (job_type = ms) segments a measured time course, and "
-            "experiment '%s' cannot be segmented: %s." % (suffix, reason),
-            hint='Fit with job_type = gntr, which needs no segment transcription.')
+            "Multiple shooting (%s) segments a measured time course, and "
+            "experiment '%s' cannot be segmented: %s." % (who, suffix, reason),
+            hint='Fit with %s, which needs no segment transcription.' % _alternative(who))
 
     def _require_series_are_cuttable(self):
         """The load-time refusals again, against this run's own configuration, so a caller
@@ -802,12 +832,10 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         data times themselves, so the two can disagree about which time a datum is compared
         with.
         """
+        super().check_loaded_config(config)
         settings = config.config
-        # Name the key that chose this method, and the gradient alternative on the same key.
-        if settings.get('fit_type') == 'ms':
-            who, other = 'job_type = ms', 'job_type = gntr'
-        else:
-            who, other = 'refine_method = ms', 'refine_method = gntr'
+        who = _who(config)
+        other = _alternative(who)
         if getattr(config, 'postprocessing', None):
             suffixes = sorted('%s (model %s)' % (suffix, model)
                               for model, suffix in config.postprocessing)
@@ -866,6 +894,48 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                 "converges." % who,
                 hint='Fit with %s, which evaluates the constraints on the whole '
                      'trajectory.' % other)
+        max_outer = settings.get('ms_max_iterations', settings.get('max_iterations'))
+        if max_outer is not None and int(max_outer) < 1:
+            raise PybnfError(
+                "Multiple shooting (%s) caps each rung of its ladder at ms_max_iterations "
+                "outer iterations, which defaults to max_iterations, and that is %r here: a "
+                "rung needs at least one." % (who, max_outer))
+        cls._check_experiments_at_load(config, who)
+
+    @classmethod
+    def _check_experiments_at_load(cls, config, who):
+        """The per-experiment gates, on the configuration's own models.
+
+        The same gates :meth:`_build_specs` applies to the built models -- the scored action
+        is a plain ODE time course that starts from the model's own state, an SBML model's
+        state is its species, explicit knots lie inside each horizon -- asked of the action
+        lines and the SBML wrapper the configuration has already loaded. Under
+        ``refine_method = ms`` the run-time gates are reached only once the search before the
+        refine has finished.
+        """
+        from ...pset import BNGLModel
+        knots = tuple(float(t) for t in (config.config.get('ms_knots') or ()))
+        for model in (getattr(config, 'models', None) or {}).values():
+            by_suffix = (getattr(config, 'exp_data', None) or {}).get(model.name) or {}
+            if not by_suffix:
+                continue
+            if isinstance(model, BNGLModel):
+                if config.config.get('bngl_backend') == 'bionetgen':
+                    cls._require_carryable_state(None, model, who=who)
+                for suffix, exp_data in by_suffix.items():
+                    sim_params, _mutant = cls._resolve_net_action(None, model, suffix)
+                    cls._require_simple_net_action(None, sim_params, suffix, who=who)
+                    cls._require_fresh_net_start(None, model, sim_params, suffix, who=who)
+                    _check_knots(exp_data, suffix, _net_start_time(model, sim_params, suffix),
+                                 knots)
+            elif _is_sbml_path(model):
+                _require_species_only_state(model, who)
+                for suffix, exp_data in by_suffix.items():
+                    action, _mutant = cls._resolve_sbml_action(None, model, suffix)
+                    cls._require_simple_time_course(None, model, action, suffix, who=who)
+                    _check_knots(exp_data, suffix, 0.0, knots)
+            else:
+                cls._require_carryable_state(None, model, who=who)
 
     # --- reporting --------------------------------------------------------- #
     def _best_homotopy(self):
@@ -983,6 +1053,49 @@ def _net_start_time(model, sim_params, suffix):
                          "which is not finite." % (getattr(model, 'name', '?'), suffix,
                                                     sim_params['t_start']))
     return start
+
+
+def _start_stop_reason(result):
+    """Why one start's ladder stopped, for ``multistart_summary.txt``: the ladder's own
+    reason when it stopped early, and otherwise how its last stage ended -- "completed" alone
+    says only that every stage ran, which a last stage that stalled short of its tolerance
+    did too."""
+    if result.stop_reason != 'completed' or not result.stages:
+        return result.stop_reason
+    return 'completed, last stage %s' % result.last_stage()
+
+
+def _require_species_only_state(model, who):
+    """Refuse an SBML/Antimony model whose ODE state holds more than its species, or that
+    has events: a knot carries the species alone (see
+    :meth:`MultipleShootingAlgorithm._require_carryable_state`)."""
+    others, events = model.state_beyond_species()
+    if not others and not events:
+        return
+    parts = []
+    if others:
+        parts.append('its ODE state also holds %s, which a segment restarted at a knot would '
+                     'start from its initial value' % ', '.join(
+                         "'%s' (driven by %s)" % (name, how.replace('_', ' '))
+                         for name, how in others))
+    if events:
+        parts.append('it has %i event(s), whose trigger state and assignments a knot does not '
+                     'carry' % events)
+    raise PybnfError(
+        "Multiple shooting (%s) restarts each segment from the model's species alone, and "
+        "model '%s' cannot be restarted that way: %s. The segmented rungs would fit a model "
+        "nobody wrote." % (who, getattr(model, 'name', '?'), '; and '.join(parts)),
+        hint='Fit with %s, which integrates the whole time course.' % _alternative(who))
+
+
+def _check_knots(exp_data, suffix, start, knots):
+    """Refuse explicit ``ms_knots`` that do not lie strictly inside this experiment's horizon,
+    by building the grid the finest rung would use."""
+    if not knots:
+        return
+    times = np.asarray(exp_data.data, dtype=float)[:, exp_data.cols[exp_data.indvar]]
+    SegmentGrid(times, len(knots) + 1, label=str(suffix), start=start, placement=EXPLICIT,
+                knots=knots)
 
 
 def _model_as_written(model):

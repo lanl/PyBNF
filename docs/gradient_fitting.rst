@@ -223,12 +223,14 @@ stop before its horizon (``stop_if``, ``steady_state=>1``), and any scored quant
 function of a whole series (an analytic per-series ``scale``, a data ``normalization``, a
 ``cumulative`` column, a ``postprocess`` script, or BPSL constraints). It also refuses
 ``ind_var_rounding = 1``, which scores each datum against the nearest row of the action's own
-output grid while a segment is simulated at the data times themselves, and, on the bngsim
-SBML/Antimony path, a time course with a nonzero ``t_start``, which the ordinary SBML path does
-not yet honour (#884). These refusals come as the configuration loads, so under
+output grid while a segment is simulated at the data times themselves. On the bngsim
+SBML/Antimony path it refuses a time course with a nonzero ``t_start``, which the ordinary SBML
+path does not yet honour (#884), and a model whose ODE state holds more than its species (a
+parameter or compartment a rate rule drives) or that has events: a knot carries the species
+alone. These refusals, the action checks among them, come as the configuration loads, so under
 ``refine_method = ms`` they come before the search rather than after it. On a ``.net`` model a
 scored ``simulate()``'s own ``t_start``, ``atol`` and ``rtol`` are honoured exactly as an ordinary
-fit honours them. A ``column_mean`` sigma (``objective = ave_norm_sos``) is the mean of the whole
+fit honours them, and its on/off settings are read the same way. A ``column_mean`` sigma (``objective = ave_norm_sos``) is the mean of the whole
 series in every segment, as it is in the unsegmented fit. An analytically profiled noise scale
 (``noise_profiling = 1``) is fine and is the recommended pairing: it is profiled over the pooled
 data residuals, which continuity defects never enter. ``ms`` drives its own search on the master
@@ -267,15 +269,18 @@ are worth leaving alone unless you have a reason:
   Lagrangian's initial penalty and its growth factor, capped at ``ms_max_penalty``. Deliberately
   **tight**. Both must exceed 1, and a value that does not is refused: the inner tolerance
   tightens by a factor of ``1/ms_penalty`` after each accepted iteration, so at 1 it never
-  tightens and below 1 it loosens, and every rung stalls short of the optimum.
+  tightens and below 1 it loosens, and every rung stalls short of the optimum. Close to 1 it
+  tightens only slowly, and the segmented rungs can run out of ``ms_max_iterations`` first.
 * ``ms_feasibility_tol`` / ``ms_optimality_tol`` (both ``1e-6``) — the scaled continuity defect and
   the projected-gradient optimality a run must reach together to report convergence. The optimality
   tolerance is looser than ``gntr_grad_tol`` on purpose: it measures the *augmented* Lagrangian's
-  gradient, which carries a factor of the penalty. The unsegmented last rung is held to the same
-  measured tolerance, and each start's summary line says how that rung ended
-  (``last stage m=1 converged``, or ``stalled`` / ``max_outer`` with the optimality it reached).
-  The tolerance is absolute, so on an objective of very small or very large scale it may need
-  setting to match.
+  gradient, which carries a factor of the penalty. The tolerance is absolute, so on an objective
+  of very small magnitude a segmented rung can meet it where it starts.
+* ``ms_final_grad_tol`` (default ``1e-8``, ``gntr_grad_tol``'s default) — the first-order
+  tolerance of the unsegmented last rung, which is the ordinary problem solved on ``gntr``'s own
+  step machine, so it stops where ``gntr`` would. Each start's summary line, and its row of
+  ``multistart_summary.txt``, says how that rung ended (``last stage m=1 converged``, or
+  ``stalled`` / ``max_outer`` with the optimality it reached).
 * ``ms_inner_iterations`` (default ``50``) — trust-region iterations per outer iteration; an
   approximate inner solve is what the method is designed around. ``ms_max_iterations`` caps outer
   iterations per rung and defaults to the global ``max_iterations``.

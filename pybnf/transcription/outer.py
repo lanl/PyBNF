@@ -121,6 +121,10 @@ class PenaltySchedule:
         because the constraints are scaled (:mod:`pybnf.transcription.equality`). It also
         floors the schedule's own feasibility target: a point already this feasible is
         never a reason to raise the penalty.
+    :param unconstrained_tol: The inner solver's first-order tolerance on a stage with no
+        constraints, where the transcription is the ordinary problem; ``None`` means
+        ``optimality_tol``. Such a stage converges when the inner solver, asked for this, says
+        it finished, or when the measured optimality meets it (see :class:`AugmentedLagrangian`).
     :param multiplier_clamp: Componentwise bound on ``lambda``. A multiplier that runs away
         is the signature of an infeasible or badly scaled constraint; clamping keeps the
         subproblem solvable so the loop can reach its ceiling and *report* that, rather
@@ -133,13 +137,16 @@ class PenaltySchedule:
     """
 
     def __init__(self, initial_penalty=10.0, growth=5.0, max_penalty=1e8,
-                 optimality_tol=1e-6, feasibility_tol=1e-6, multiplier_clamp=1e10):
+                 optimality_tol=1e-6, feasibility_tol=1e-6, multiplier_clamp=1e10,
+                 unconstrained_tol=None):
         self.initial_penalty = float(initial_penalty)
         self.growth = float(growth)
         self.max_penalty = float(max_penalty)
         self.optimality_tol = float(optimality_tol)
         self.feasibility_tol = float(feasibility_tol)
         self.multiplier_clamp = float(multiplier_clamp)
+        self.unconstrained_tol = (self.optimality_tol if unconstrained_tol is None
+                                  else float(unconstrained_tol))
         if not np.isfinite(self.initial_penalty) or self.initial_penalty <= 1.0:
             # The targets tighten by mu = 1/rho on every accepted iteration (Algorithm 17.4
             # needs mu < 1), so at rho = 1 they never move and below 1 they loosen: each
@@ -156,7 +163,8 @@ class PenaltySchedule:
         if self.max_penalty < self.initial_penalty:
             raise TranscriptionError('max_penalty (%r) is below initial_penalty (%r).'
                                      % (max_penalty, initial_penalty))
-        if self.optimality_tol <= 0.0 or self.feasibility_tol <= 0.0:
+        if (self.optimality_tol <= 0.0 or self.feasibility_tol <= 0.0
+                or not self.unconstrained_tol > 0.0):
             raise TranscriptionError('The convergence tolerances must be positive.')
 
     #: Floors under the two targets, so a large penalty cannot drive either to a value no
@@ -494,8 +502,8 @@ class AugmentedLagrangian:
         if m == 0:
             # With no constraints there is no penalty to condition and no multiplier to
             # estimate, so nothing is gained by solving loosely first: the inner solve is
-            # asked for the run's own tolerance from the start (#913).
-            omega = self.schedule.optimality_tol
+            # asked for the stage's own tolerance from the start (#913).
+            omega = self.schedule.unconstrained_tol
         iterates = []
         inner_evals = 0
         outer_evals = 0
@@ -555,12 +563,15 @@ class AugmentedLagrangian:
 
             if m == 0:
                 # No constraints: the transcription already *is* the ordinary problem, the
-                # last rung of a segment homotopy. It converges on the optimality measured
-                # here, never on the inner solver's own flag: that flag says the solver met
-                # the tolerance it was handed, and a run that took it as convergence stopped
-                # one loose solve short of the optimum (#913, ADR-0109's "convergence is
-                # measured, not delegated").
-                if optimality <= self.schedule.optimality_tol:
+                # last rung of a segment homotopy. It converges when the inner solver, asked
+                # for the stage's own tolerance, says it finished, or when the optimality
+                # measured here meets that tolerance. The solver's flag is trusted only at
+                # that tolerance: taken at the loose 1/rho the constrained rungs start from,
+                # it stopped the rung one loose solve short of the optimum (#913). The
+                # measurement alone is not the test either, because at an objective of order
+                # 1 an absolute tolerance sits below the gradient's rounding noise, and a fit
+                # identical to gntr's read as stalled.
+                if outcome.converged or optimality <= self.schedule.unconstrained_tol:
                     converged = True
                     stop_reason = 'converged'
                     break
@@ -568,14 +579,10 @@ class AugmentedLagrangian:
                     # It moved (an inner solve that ran out of iterations, say): carry on.
                     stalled_for = 0
                     continue
-                # It did not move, though the measurement says it is not stationary: the
-                # solver's own stopping test (a scaled gradient, a negligible step) passed
-                # where this one does not. Ask for more before calling it stalled.
                 stalled_for += 1
                 if stalled_for >= self.max_stall:
                     stop_reason = 'stalled'
                     break
-                omega = max(omega * 0.1, self.schedule.TARGET_FLOOR)
                 continue
 
             # Inside the feasibility target the schedule accepts the step and tightens the
@@ -591,7 +598,8 @@ class AugmentedLagrangian:
             # iterations ended it "stalled" at its start point with the inner tolerance
             # still at 1e-4 (#914).
             waiting_on_the_schedule = (accepting and outcome.converged
-                                       and omega > self.schedule.optimality_tol)
+                                       and omega > max(self.schedule.optimality_tol,
+                                                       self.schedule.TARGET_FLOOR))
             if (defect_norm < self.STALL_FACTOR * prev_defect or step > self.STALL_STEP
                     or waiting_on_the_schedule):
                 stalled_for = 0

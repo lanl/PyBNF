@@ -152,7 +152,7 @@ numkeys_float = ['min_objective', 'cognitive', 'social', 'particle_weight',
                  # optimality tolerances the outer loop stops on, and the half-width in
                  # decades of an auxiliary segment-start state's box.
                  'ms_penalty', 'ms_penalty_growth', 'ms_max_penalty',
-                 'ms_feasibility_tol', 'ms_optimality_tol', 'ms_aux_decades',
+                 'ms_feasibility_tol', 'ms_optimality_tol', 'ms_final_grad_tol', 'ms_aux_decades',
                  # HMC (job_type = hmc, ADR-0059): NUTS dual-averaging target acceptance.
                  'target_accept',
                  # profile likelihood (job_type = profile_likelihood, #446/#466): confidence
@@ -695,7 +695,8 @@ def parse(s):
     # The optional ``t_start:`` field (ADR-0028 addendum): the integration start time for a
     # constraint-only experiment's synthesized time course (with ``t_end:``); the legacy
     # begin-actions ``t_start``. Absent => 0 (every config-action time course's default).
-    # Inert when the grid comes from data (which forces a t=0 baseline). config.py by label.
+    # Refused when the grid comes from data (which starts at t=0), except under time_error,
+    # whose dense grid reads it: it used to be dropped there without a word. config.py by label.
     exp_tstart_field = pp.Group(pp.Suppress(',') + pp.CaselessLiteral('t_start') + colon + num)
     # The optional ``n_steps:`` field (ADR-0028 addendum): the number of uniform output steps
     # for a constraint-only experiment's synthesized time course (with ``t_end:``); the legacy
@@ -893,7 +894,15 @@ def ploop(ls):  # parse loop
                 values = [float(x) for x in l[2:]]
             elif l[0] in numkeys_int:
                 key = l[0]
-                values = int(l[1])
+                try:
+                    values = int(l[1])
+                except ValueError:
+                    # '2.5' passes the grammar's number token; int() then raised, and the run
+                    # ended with "an unknown error" instead of naming the key.
+                    raise PybnfError(
+                        f"Misconfigured config key '{line.strip()}' at line: {i}",
+                        f"Parsing configuration key '{l[0]}' on line {i}.\n"
+                        f"{l[0]} takes a whole number; got {l[1]}.") from None
             elif l[0] == 'sbml_atol' and not _NUMERIC_VALUE.fullmatch(l[1]):
                 # A tolerance MODE rather than a number (#557): 'auto' / 'tracking [d]'.
                 # Carried through as one lower-cased string so config.py and the model
