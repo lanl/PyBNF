@@ -1583,3 +1583,58 @@ end actions
         assert np.isnan(c_alt_nan.penalty(sim_nan_obs))
         assert np.all(np.isnan(c_alt_nan.penalty_gradient(sim_nan_obs, raw_sens, {}, n_param)))
         assert np.all(np.isnan(c_alt_nan.penalty_curvature(sim_nan_obs, raw_sens, {}, n_param)))
+
+    def test_empty_and_all_nonfinite_sim_outputs_score_nan_not_zero(self):
+        """Empty 0-row or all-nonfinite condition columns must return NaN across all constraint
+        classes so objective evaluation rejects them as failed rather than scoring 0.0."""
+        empty_d = data.Data(arr=np.empty((0, 3)))
+        empty_d.cols = {'time': 0, 'A': 1, 'B': 2}
+        empty_d.headers = {0: 'time', 1: 'A', 2: 'B'}
+        empty_d.indvar = 'time'
+        sim_empty = {'m': {'tc': empty_d}}
+
+        sim_all_inf = _sim_from_dict({
+            'time': [np.inf, np.inf],
+            'A': [10.0, 10.0],
+            'B': [np.inf, np.inf],
+        })
+        raw_sens, n_param = _cell_raw_sens(['A', 'B'], 2)
+
+        for sim in (sim_empty, sim_all_inf):
+            for c in (
+                constraint.AtConstraint('A', '<', 5.0, 'm', 'tc', 10.0, None, 2.0),
+                constraint.AtConstraint('A', '<', 5.0, 'm', 'tc', 10.0, 'B', 2.0),
+                constraint.SplitAtConstraint('A', None, 1.0, '<', 'B', None, 2.0, 'm', 'tc', 10.0),
+                constraint.BetweenConstraint('A', '<', 5.0, 'm', 'tc', 10.0, None, 1.0, None, 2.0),
+            ):
+                assert np.isnan(c.penalty(sim))
+                assert np.all(np.isnan(c.penalty_gradient(sim, raw_sens, {}, n_param)))
+                assert np.all(np.isnan(c.penalty_curvature(sim, raw_sens, {}, n_param)))
+                cs = constraint.ConstraintSet('m', 'tc')
+                cs.constraints = [c]
+                assert objective.SumOfSquaresObjective().evaluate_multiple(
+                    sim, {'m': {}}, PSet([]), [cs]
+                ) is None
+
+    def test_between_tight_window_ending_at_local_extremum_closes_at_extremum(self):
+        """A tight same-variable between window ending at a local peak or trough must close at
+        the extremum row rather than running to the end of the simulation."""
+        sim_peak = _sim_from_dict({
+            'time': [0.0, 1.0, 2.0],
+            'C': [0.0, 10.0, 0.0],
+            'A': [0.0, 0.0, 100.0],
+        })
+        c_peak = constraint.BetweenConstraint('A', '<', 5.0, 'm', 'tc', 1.0, 'C', 9.99999, 'C', 10.0)
+        iv_peak = c_peak._penalty_intervals(sim_peak)[0]
+        assert (iv_peak['imin'], iv_peak['imax']) == (1, 2)
+        assert c_peak.penalty(sim_peak) == 0.0
+
+        sim_trough = _sim_from_dict({
+            'time': [0.0, 1.0, 2.0],
+            'C': [20.0, 10.0, 20.0],
+            'A': [0.0, 0.0, 100.0],
+        })
+        c_trough = constraint.BetweenConstraint('A', '<', 5.0, 'm', 'tc', 1.0, 'C', 10.00001, 'C', 10.0)
+        iv_trough = c_trough._penalty_intervals(sim_trough)[0]
+        assert (iv_trough['imin'], iv_trough['imax']) == (1, 2)
+        assert c_trough.penalty(sim_trough) == 0.0

@@ -1248,7 +1248,7 @@ class AtConstraint(Constraint):
 
         # Find the index where the when condition is met
         atdata = np.asarray(self.index(sim_data_dict, self.atkeys), dtype=float)
-        if atdata.size > 0 and np.all(np.isnan(atdata)):
+        if atdata.size == 0 or not np.any(np.isfinite(atdata)):
             return None
         flip_inds = _crossing_indices(atdata, self.atval)
 
@@ -1324,7 +1324,8 @@ class SplitAtConstraint(Constraint):
         # Find the index where the when condition is met
         atdata1 = np.asarray(self.index(sim_data_dict, self.atkeys1), dtype=float)
         atdata2 = np.asarray(self.index(sim_data_dict, self.atkeys2), dtype=float)
-        if (atdata1.size > 0 and np.all(np.isnan(atdata1))) or (atdata2.size > 0 and np.all(np.isnan(atdata2))):
+        if (atdata1.size == 0 or not np.any(np.isfinite(atdata1))
+                or atdata2.size == 0 or not np.any(np.isfinite(atdata2))):
             return None
         flip_inds1 = _crossing_indices(atdata1, self.atval1)
 
@@ -1395,7 +1396,8 @@ class BetweenConstraint(Constraint):
         if len(startdat) != len(enddat):
             raise PybnfError(f'Applying constraint {self.quant1}<{self.quant2}. Constraints involving observables that have different time '
                              'points in their simulation outputs are not currently supported')
-        if (startdat.size > 0 and np.all(np.isnan(startdat))) or (enddat.size > 0 and np.all(np.isnan(enddat))):
+        if (startdat.size == 0 or not np.any(np.isfinite(startdat))
+                or enddat.size == 0 or not np.any(np.isfinite(enddat))):
             return None
         if self.startkeys == self.endkeys:
             model, suffix, col = self.startkeys
@@ -1448,19 +1450,31 @@ class BetweenConstraint(Constraint):
                 if end_is_exact and not start_is_exact:
                     continue
                 # 3. Distinct values on the same variable collapsing to row/step `start`:
-                #    `end` occurs after `start` only if the local step moves from `startval`
-                #    toward `endval` (skipping plateaus / duplicate timestamps equal to
-                #    `startdat[start]`).
+                #    `end` occurs after `start` only if the local trajectory moves from
+                #    `startval` toward `endval` (skipping plateaus / duplicate values equal
+                #    to `startdat[start]`). When both values hit `start` within `isclose`,
+                #    either the incoming step (e.g. ending at a local peak/trough) or the
+                #    outgoing step establishes order.
                 if self.startkeys == self.endkeys:
+                    delta = self.endval - self.startval
                     after = startdat[start + 1:]
                     diff_after = np.nonzero(~np.isnan(after) & (after != startdat[start]))[0]
-                    if diff_after.size > 0:
-                        step = startdat[start + 1 + int(diff_after[0])] - startdat[start]
+                    step_after = (
+                        startdat[start + 1 + int(diff_after[0])] - startdat[start]
+                        if diff_after.size > 0 else 0.0
+                    )
+                    before = startdat[:start]
+                    diff_before = np.nonzero(~np.isnan(before) & (before != startdat[start]))[0]
+                    step_before = (
+                        startdat[start] - startdat[int(diff_before[-1])]
+                        if diff_before.size > 0 else 0.0
+                    )
+                    if start_is_exact and end_is_exact:
+                        aligned = (step_after * delta > 0) or (step_before * delta > 0)
                     else:
-                        before = startdat[:start]
-                        diff_before = np.nonzero(~np.isnan(before) & (before != startdat[start]))[0]
-                        step = (startdat[start] - startdat[int(diff_before[-1])]) if diff_before.size > 0 else 0.0
-                    if not (step * (self.endval - self.startval) > 0):
+                        step = step_after if diff_after.size > 0 else step_before
+                        aligned = (step * delta > 0)
+                    if not aligned:
                         continue
             end = idx
             break
