@@ -1195,3 +1195,263 @@ end model
         )
         with pytest.raises(PybnfError):
             _run_alg_in(tmp_path, LBFGSAlgorithm, conf)
+
+
+# =============================================================================
+# Follow-up regression tests for edge cases and sibling interactions
+# =============================================================================
+
+
+class TestConstraintEdgeCasesAndInteractions:
+    """Regression coverage for species-IC scans, tight/simultaneous between windows,
+    all-NaN condition columns and NaN-bridged crossings, coercion refusals, decreasing
+    parameter scans, probability-bound validation, and whole-fit normalization on
+    constraint-only fits."""
+
+    _SBML_AB = """\
+<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+  <model id="ab">
+    <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="c" initialConcentration="10" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+      <species id="B" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters><parameter id="k" value="0.5" constant="true"/></listOfParameters>
+    <listOfReactions>
+      <reaction id="r1" reversible="false">
+        <listOfReactants><speciesReference species="A" stoichiometry="1" constant="true"/></listOfReactants>
+        <listOfProducts><speciesReference species="B" stoichiometry="1" constant="true"/></listOfProducts>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><ci>k</ci><ci>A</ci></apply></math></kineticLaw>
+      </reaction>
+    </listOfReactions>
+  </model>
+</sbml>
+"""
+
+    @pytest.mark.parametrize('backend', ['roadrunner', 'bngsim'])
+    def test_sbml_species_ic_param_scan_uses_suffix_0_indvar(self, tmp_path, backend):
+        # Scanning species A names the indvar column `A_0`, while `A` stays an output observable.
+        # Valid observable condition `at A=200` must load; out-of-range `at A_0=200` must refuse.
+        base_lines = [
+            'model = ab.xml : ps.prop',
+            f'sbml_backend = {backend}',
+            'param_scan = param:A, min:0, max:100, step:20, time:5, suffix:ps',
+            'fit_type = check',
+            'objfunc = sos',
+            'output_dir = out',
+        ]
+        conf_ok = _build_conf(
+            tmp_path / f'ok_{backend}',
+            conf_lines=base_lines,
+            files={'ab.xml': self._SBML_AB, 'ps.prop': 'B < 10 at A=200\n'},
+        )
+        assert len(conf_ok.constraints) == 1
+
+        with pytest.raises(PybnfError, match=r'A_0=200') as exc_info:
+            _build_conf(
+                tmp_path / f'bad_{backend}',
+                conf_lines=base_lines,
+                files={'ab.xml': self._SBML_AB, 'ps.prop': 'B < 10 at A_0=200\n'},
+            )
+        assert 't_end=' not in str(exc_info.value)
+
+    def test_between_tight_same_var_and_simultaneous_cross_var_windows(self, tmp_path):
+        sim = _sim_from_dict({
+            'time': [0.0, 5.0, 10.0, 15.0, 20.0],
+            'A': [0.0, 0.0, 100.0, 100.0, 100.0],
+        })
+        for lo, hi in ((5.0, 5.00004), (4.99996, 5.0), (4.99999, 5.00001)):
+            c = constraint.BetweenConstraint('A', '<', 1.0, 'm', 'tc', 1.0, None, lo, None, hi)
+            iv = c._penalty_intervals(sim)[0]
+            assert (iv['imin'], iv['imax']) == (1, 2), (lo, hi)
+            assert c.penalty(sim) == 0.0, (lo, hi)
+
+        # Cross-variable simultaneous exact hit at row 1 stops at row 1.
+        sim_cross = _sim_from_dict({
+            'time': [0.0, 5.0, 10.0, 15.0],
+            'B': [0.0, 5.0, 10.0, 15.0],
+            'C': [0.0, 10.0, 20.0, 30.0],
+            'A': [0.0, 0.0, 100.0, 100.0],
+        })
+        c_cross = constraint.BetweenConstraint('A', '<', 1.0, 'm', 'tc', 1.0, 'B', 5.0, 'C', 10.0)
+        iv_cross = c_cross._penalty_intervals(sim_cross)[0]
+        assert (iv_cross['imin'], iv_cross['imax']) == (1, 2)
+        assert c_cross.penalty(sim_cross) == 0.0
+
+        # Cross-variable where `end` hit AT row 0 while `start` strictly crossed AFTER row 0:
+        # `end` happened before `start`, so window continues until end of simulation.
+        sim_pre = _sim_from_dict({
+            'time': [0.0, 5.0, 10.0],
+            'B': [0.0, 10.0, 20.0],   # crosses 5 strictly between row 0 and row 1
+            'C': [10.0, 20.0, 30.0],  # equals 10 at row 0 (before B crosses 5)
+            'A': [0.0, 0.0, 10.0],
+        })
+        c_pre = constraint.BetweenConstraint('A', '<', 1.0, 'm', 'tc', 1.0, 'B', 5.0, 'C', 10.0)
+        iv_pre = c_pre._penalty_intervals(sim_pre)[0]
+        assert (iv_pre['imin'], iv_pre['imax']) == (0, 3)
+        assert c_pre.penalty(sim_pre) == pytest.approx(9.0)
+
+    def test_all_nan_condition_columns_and_nan_bridged_crossings(self, tmp_path):
+        sim_all_nan = _sim_from_dict({
+            'time': [np.nan, np.nan],
+            'A': [100.0, 100.0],
+            'B': [np.nan, np.nan],
+            'C': [0.0, 10.0],
+        })
+        raw_sens, n_param = _cell_raw_sens(['A', 'B', 'C'], 2)
+
+        for c in (
+            constraint.AtConstraint('A', '<', 1.0, 'm', 'tc', 1.0, None, 0.5),
+            constraint.AtConstraint('A', '<', 1.0, 'm', 'tc', 1.0, 'B', 0.5),
+            constraint.SplitAtConstraint('A', 'C', 5.0, '<', 'A', 'B', 0.5, 'm', 'tc', 1.0),
+            constraint.BetweenConstraint('A', '<', 1.0, 'm', 'tc', 1.0, 'C', 5.0, 'B', 0.5),
+        ):
+            assert np.isnan(c.penalty(sim_all_nan))
+            assert np.all(np.isnan(c.penalty_gradient(sim_all_nan, raw_sens, {}, n_param)))
+            cs = constraint.ConstraintSet('m', 'tc')
+            cs.constraints = [c]
+            assert cs.number_failed(sim_all_nan) == 1
+            assert objective.SumOfSquaresObjective().evaluate_multiple(
+                sim_all_nan, {'m': {}}, PSet([]), [cs]
+            ) is None
+
+        # Smooth model curvature also returns all-NaN on all-NaN condition column.
+        c_logit = constraint.AtConstraint('A', '<', 1.0, 'm', 'tc', None, 'B', 0.5, scale=1.0)
+        assert np.isnan(c_logit.penalty(sim_all_nan))
+        assert np.all(np.isnan(c_logit.penalty_curvature(sim_all_nan, raw_sens, {}, n_param)))
+
+        # NaN-bridged crossing: F jumps from 0.0 across 5.0 to 10.0 over an interior NaN row.
+        sim_bridge = _sim_from_dict({
+            'time': [0.0, 1.0, 2.0],
+            'F': [0.0, np.nan, 10.0],
+            'A': [8.0, 0.0, 0.0],
+        })
+        assert constraint._crossing_indices([0.0, np.nan, 10.0], 5.0).tolist() == [0]
+        c_bridge = constraint.AtConstraint('A', '<', 1.0, 'm', 'tc', 1.0, 'F', 5.0)
+        assert c_bridge.penalty(sim_bridge) == pytest.approx(7.0)
+
+    def test_coerce_penalty_model_refuses_altpenalty_and_nonzero_min_penalty(self):
+        for target in ('logit', 'probit'):
+            c_alt = constraint.AlwaysConstraint(
+                'A', '<', 1.0, 'm', 'tc', weight=2.0, altpenalty=['B', '<', 0.0]
+            )
+            with pytest.raises(PybnfError, match='altpenalty'):
+                c_alt.coerce_penalty_model(target)
+
+            c_min = constraint.AlwaysConstraint(
+                'A', '<', 1.0, 'm', 'tc', weight=2.0, minpenalty=5.0
+            )
+            with pytest.raises(PybnfError, match='min penalty'):
+                c_min.coerce_penalty_model(target)
+
+    def test_between_decreasing_parameter_scan_refuses_inverted_window(self, tmp_path):
+        # Scoring-time refusal on decreasing scan [10, 5, 0]
+        sim_dec = _sim_from_dict({'k': [10.0, 5.0, 0.0], 'A': [0.0, 0.0, 100.0]})
+        c_inv = constraint.BetweenConstraint('A', '<', 1.0, 'm', 'tc', 1.0, 'k', 2.0, 'k', 8.0)
+        with pytest.raises(DataMismatchError, match='less than the start'):
+            c_inv.penalty(sim_dec)
+
+        # Valid decreasing window [8, 2] works cleanly.
+        c_ok = constraint.BetweenConstraint('A', '<', 1.0, 'm', 'tc', 1.0, 'k', 8.0, 'k', 2.0)
+        iv = c_ok._penalty_intervals(sim_dec)[0]
+        assert (iv['imin'], iv['imax']) == (0, 2)
+        assert c_ok.penalty(sim_dec) == 0.0
+
+        # Load-time refusal for BNGL decreasing parameter_scan and bifurcate.
+        bngl_tpl = """\
+begin model
+begin parameters
+  k 1
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 10
+end seed species
+begin observables
+  Molecules Obs_A A()
+end observables
+begin reaction rules
+  A() -> 0 k
+end reaction rules
+end model
+begin actions
+  generate_network({{overwrite=>1}})
+  {action}
+end actions
+"""
+        for idx, action in enumerate((
+            'parameter_scan({method=>"ode",parameter=>"k",par_scan_vals=>[2.0,1.0,0.1],t_end=>5,suffix=>"ps"})',
+            'bifurcate({method=>"ode",parameter=>"k",par_min=>2.0,par_max=>0.1,n_scan_pts=>5,t_end=>5,suffix=>"ps"})',
+        )):
+            with pytest.raises(PybnfError, match='less than the start'):
+                _build_conf(
+                    tmp_path / f'dec_{idx}',
+                    conf_lines=[
+                        'model = m.bngl : ps.prop',
+                        'fit_type = check',
+                        'objfunc = sos',
+                        'output_dir = out',
+                    ],
+                    files={
+                        'm.bngl': bngl_tpl.format(action=action),
+                        'ps.prop': 'Obs_A < 1 between k=0.2, k=1.5\n',
+                    },
+                    skip_bng_check=True,
+                )
+
+            # Out-of-range bifurcate / parameter_scan point refused at load time without `t_end=`.
+            with pytest.raises(PybnfError, match=r'k=5') as exc_info:
+                _build_conf(
+                    tmp_path / f'oor_{idx}',
+                    conf_lines=[
+                        'model = m.bngl : ps.prop',
+                        'fit_type = check',
+                        'objfunc = sos',
+                        'output_dir = out',
+                    ],
+                    files={
+                        'm.bngl': bngl_tpl.format(action=action),
+                        'ps.prop': 'Obs_A < 1 at k=5\n',
+                    },
+                    skip_bng_check=True,
+                )
+            assert 't_end=' not in str(exc_info.value)
+
+    def test_constructor_validates_nan_probabilities_zero_pmax_and_none_minpenalty(self):
+        # Programmatic minpenalty=None with static weight defaults cleanly to 0.0.
+        c = constraint.AlwaysConstraint('A', '<', 5.0, 'm', 'tc', weight=1.0, minpenalty=None)
+        assert c.min_penalty == 0.0
+
+        for kwargs in (
+            dict(weight=None, pmin=float('nan'), pmax=0.95, tolerance=1.0),
+            dict(weight=None, pmin=0.05, pmax=float('nan'), tolerance=1.0),
+            dict(weight=None, pmin=0.0, pmax=0.0, tolerance=1.0),
+            dict(weight=None, scale=1.0, pmin=float('nan'), pmax=0.95),
+            dict(weight=None, scale=1.0, pmin=0.05, pmax=float('nan')),
+            dict(weight=None, scale=1.0, pmin=0.0, pmax=0.0),
+        ):
+            with pytest.raises(PybnfError):
+                constraint.AlwaysConstraint('A', '<', 5.0, 'm', 'tc', **kwargs)
+
+    def test_whole_fit_normalization_on_constraint_only_fit_is_refused(self, tmp_path):
+        with pytest.raises(PybnfError, match=r'normalization.*measured \.exp'):
+            _build_conf(
+                tmp_path,
+                conf_lines=[
+                    'edition = 2',
+                    'model: ab.xml',
+                    'sbml_backend = bngsim',
+                    'job_type = lbfgs',
+                    'objective = sos',
+                    'normalization = peak',
+                    'experiment: e1, data: c.prop, t_end: 4, n_steps: 4',
+                    'uniform_var = k 0.1 2.0',
+                    'population_size = 1',
+                    'max_iterations = 5',
+                    'output_dir = out',
+                ],
+                files={'ab.xml': self._SBML_AB, 'c.prop': 'A < 5 at time=2 logit scale 1.0\n'},
+            )

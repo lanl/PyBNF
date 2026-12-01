@@ -2041,31 +2041,49 @@ class Configuration:
                     % (model.name, suffix, self._times_text(rows), kept_by, key, listed))
 
     def _model_indvar_ranges(self, model, bng2pl):
-        """Return ``[(action_suffix, (indvar, lo, hi, monotonic_inc))]`` for actions of
-        ``model`` whose simulated independent-variable range is known at configuration load."""
+        """Return ``[(action_suffix, (indvar, lo, hi, monotonic_dir))]`` for actions of
+        ``model`` whose simulated independent-variable range is known at configuration load.
+
+        ``monotonic_dir`` is ``+1`` for non-decreasing (with at least one increase), ``-1``
+        for non-increasing (with at least one decrease), and ``0`` for non-monotonic or
+        constant sequences.
+        """
         from .bngsim_model.grid import _number, kept_outputs
+
+        def _seq_dir(vals):
+            if len(vals) < 2:
+                return 0
+            if vals == sorted(vals) and vals[0] < vals[-1]:
+                return 1
+            if vals == sorted(vals, reverse=True) and vals[0] > vals[-1]:
+                return -1
+            return 0
 
         ranges = []
         if isinstance(model, BNGLModel):
             kept = kept_outputs(model.actions, bng2pl)
             for suffix, (kind, params, rows, _chained) in kept.items():
                 if kind == 'simulate' and rows is not None and len(rows) > 0:
-                    ranges.append((suffix, ('time', float(min(rows)), float(max(rows)), True)))
-                elif kind == 'parameter_scan' and 'parameter' in params:
+                    ranges.append((suffix, ('time', float(min(rows)), float(max(rows)), 1)))
+                elif kind in ('parameter_scan', 'bifurcate') and 'parameter' in params:
                     indvar = params['parameter']
                     if 'par_scan_vals' in params and isinstance(params['par_scan_vals'], list):
                         vals = [_number(v) for v in params['par_scan_vals']]
                         if vals and None not in vals and all(np.isfinite(v) for v in vals):
                             ranges.append((suffix, (indvar, float(min(vals)), float(max(vals)),
-                                                    vals == sorted(vals))))
+                                                    _seq_dir(vals))))
                     elif 'par_min' in params and 'par_max' in params:
                         lo = _number(params['par_min'])
                         hi = _number(params['par_max'])
                         if lo is not None and hi is not None and np.isfinite(lo) and np.isfinite(hi):
-                            ranges.append((suffix, (indvar, float(min(lo, hi)), float(max(lo, hi)),
-                                                    lo <= hi)))
+                            mdir = 1 if lo < hi else (-1 if lo > hi else 0)
+                            ranges.append((suffix, (indvar, float(min(lo, hi)), float(max(lo, hi)), mdir)))
         else:
             # SBML / Antimony models store Action objects (TimeCourse / ParamScan); last per suffix wins.
+            # When a ParamScan scans a species initial concentration, both RoadRunner and bngsim
+            # name the independent-variable column ``<species>_0`` while keeping ``<species>`` as
+            # the output observable column.
+            species_names = set(getattr(model, 'species_names', None) or ())
             per_suffix = {}
             for act in getattr(model, 'actions', None) or ():
                 if isinstance(act, TimeCourse) and not act.steady_state:
@@ -2074,16 +2092,18 @@ class Configuration:
                     else:
                         lo, hi = float(act.t_start), float(act.time)
                     if np.isfinite(lo) and np.isfinite(hi):
-                        per_suffix[act.suffix] = ('time', lo, hi, True)
+                        per_suffix[act.suffix] = ('time', lo, hi, 1 if lo < hi else 0)
                 elif isinstance(act, ParamScan) and act.param:
+                    indvar = f'{act.param}_0' if act.param in species_names else act.param
                     if act.explicit_points is not None and len(act.explicit_points) > 0:
                         pts = [float(p) for p in act.explicit_points]
                         if all(np.isfinite(p) for p in pts):
-                            per_suffix[act.suffix] = (act.param, min(pts), max(pts), pts == sorted(pts))
+                            per_suffix[act.suffix] = (indvar, min(pts), max(pts), _seq_dir(pts))
                     elif act.min is not None and act.max is not None:
                         lo, hi = float(act.min), float(act.max)
                         if np.isfinite(lo) and np.isfinite(hi):
-                            per_suffix[act.suffix] = (act.param, min(lo, hi), max(lo, hi), lo <= hi)
+                            mdir = 1 if lo < hi else (-1 if lo > hi else 0)
+                            per_suffix[act.suffix] = (indvar, min(lo, hi), max(lo, hi), mdir)
             ranges = list(per_suffix.items())
         return ranges
 
@@ -2105,7 +2125,7 @@ class Configuration:
                          for suffix in list(spec)[1:]}
         bng2pl = self.config.get('bngl_backend') == 'bionetgen'
 
-        # Map (model_name, output_key) -> (indvar, lo, hi, monotonic_inc)
+        # Map (model_name, output_key) -> (indvar, lo, hi, monotonic_dir)
         ranges_by_key = {}
         models_by_key = {}
         for model in self.models.values():
@@ -2140,19 +2160,25 @@ class Configuration:
             spec = ranges_by_key.get((model_name, key))
             if spec is None:
                 return None
-            indvar, lo, hi, monotonic_inc = spec
+            indvar, lo, hi, monotonic_dir = spec
             if col_name is not None and col_name != indvar:
                 return None
             if (val < lo and not np.isclose(val, lo, atol=0.)) or (val > hi and not np.isclose(val, hi, atol=0.)):
                 label = con.source_line or f'{con.quant1}<{con.quant2}'
+                if indvar == 'time':
+                    range_note = f'[{lo:g}, {hi:g}] (t_end={hi:g})'
+                    fix_hint = f'Extend t_end (or t_start) to cover {val:g}, or adjust the constraint.'
+                else:
+                    range_note = f'[{lo:g}, {hi:g}]'
+                    fix_hint = f'Extend the scan range for {indvar} to cover {val:g}, or adjust the constraint.'
                 raise PybnfError(
                     f"Constraint '{label}' checks {indvar}={val:g} on experiment/suffix '{key}', "
-                    f"which is outside the simulated range [{lo:g}, {hi:g}] (t_end={hi:g}).",
+                    f"which is outside the simulated range {range_note}.",
                     f"Constraint '{label}' references {indvar}={val:g} on model '{model_name}', "
-                    f"suffix '{key}', whose simulation covers [{lo:g}, {hi:g}] (t_end={hi:g}). "
+                    f"suffix '{key}', whose simulation covers {range_note}. "
                     f"A constraint at a {indvar} the simulation never reaches cannot be checked. "
-                    f"Extend t_end (or t_start) to cover {val:g}, or adjust the constraint.")
-            return model_name, key, indvar, monotonic_inc
+                    f"{fix_hint}")
+            return model_name, key, indvar, monotonic_dir
 
         for cs in self.constraints:
             for con in cs.constraints:
@@ -2164,19 +2190,28 @@ class Configuration:
                 elif isinstance(con, BetweenConstraint):
                     s_info = check_condition(con, cs, con.startvar, con.startval)
                     e_info = check_condition(con, cs, con.endvar, con.endval)
-                    if (s_info is not None and e_info is not None
-                            and s_info[:3] == e_info[:3] and s_info[3]
-                            and con.endval <= con.startval):
+                    if s_info is not None and e_info is not None and s_info[:3] == e_info[:3]:
+                        mdir = s_info[3]
                         label = con.source_line or f'{con.quant1}<{con.quant2}'
                         indvar = s_info[2]
-                        raise PybnfError(
-                            f"Constraint '{label}' has between {indvar}={con.startval:g}, "
-                            f"{indvar}={con.endval:g}: the end {indvar} must be greater than "
-                            f"the start {indvar}.",
-                            f"Constraint '{label}' on model '{s_info[0]}', suffix '{s_info[1]}' "
-                            f"specifies a 'between' window from {indvar}={con.startval:g} to "
-                            f"{indvar}={con.endval:g}. Because {indvar} is non-decreasing, "
-                            f"{indvar}={con.endval:g} can never occur after {indvar}={con.startval:g}.")
+                        if mdir > 0 and con.endval <= con.startval:
+                            raise PybnfError(
+                                f"Constraint '{label}' has between {indvar}={con.startval:g}, "
+                                f"{indvar}={con.endval:g}: the end {indvar} must be greater than "
+                                f"the start {indvar}.",
+                                f"Constraint '{label}' on model '{s_info[0]}', suffix '{s_info[1]}' "
+                                f"specifies a 'between' window from {indvar}={con.startval:g} to "
+                                f"{indvar}={con.endval:g}. Because {indvar} is non-decreasing, "
+                                f"{indvar}={con.endval:g} can never occur after {indvar}={con.startval:g}.")
+                        if mdir < 0 and con.endval >= con.startval:
+                            raise PybnfError(
+                                f"Constraint '{label}' has between {indvar}={con.startval:g}, "
+                                f"{indvar}={con.endval:g}: the end {indvar} must be less than "
+                                f"the start {indvar}.",
+                                f"Constraint '{label}' on model '{s_info[0]}', suffix '{s_info[1]}' "
+                                f"specifies a 'between' window from {indvar}={con.startval:g} to "
+                                f"{indvar}={con.endval:g}. Because {indvar} is non-increasing, "
+                                f"{indvar}={con.endval:g} can never occur after {indvar}={con.startval:g}.")
 
     def _preequilibration_perturbations(self, exp_name, model, condition_name):
         """Absolute ``(kind, name, value)`` perturbations for a pre-equilibration phase, read
@@ -4874,6 +4909,13 @@ class Configuration:
                     f"'{exp_name}'",
                     f"normalization '{exp_name}.{obs}' names observable '{obs}', which experiment "
                     f"'{exp_name}' does not measure." + seedoc)
+        if whole_fit is not None and not result and not analytic_scale:
+            raise PybnfError(
+                'Whole-fit normalization has no measured .exp observable columns to apply to',
+                "A whole-fit 'normalization' setting applies to measured observables in .exp "
+                "data files, but this configuration has no measured .exp columns (for example, "
+                "a constraint-only fit). Remove 'normalization', or add an .exp measurement file."
+                + seedoc)
         return result, analytic_scale, exp_ops
 
     def _postprocess_legacy_normalization_dict(self, valid, seedoc):
