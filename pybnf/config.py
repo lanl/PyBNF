@@ -31,7 +31,13 @@ from .printing import verbosity, print1, PybnfError
 from .output_keys import (
     output_pairs, refuse_ambiguous_output_keys, refuse_duplicate_action_suffixes,
     simulation_conditions)
-from .constraint import ConstraintSet
+from .constraint import (
+    AtConstraint,
+    BetweenConstraint,
+    CONSTRAINT_READ_ATTRS,
+    ConstraintSet,
+    SplitAtConstraint,
+)
 
 import numpy as np
 import os
@@ -321,6 +327,9 @@ class Configuration:
         self._check_output_keys_unique()
         # ...and a datum is at a time its simulation writes a row at, where that is known now.
         self._refuse_data_without_rows()
+        # ...and a constraint naming an independent-variable time/value lies inside the
+        # simulated range, where that range is known now (#1048).
+        self._refuse_constraints_outside_time_range()
         # Deferred until here (post-_load_experiments) so the 'smoothing' misuse check sees the
         # edition-2 models' synthesized simulate/parameter_scan actions -- and thus their
         # `stochastic` flag (#471). Legacy models set the flag at parse time, so the check is
@@ -2031,6 +2040,144 @@ class Configuration:
                     'and with its t_end past it), or remove the data.'
                     % (model.name, suffix, self._times_text(rows), kept_by, key, listed))
 
+    def _model_indvar_ranges(self, model, bng2pl):
+        """Return ``[(action_suffix, (indvar, lo, hi, monotonic_inc))]`` for actions of
+        ``model`` whose simulated independent-variable range is known at configuration load."""
+        from .bngsim_model.grid import _number, kept_outputs
+
+        ranges = []
+        if isinstance(model, BNGLModel):
+            kept = kept_outputs(model.actions, bng2pl)
+            for suffix, (kind, params, rows, _chained) in kept.items():
+                if kind == 'simulate' and rows is not None and len(rows) > 0:
+                    ranges.append((suffix, ('time', float(min(rows)), float(max(rows)), True)))
+                elif kind == 'parameter_scan' and 'parameter' in params:
+                    indvar = params['parameter']
+                    if 'par_scan_vals' in params and isinstance(params['par_scan_vals'], list):
+                        vals = [_number(v) for v in params['par_scan_vals']]
+                        if vals and None not in vals and all(np.isfinite(v) for v in vals):
+                            ranges.append((suffix, (indvar, float(min(vals)), float(max(vals)),
+                                                    vals == sorted(vals))))
+                    elif 'par_min' in params and 'par_max' in params:
+                        lo = _number(params['par_min'])
+                        hi = _number(params['par_max'])
+                        if lo is not None and hi is not None and np.isfinite(lo) and np.isfinite(hi):
+                            ranges.append((suffix, (indvar, float(min(lo, hi)), float(max(lo, hi)),
+                                                    lo <= hi)))
+        else:
+            # SBML / Antimony models store Action objects (TimeCourse / ParamScan); last per suffix wins.
+            per_suffix = {}
+            for act in getattr(model, 'actions', None) or ():
+                if isinstance(act, TimeCourse) and not act.steady_state:
+                    if act.explicit_points is not None and len(act.explicit_points) > 0:
+                        lo, hi = float(act.explicit_points[0]), float(act.explicit_points[-1])
+                    else:
+                        lo, hi = float(act.t_start), float(act.time)
+                    if np.isfinite(lo) and np.isfinite(hi):
+                        per_suffix[act.suffix] = ('time', lo, hi, True)
+                elif isinstance(act, ParamScan) and act.param:
+                    if act.explicit_points is not None and len(act.explicit_points) > 0:
+                        pts = [float(p) for p in act.explicit_points]
+                        if all(np.isfinite(p) for p in pts):
+                            per_suffix[act.suffix] = (act.param, min(pts), max(pts), pts == sorted(pts))
+                    elif act.min is not None and act.max is not None:
+                        lo, hi = float(act.min), float(act.max)
+                        if np.isfinite(lo) and np.isfinite(hi):
+                            per_suffix[act.suffix] = (act.param, min(lo, hi), max(lo, hi), lo <= hi)
+            ranges = list(per_suffix.items())
+        return ranges
+
+    def _refuse_constraints_outside_time_range(self):
+        """Refuse any constraint that names an independent-variable value (e.g. ``at time=8``,
+        ``between 0, 8``, ``A at 2 < B at 8``) outside the simulated range when that range is
+        known at load time (#1048).
+
+        Without this check, ``_penalty_intervals`` finds no crossing, returns ``[]``, and the
+        constraint silently scores 0 and is reported as satisfied. Covers BNGL (edition 1 and
+        edition 2), SBML, and Antimony models, including conditioned experiments and dotted
+        cross-suffix references. Actions whose range is not known at load (parameter-valued
+        ``t_end``, ``steady_state``, ``stop_if``, or postprocessed outputs) are checked at
+        scoring time instead by :meth:`pybnf.constraint.Constraint._check_indvar_in_range`.
+        """
+        if not self.constraints:
+            return
+        postprocessed = {suffix for spec in (self.config.get('postprocess') or [])
+                         for suffix in list(spec)[1:]}
+        bng2pl = self.config.get('bngl_backend') == 'bionetgen'
+
+        # Map (model_name, output_key) -> (indvar, lo, hi, monotonic_inc)
+        ranges_by_key = {}
+        models_by_key = {}
+        for model in self.models.values():
+            action_ranges = self._model_indvar_ranges(model, bng2pl)
+            if not action_ranges:
+                continue
+            for key, suffix, spec, _condition in output_pairs(model, action_ranges):
+                if key in postprocessed or suffix in postprocessed:
+                    continue
+                ranges_by_key[(model.name, key)] = spec
+                models_by_key.setdefault(key, []).append(model.name)
+
+        def resolve_target(cs, var_name):
+            if var_name is None:
+                return cs.base_model, cs.base_suffix, None
+            if '.' not in var_name:
+                return cs.base_model, cs.base_suffix, var_name
+            parts = var_name.split('.')
+            if len(parts) != 2:
+                return None
+            target_suffix, col_name = parts
+            owners = models_by_key.get(target_suffix, [])
+            if len(owners) != 1:
+                return None
+            return owners[0], target_suffix, col_name
+
+        def check_condition(con, cs, var_name, val):
+            target = resolve_target(cs, var_name)
+            if target is None:
+                return None
+            model_name, key, col_name = target
+            spec = ranges_by_key.get((model_name, key))
+            if spec is None:
+                return None
+            indvar, lo, hi, monotonic_inc = spec
+            if col_name is not None and col_name != indvar:
+                return None
+            if (val < lo and not np.isclose(val, lo, atol=0.)) or (val > hi and not np.isclose(val, hi, atol=0.)):
+                label = con.source_line or f'{con.quant1}<{con.quant2}'
+                raise PybnfError(
+                    f"Constraint '{label}' checks {indvar}={val:g} on experiment/suffix '{key}', "
+                    f"which is outside the simulated range [{lo:g}, {hi:g}] (t_end={hi:g}).",
+                    f"Constraint '{label}' references {indvar}={val:g} on model '{model_name}', "
+                    f"suffix '{key}', whose simulation covers [{lo:g}, {hi:g}] (t_end={hi:g}). "
+                    f"A constraint at a {indvar} the simulation never reaches cannot be checked. "
+                    f"Extend t_end (or t_start) to cover {val:g}, or adjust the constraint.")
+            return model_name, key, indvar, monotonic_inc
+
+        for cs in self.constraints:
+            for con in cs.constraints:
+                if isinstance(con, AtConstraint):
+                    check_condition(con, cs, con.atvar, con.atval)
+                elif isinstance(con, SplitAtConstraint):
+                    check_condition(con, cs, con.atvar1, con.atval1)
+                    check_condition(con, cs, con.atvar2, con.atval2)
+                elif isinstance(con, BetweenConstraint):
+                    s_info = check_condition(con, cs, con.startvar, con.startval)
+                    e_info = check_condition(con, cs, con.endvar, con.endval)
+                    if (s_info is not None and e_info is not None
+                            and s_info[:3] == e_info[:3] and s_info[3]
+                            and con.endval <= con.startval):
+                        label = con.source_line or f'{con.quant1}<{con.quant2}'
+                        indvar = s_info[2]
+                        raise PybnfError(
+                            f"Constraint '{label}' has between {indvar}={con.startval:g}, "
+                            f"{indvar}={con.endval:g}: the end {indvar} must be greater than "
+                            f"the start {indvar}.",
+                            f"Constraint '{label}' on model '{s_info[0]}', suffix '{s_info[1]}' "
+                            f"specifies a 'between' window from {indvar}={con.startval:g} to "
+                            f"{indvar}={con.endval:g}. Because {indvar} is non-decreasing, "
+                            f"{indvar}={con.endval:g} can never occur after {indvar}={con.startval:g}.")
+
     def _preequilibration_perturbations(self, exp_name, model, condition_name):
         """Absolute ``(kind, name, value)`` perturbations for a pre-equilibration phase, read
         from a named condition's ``MutationSet`` (ADR-0052, #474).
@@ -2318,8 +2465,7 @@ class Configuration:
     #: Every attribute through which a constraint reads an output: its two sides, the
     #: ``altpenalty`` sides, and the enforcement variables of ``at X=v``, a split ``at``, and
     #: ``between X=v1, Y=v2`` (:mod:`pybnf.constraint`).
-    _CONSTRAINT_READS = ('quant1', 'quant2', 'alt1', 'alt2', 'atvar', 'atvar1', 'atvar2',
-                         'startvar', 'endvar')
+    _CONSTRAINT_READS = CONSTRAINT_READ_ATTRS
 
     @classmethod
     def _constraint_ref_suffixes(cls, constraint, producible):
@@ -4447,6 +4593,19 @@ class Configuration:
             raise PybnfError('The following free parameters are in your model files, but are not declared in your '
                              f'.conf file: {extra_in_model}')
 
+    def _nuisance_params(self):
+        """Free parameter names consumed outside the model itself (estimated noise scales,
+        measurement-layer parameters, per-measurement tokens, condition-only parameters,
+        and an estimated qualitative-constraint scale)."""
+        nuisance = set(self.obj.required_free_noise_params()) if getattr(self, 'obj', None) is not None else set()
+        nuisance |= getattr(self, '_measurement_free_params', set())
+        nuisance |= getattr(self, '_per_measurement_free_params', set())
+        nuisance |= getattr(self, '_condition_free_params', set())
+        qscale = self._qualitative_scale_param()
+        if qscale is not None:
+            nuisance.add(qscale)
+        return nuisance
+
     def _check_variable_correspondence_modern(self):
         """New-era (edition >= 2) free-parameter typo check (ADR-0034).
 
@@ -4483,25 +4642,9 @@ class Configuration:
         for m in self.models.values():
             model_ids.update(self._bindable_param_ids(m))
 
-        # Free parameters the objective / per-observable noise_model estimates but no
-        # model ever sees (e.g. chi_sq_dynamic's free sigma): legitimate nuisances,
-        # bound to no model id. Same source _load_variables checks (ADR-0021). The
-        # measurement layer's free symbols join them -- an observableParameters scale
-        # referenced only by a measurement model is an observation-layer nuisance (ADR-0044).
-        nuisance = set(self.obj.required_free_noise_params())
-        nuisance |= getattr(self, '_measurement_free_params', set())
-        # A parameter id used only as a row-varying per-measurement noise token (the ADR-0045
-        # binding table) is a legitimate nuisance, bound to no model id.
-        nuisance |= getattr(self, '_per_measurement_free_params', set())
-        # A free parameter a condition perturbation references by value (a per-condition
-        # estimated initial condition, ADR-0076) binds no model entity of its own -- it feeds
-        # the condition, not the model directly -- so it is a legitimate nuisance too.
-        nuisance |= getattr(self, '_condition_free_params', set())
-        # An estimated qualitative-constraint scale (qualitative_scale = fit) is a
-        # nuisance too -- it feeds the constraint penalty, not the model.
-        qscale = self._qualitative_scale_param()
-        if qscale is not None:
-            nuisance.add(qscale)
+        # Free parameters the objective / per-observable noise_model, measurement layer,
+        # per-measurement bindings, conditions, or qualitative_scale consume outside the model.
+        nuisance = self._nuisance_params()
 
         orphans = sorted(v.name for v in self.variables
                          if v.name not in model_ids and v.name not in nuisance)

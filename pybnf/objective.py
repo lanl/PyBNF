@@ -386,7 +386,10 @@ class ObjectiveFunction:
                                 return None
                             total += val
                 for cset in constraints:
-                    total += cset.total_penalty(sim_data_dict, pset_values=self._pset_values)
+                    cval = cset.total_penalty(sim_data_dict, pset_values=self._pset_values)
+                    if np.isnan(cval):
+                        return None
+                    total += cval
 
                 return total
 
@@ -2800,7 +2803,10 @@ class DirectPassObjective(ObjectiveFunction):
                     return None
                 total += val
         for cset in constraints:
-            total += cset.total_penalty(sim_data_dict, pset_values=self._pset_values)
+            cval = cset.total_penalty(sim_data_dict, pset_values=self._pset_values)
+            if np.isnan(cval):
+                return None
+            total += cval
         return total
 
 

@@ -14,6 +14,12 @@ from math import erf
 
 logger = logging.getLogger(__name__)
 
+#: Every attribute through which a constraint can reference an observable or condition variable.
+CONSTRAINT_READ_ATTRS = (
+    'quant1', 'quant2', 'alt1', 'alt2',
+    'atvar', 'atvar1', 'atvar2', 'startvar', 'endvar',
+)
+
 
 def _sigmoid(x):
     """The logistic function ``1 / (1 + e^{-x})``, evaluated in the numerically stable branch
@@ -23,6 +29,60 @@ def _sigmoid(x):
         return 1.0 / (1.0 + np.exp(-x))
     ex = np.exp(x)
     return ex / (1.0 + ex)
+
+
+def _crossing_indices(atdata, atval):
+    """Return sorted row indices where ``atdata`` meets or crosses ``atval``.
+
+    * An exact hit (within ``np.isclose(..., atol=0.)``) anywhere on the trajectory --
+      including the first row (``at time=0``, #887) and the last row -- contributes one
+      index per contiguous run of hits, choosing the point closest to ``atval`` (breaking
+      ties to the earliest index in the run).
+    * A strict crossing between two consecutive non-NaN rows ``i`` and ``i + 1`` where
+      neither row is an exact hit contributes the earlier row ``i`` (the existing PyBNF
+      convention).
+    * NaN rows are neither hits nor crossing endpoints (#890), so a NaN-to-finite step is
+      never mistaken for a crossing.
+    """
+    arr = np.asarray(atdata, dtype=float)
+    n = arr.size
+    if n == 0:
+        return np.empty(0, dtype=int)
+    valid = ~np.isnan(arr)
+    eq = valid & np.isclose(arr, atval, atol=0.)
+
+    hit_indices = []
+    if np.any(eq):
+        padded = np.concatenate(([False], eq, [False]))
+        starts = np.nonzero(padded[1:] & ~padded[:-1])[0]
+        ends = np.nonzero(~padded[1:] & padded[:-1])[0]
+        for s, e in zip(starts, ends):
+            hit_indices.append(int(s + np.argmin(np.abs(arr[s:e] - atval))))
+
+    if n >= 2:
+        lt = arr < atval
+        strict = valid[:-1] & valid[1:] & ~eq[:-1] & ~eq[1:] & (lt[:-1] != lt[1:])
+        cross_indices = np.nonzero(strict)[0]
+    else:
+        cross_indices = np.empty(0, dtype=int)
+
+    if not hit_indices:
+        return cross_indices
+    if cross_indices.size == 0:
+        return np.asarray(hit_indices, dtype=int)
+    return np.sort(np.concatenate((np.asarray(hit_indices, dtype=int), cross_indices)))
+
+
+def _nan_reduce_and_argmax(diffs, once):
+    """Return ``(value, index)`` for the worst-case (``max``) or best-case (``min``, when
+    ``once`` is True) entry of 1-D array ``diffs``, ignoring NaN rows when at least one
+    non-NaN row exists (#890). If every row is NaN (or ``diffs`` is empty), return
+    ``(float('nan'), 0)`` rather than silently scoring the constraint as satisfied."""
+    arr = np.atleast_1d(np.asarray(diffs, dtype=float))
+    if arr.size == 0 or np.all(np.isnan(arr)):
+        return float('nan'), 0
+    idx = int(np.nanargmin(arr)) if once else int(np.nanargmax(arr))
+    return float(arr[idx]), idx
 
 
 class ConstraintSet:
@@ -335,7 +395,7 @@ class Constraint:
 
         self.weight = weight
         self.min_penalty = minpenalty
-        if altpenalty:
+        if altpenalty is not None:
             # Also force the altpenalty to be a '<'.
             # Never matters whether this is an 'or equal' or not.
             alt1, altsign, alt2 = altpenalty
@@ -364,12 +424,16 @@ class Constraint:
             self.penalty_model = 'static'
             if pmin is not None or pmax is not None or tolerance is not None or scale is not None:
                 raise ValueError(f'Constraint {quant1}{sign}{quant2} has a weight, and so should not have a pmin, pmax, tolerance and/or scale')
+            if not np.isfinite(weight) or weight < 0.:
+                raise PybnfError(f'Constraint {quant1}{sign}{quant2} has an invalid weight of {weight}; weight must be finite and non-negative.')
+            if not np.isfinite(minpenalty) or minpenalty < 0.:
+                raise PybnfError(f'Constraint {quant1}{sign}{quant2} has an invalid min penalty of {minpenalty}; min penalty must be finite and non-negative.')
         elif scale is not None:
             # Logit (softplus) penalty. Checked before the probit branch because a logit constraint
             # may also carry optional pmin/pmax (label smoothing).
             self.penalty_model = 'logit'
-            if scale <= 0.:
-                raise PybnfError(f'Constraint {quant1}{sign}{quant2} has a logit scale of {scale}; the scale must be positive.')
+            if not np.isfinite(scale) or scale <= 0.:
+                raise PybnfError(f'Constraint {quant1}{sign}{quant2} has a logit scale of {scale}; the scale must be finite and positive.')
             if tolerance is not None:
                 raise ValueError(f'Constraint {quant1}{sign}{quant2} should not have both a logit scale and a tolerance')
             if altpenalty is not None:
@@ -388,6 +452,8 @@ class Constraint:
                 raise ValueError(f'Constraint {quant1}{sign}{quant2} has a pmin but not a pmax')
             if tolerance is None:
                 raise ValueError(f'Constraint {quant1}{sign}{quant2} has a pmin and pmax but not a tolerance')
+            if not np.isfinite(tolerance) or tolerance < 0.:
+                raise PybnfError(f'Constraint {quant1}{sign}{quant2} has an invalid tolerance of {tolerance}; tolerance must be finite and non-negative.')
             if altpenalty is not None:
                 raise ValueError(f'Constraint {quant1}{sign}{quant2} should not have both a confidence and a altpenalty')
             if pmin < 0. or pmax > 1.:
@@ -538,13 +604,17 @@ class Constraint:
         if target == 'hinge':
             self.penalty_model = 'static'
             self.weight = 1.0 / base
+            if self.min_penalty is None:
+                self.min_penalty = 0.0
         elif target == 'logit':
             self.penalty_model = 'logit'
             self.scale = base
+            self.min_penalty = None
             self.pmin, self.pmax = pmin, pmax   # keep label smoothing if it was authored
         elif target == 'probit':
             self.penalty_model = 'likelihood'
             self.tolerance = 1.6 * base
+            self.min_penalty = None
             self.pmin = 0.0 if pmin is None else pmin
             self.pmax = 1.0 if pmax is None else pmax
         else:
@@ -610,6 +680,74 @@ class Constraint:
         else:
             raise ValueError(f'Invalid penalty model: {self.penalty_model}')
 
+    def _check_indvar_in_range(self, sim_data_dict, keys, val):
+        """Refuse an independent-variable constraint time/value outside the simulated range (#1048).
+
+        When a constraint names a value of the simulation's independent variable (e.g.
+        ``at time=8``, ``at 8``, ``between time=8, ...``), a value outside ``[min, max]`` of
+        the simulated independent variable can never be checked. Raising ``DataMismatchError``
+        stops the evaluation with the cause instead of scoring the constraint 0 as satisfied.
+        Observable conditions (e.g. ``at B=6``) are left alone: an observable may legitimately
+        never reach the threshold.
+        """
+        model, suffix, col = keys
+        sim_data = sim_data_dict[model][suffix]
+        if col != sim_data.indvar:
+            return
+        atdata = np.asarray(self.index(sim_data_dict, keys), dtype=float)
+        finite = atdata[np.isfinite(atdata)]
+        if finite.size == 0:
+            return
+        lo = float(np.min(finite))
+        hi = float(np.max(finite))
+        if (val < lo and not np.isclose(val, lo, atol=0.)) or (val > hi and not np.isclose(val, hi, atol=0.)):
+            label = self.source_line or f'{self.quant1}<{self.quant2}'
+            raise DataMismatchError(
+                f"Constraint '{label}' checks {col}={val:g} on suffix '{suffix}', which is outside "
+                f"the simulated range [{lo:g}, {hi:g}] (t_end={hi:g}).",
+                f"Constraint '{label}' references {col}={val:g} on model '{model}', suffix '{suffix}', "
+                f"but that simulation only covers [{lo:g}, {hi:g}] (t_end={hi:g}). A constraint at a "
+                f"{col} the simulation never reaches cannot be checked. Extend the simulation's t_end "
+                f"(or t_start) to cover {val:g}, or adjust the constraint.")
+
+    def _slice_difference_array(self, sim_data_dict, keys1, quant1, keys2, quant2, imin, imax,
+                                require_length=None, imin2=None, imax2=None):
+        """Slice ``quant1 - quant2`` over ``[imin:imax]`` / ``[imin2:imax2]`` with length checks."""
+
+        def length_error():
+            raise PybnfError(f'Applying constraint {self.quant1}<{self.quant2}. Constraints involving observables that have different time '
+                             'points in their simulation outputs are not currently supported')
+
+        if imin2 is None:
+            imin2 = imin
+        if imax2 is None:
+            imax2 = imax
+        if (imax is not None and imax - imin != imax2 - imin2) or \
+                (imax is None and (imin != imin2 or imax2 is not None)):
+            # Note that the case of imax=None occurs if the desired max index is the end of the time course.
+            # Should not happen, because currently only the Split At constraint uses imin2 and imax2
+            raise ValueError('imin2:imax2 has a different length than imin:imax')
+
+        if isinstance(quant1, str):
+            q1_col = self.index(sim_data_dict, keys1)
+            if require_length and len(q1_col) != require_length:
+                length_error()
+            q1 = q1_col[imin:imax]
+        else:
+            q1 = quant1
+        if isinstance(quant2, str):
+            q2_col = self.index(sim_data_dict, keys2)
+            if require_length and len(q2_col) != require_length:
+                length_error()
+            q2 = q2_col[imin2:imax2]
+        else:
+            q2 = quant2
+
+        try:
+            return np.atleast_1d(np.asarray(q1, dtype=float) - np.asarray(q2, dtype=float))
+        except ValueError:
+            length_error()
+
     def get_difference(self, sim_data_dict, imin, imax, once=False, require_length=None, imin2=None, imax2=None):
         """
         Helper function for calculating the penalty, that can be called from the subclasses.
@@ -630,44 +768,10 @@ class Constraint:
         :param imax2: If specified, use this different index for quantity 2
         :return:
         """
-
-        def length_error():
-            raise PybnfError(f'Applying constraint {self.quant1}<{self.quant2}. Constraints involving observables that have different time '
-                             'points in their simulation outputs are not currently supported')
-
-        if imin2 is None:
-            imin2 = imin
-        if imax2 is None:
-            imax2 = imax
-        if (imax is not None and imax-imin != imax2-imin2) or \
-                (imax is None and (imin != imin2 or imax2 is not None)):
-            # Note that the case of imax=None occurs if the desired max index is the end of the time course.
-            # Should not happen, because currently only the Split At constraint uses imin2 and imax2
-            raise ValueError('imin2:imax2 has a different length than imin:imax')
-
-        if isinstance(self.quant1, str):
-            q1_col = self.index(sim_data_dict, self.qkeys1)
-            if require_length and len(q1_col) != require_length:
-                length_error()
-            q1 = q1_col[imin:imax]
-        else:
-            q1 = self.quant1
-        if isinstance(self.quant2, str):
-            q2_col = self.index(sim_data_dict, self.qkeys2)
-            if require_length and len(q2_col) != require_length:
-                length_error()
-            q2 = q2_col[imin2:imax2]
-        else:
-            q2 = self.quant2
-
-        try:
-            if once:
-                difference = np.min(q1 - q2)
-            else:
-                difference = np.max(q1 - q2)
-        except ValueError:
-            length_error()
-
+        diffs = self._slice_difference_array(
+            sim_data_dict, self.qkeys1, self.quant1, self.qkeys2, self.quant2,
+            imin, imax, require_length, imin2, imax2)
+        difference, _ = _nan_reduce_and_argmax(diffs, once)
         return difference
 
     def get_static_penalty(self, sim_data_dict, imin, imax, once=False, require_length=None, imin2=None, imax2=None):
@@ -686,25 +790,17 @@ class Constraint:
         :return:
         """
         penalty = self.get_difference(sim_data_dict, imin, imax, once, require_length, imin2, imax2)
+        if np.isnan(penalty):
+            return float('nan')
 
         if penalty > 0 or (penalty == 0. and not self.or_equal):
             # Failed constraint
-            if self.alt1:
+            if self.alt1 is not None:
                 # Replace the penalty with the alt penalty
-                if isinstance(self.alt1, str):
-                    a1 = self.index(sim_data_dict, self.akeys1)[imin:imax]
-                else:
-                    a1 = self.alt1
-                if isinstance(self.alt2, str):
-                    a2 = self.index(sim_data_dict, self.akeys2)[imin:imax]
-                else:
-                    a2 = self.alt2
-
-                if once:
-                    penalty = np.min(a1 - a2)
-                else:
-                    penalty = np.max(a1 - a2)
-                penalty = max(0., penalty)
+                alt_diff, _ = self._alt_difference_argmax(sim_data_dict, imin, imax, once, require_length)
+                if np.isnan(alt_diff):
+                    return float('nan')
+                penalty = max(0., alt_diff)
             # Apply the minimum penalty
             penalty = max(self.min_penalty, penalty)
 
@@ -742,6 +838,8 @@ class Constraint:
             return (1. + erf(x / np.sqrt(2.))) / 2.
 
         difference = self.get_difference(sim_data_dict, imin, imax, once, require_length, imin2, imax2)
+        if np.isnan(difference):
+            return float('nan')
         k = self._effective_scale(pset_values)
         if k == 0:
             # Edge case where cdf is a step function
@@ -781,6 +879,8 @@ class Constraint:
         :param imax2: If specified, use this different index for quantity 2
         """
         difference = self.get_difference(sim_data_dict, imin, imax, once, require_length, imin2, imax2)
+        if np.isnan(difference):
+            return float('nan')
         x = difference / self._effective_scale(pset_values)
         if self.pmin is None:
             # Faithful softplus: -log sigma(-x) = ln(1 + e^{x}), stable via logaddexp.
@@ -828,15 +928,10 @@ class Constraint:
         readout's forward sensitivity (Danskin's theorem: the gradient of a max over a set is the
         gradient of the achieving term). The achieving rows in the full column are ``imin + a``
         for ``q1`` and ``imin2 + a`` for ``q2``."""
-        if imin2 is None:
-            imin2 = imin
-        if imax2 is None:
-            imax2 = imax
-        q1 = self.index(sim_data_dict, self.qkeys1)[imin:imax] if isinstance(self.quant1, str) else self.quant1
-        q2 = self.index(sim_data_dict, self.qkeys2)[imin2:imax2] if isinstance(self.quant2, str) else self.quant2
-        diffs = np.atleast_1d(np.asarray(q1, dtype=float) - np.asarray(q2, dtype=float))
-        a = int(np.argmin(diffs)) if once else int(np.argmax(diffs))
-        return float(diffs[a]), a
+        diffs = self._slice_difference_array(
+            sim_data_dict, self.qkeys1, self.quant1, self.qkeys2, self.quant2,
+            imin, imax, require_length, imin2, imax2)
+        return _nan_reduce_and_argmax(diffs, once)
 
     def _readout_gradient(self, raw_sens, n_param, keys1, quant1, row1, keys2, quant2, row2):
         """``d(q1 - q2)/d theta`` at the given rows: each operand's forward sensitivity row from
@@ -859,7 +954,7 @@ class Constraint:
         ``d loss/d sigma`` column."""
         if self.penalty_model == 'static':
             return self._static_penalty_gradient(sim_data_dict, raw_sens, n_param,
-                                                 imin, imax, once, imin2)
+                                                 imin, imax, once, require_length, imin2, imax2)
         elif self.penalty_model == 'likelihood':
             grad = self._likelihood_penalty_gradient(sim_data_dict, raw_sens, n_param,
                                                      imin, imax, once, require_length, imin2, imax2,
@@ -876,21 +971,30 @@ class Constraint:
             difference = self.get_difference(sim_data_dict, imin, imax, once, require_length, imin2, imax2)
             s = self._effective_scale(pset_values)
             grad = np.array(grad, dtype=float)
-            grad[index[self.scale_param]] += self._scale_derivative(difference, s)
+            if np.isnan(difference):
+                grad[:] = np.nan
+            else:
+                grad[index[self.scale_param]] += self._scale_derivative(difference, s)
         return grad
 
-    def _static_penalty_gradient(self, sim_data_dict, raw_sens, n_param, imin, imax, once, imin2):
+    def _static_penalty_gradient(self, sim_data_dict, raw_sens, n_param, imin, imax, once,
+                                 require_length=None, imin2=None, imax2=None):
         """Gradient of the static penalty ``weight * max(0, difference)`` (#456), mirroring
         :meth:`get_static_penalty` branch for branch. Zero in the satisfied region and in the flat
         ``min_penalty`` floor (the penalty is locally constant there); ``weight * d(readout)/d
         theta`` where the (alt) difference exceeds the floor. The kink at ``difference == 0`` (and
         at the floor) takes the subgradient 0 -- the satisfied-side value, documented like the
         Laplace kink (#454)."""
-        difference, a = self._difference_argmax(sim_data_dict, imin, imax, once, imin2=imin2)
+        difference, a = self._difference_argmax(sim_data_dict, imin, imax, once, require_length,
+                                                imin2, imax2)
+        if np.isnan(difference):
+            return np.full(n_param, np.nan)
         if not (difference > 0 or (difference == 0. and not self.or_equal)):
             return np.zeros(n_param)   # constraint satisfied -> penalty 0, flat
-        if self.alt1:
-            alt_diff, alt_a = self._alt_difference_argmax(sim_data_dict, imin, imax, once)
+        if self.alt1 is not None:
+            alt_diff, alt_a = self._alt_difference_argmax(sim_data_dict, imin, imax, once, require_length)
+            if np.isnan(alt_diff):
+                return np.full(n_param, np.nan)
             if max(0., alt_diff) <= self.min_penalty:
                 return np.zeros(n_param)   # alt satisfied or floored at min_penalty -> flat
             row = imin + alt_a
@@ -903,14 +1007,13 @@ class Constraint:
             raw_sens, n_param, self.qkeys1, self.quant1, imin + a,
             self.qkeys2, self.quant2, imin2_eff + a)
 
-    def _alt_difference_argmax(self, sim_data_dict, imin, imax, once):
+    def _alt_difference_argmax(self, sim_data_dict, imin, imax, once, require_length=None):
         """The alt-penalty difference ``max/min(alt1 - alt2)`` over ``[imin:imax]`` and the
         achieving offset (mirroring :meth:`get_static_penalty`'s altpenalty branch)."""
-        a1 = self.index(sim_data_dict, self.akeys1)[imin:imax] if isinstance(self.alt1, str) else self.alt1
-        a2 = self.index(sim_data_dict, self.akeys2)[imin:imax] if isinstance(self.alt2, str) else self.alt2
-        diffs = np.atleast_1d(np.asarray(a1, dtype=float) - np.asarray(a2, dtype=float))
-        idx = int(np.argmin(diffs)) if once else int(np.argmax(diffs))
-        return float(diffs[idx]), idx
+        diffs = self._slice_difference_array(
+            sim_data_dict, self.akeys1, self.alt1, self.akeys2, self.alt2,
+            imin, imax, require_length)
+        return _nan_reduce_and_argmax(diffs, once)
 
     def _likelihood_penalty_gradient(self, sim_data_dict, raw_sens, n_param, imin, imax, once,
                                      require_length, imin2, imax2, pset_values=None):
@@ -923,6 +1026,8 @@ class Constraint:
         scale -- the estimated free parameter's live value if tied, else the
         authored tolerance."""
         difference, a = self._difference_argmax(sim_data_dict, imin, imax, once, require_length, imin2, imax2)
+        if np.isnan(difference):
+            return np.full(n_param, np.nan)
         if self._effective_scale(pset_values) == 0:
             return np.zeros(n_param)
         slope = self._smooth_slope(difference, pset_values)
@@ -944,6 +1049,8 @@ class Constraint:
         unclipped (``pmin=0, pmax=1``). ``s`` is the effective scale -- the estimated free
         parameter's live value if tied, else the authored scale."""
         difference, a = self._difference_argmax(sim_data_dict, imin, imax, once, require_length, imin2, imax2)
+        if np.isnan(difference):
+            return np.full(n_param, np.nan)
         slope = self._smooth_slope(difference, pset_values)
         imin2_eff = imin if imin2 is None else imin2
         return slope * self._readout_gradient(
@@ -1019,6 +1126,8 @@ class Constraint:
             return np.zeros((n_param, n_param))
         difference, a = self._difference_argmax(sim_data_dict, imin, imax, once, require_length,
                                                 imin2, imax2)
+        if np.isnan(difference):
+            return np.full((n_param, n_param), np.nan)
         scale = self._effective_scale(pset_values)
         if scale == 0:
             return np.zeros((n_param, n_param))
@@ -1092,26 +1201,22 @@ class AtConstraint(Constraint):
         # Load the keys if we haven't yet done so
         if not self.atkeys:
             self.find_keys(sim_data_dict)
+        self._check_indvar_in_range(sim_data_dict, self.atkeys, self.atval)
 
         # Find the index where the when condition is met
         atdata = self.index(sim_data_dict, self.atkeys)
-        at_col = atdata < self.atval
-        # Make array that is True at every point where the atvar crosses the atval
-        flip_points = at_col[:-1] != at_col[1:]
-        flip_inds = np.nonzero(flip_points)[0]
+        flip_inds = _crossing_indices(atdata, self.atval)
 
         if not self.repeat:
             flip_inds = flip_inds[:1]
 
         intervals = []
         for fi in flip_inds:
-            # Make sure we pick the correct end of the interval if there's a point equal to the "at"
-            if np.isclose(atdata[fi+1], self.atval, atol=0.) and not (np.isclose(atdata[fi], self.atval, atol=0.)):
-                fi += 1
+            fi = int(fi)
             # If constraint was declared with "before", go back 1.
             if self.before and fi > 0:
                 fi -= 1
-            intervals.append(dict(imin=fi, imax=fi+1, require_length=len(at_col)))
+            intervals.append(dict(imin=fi, imax=fi + 1, require_length=len(atdata)))
             # Todo - if atvar and quant1 were simulated on different time scales, need to scour independent variable cols
 
         return intervals
@@ -1168,39 +1273,31 @@ class SplitAtConstraint(Constraint):
         # Load the keys if we haven't yet done so
         if not self.atkeys1:
             self.find_keys(sim_data_dict)
+        self._check_indvar_in_range(sim_data_dict, self.atkeys1, self.atval1)
+        self._check_indvar_in_range(sim_data_dict, self.atkeys2, self.atval2)
 
         # Find the index where the when condition is met
         atdata1 = self.index(sim_data_dict, self.atkeys1)
-        at_col1 = atdata1 < self.atval1
-        # Make array that is True at every point where the atvar crosses the atval
-        flip_points1 = at_col1[:-1] != at_col1[1:]
-        flip_inds1 = np.nonzero(flip_points1)[0]
+        flip_inds1 = _crossing_indices(atdata1, self.atval1)
 
         # Repeat for 2nd at condition
         atdata2 = self.index(sim_data_dict, self.atkeys2)
-        at_col2 = atdata2 < self.atval2
-        flip_points2 = at_col2[:-1] != at_col2[1:]
-        flip_inds2 = np.nonzero(flip_points2)[0]
+        flip_inds2 = _crossing_indices(atdata2, self.atval2)
 
         if len(flip_inds1) == 0 or len(flip_inds2) == 0:
             # One of the at conditions was not met, so constraint is not enforced.
             return []
 
-        fi1 = flip_inds1[0]
-        fi2 = flip_inds2[0]
+        fi1 = int(flip_inds1[0])
+        fi2 = int(flip_inds2[0])
 
-        # Make sure we pick the correct end of the interval if there's a point equal to the "at"
-        if np.isclose(atdata1[fi1+1], self.atval1, atol=0.) and not (np.isclose(atdata1[fi1], self.atval1, atol=0.)):
-            fi1 += 1
-        if np.isclose(atdata2[fi2+1], self.atval2, atol=0.) and not (np.isclose(atdata2[fi2], self.atval2, atol=0.)):
-            fi2 += 1
         # If constraint was declared with "before", go back 1.
         if self.before1 and fi1 > 0:
             fi1 -= 1
         if self.before2 and fi2 > 0:
             fi2 -= 1
         # Todo - if atvar and quant1 were simulated on different time scales, need to scour independent variable cols
-        return [dict(imin=fi1, imax=fi1+1, require_length=len(at_col1), imin2=fi2, imax2=fi2+1)]
+        return [dict(imin=fi1, imax=fi1 + 1, require_length=len(atdata1), imin2=fi2, imax2=fi2 + 1)]
 
 class BetweenConstraint(Constraint):
     def __init__(self, quant1, sign, quant2, base_model, base_suffix, weight, startvar, startval, endvar, endval, altpenalty=None,
@@ -1242,39 +1339,62 @@ class BetweenConstraint(Constraint):
         which the constraint is enforced at its worst point (or, if ``once``, its best)."""
         if not self.startkeys:
             self.find_keys(sim_data_dict)
+        self._check_indvar_in_range(sim_data_dict, self.startkeys, self.startval)
+        self._check_indvar_in_range(sim_data_dict, self.endkeys, self.endval)
 
         # Find the indices bounding the condition
-        startdat = self.index(sim_data_dict, self.startkeys)
-        startcol = startdat < self.startval
-        start = np.nonzero(startcol[:-1] != startcol[1:])[0]
-        if len(start) == 0:
-            # Interval never started
-            return []
-        else:
-            start = start[0]
-            # If a point is exactly equal, make sure we pick the right end of the interval
-            if start < len(startdat) - 1 and np.isclose(startdat[start+1], self.startval, atol=0.) \
-                    and not (np.isclose(startdat[start], self.startval, atol=0.)):
-                start += 1
-
-        enddat = self.index(sim_data_dict, self.endkeys)
-        endcol = enddat < self.endval
-        if len(startcol) != len(endcol):
+        startdat = np.asarray(self.index(sim_data_dict, self.startkeys), dtype=float)
+        enddat = np.asarray(self.index(sim_data_dict, self.endkeys), dtype=float)
+        if len(startdat) != len(enddat):
             raise PybnfError(f'Applying constraint {self.quant1}<{self.quant2}. Constraints involving observables that have different time '
                              'points in their simulation outputs are not currently supported')
-        # Note: [0] strips a useless extra dimension
-        end = np.nonzero(endcol[start+1:-1] != endcol[start+2:])[0]
-        if len(end) == 0:
-            # Interval never ended
-            end = len(startcol) - 1
-        else:
-            end = end[0]  # Take the first point satisfying the end condition
-            end += start + 1
-        if end < len(endcol) - 1 and np.isclose(enddat[end+1], self.endval, atol=0.) \
-                and not (np.isclose(enddat[end], self.endval, atol=0.)):
-            end += 1
+        if self.startkeys == self.endkeys:
+            model, suffix, col = self.startkeys
+            sim_data = sim_data_dict[model][suffix]
+            if col == sim_data.indvar:
+                finite = startdat[np.isfinite(startdat)]
+                if finite.size >= 2 and np.all(np.diff(finite) >= 0) and self.endval <= self.startval:
+                    label = self.source_line or f'{self.quant1}<{self.quant2}'
+                    raise DataMismatchError(
+                        f"Constraint '{label}' has between {col}={self.startval:g}, {col}={self.endval:g}: "
+                        f"the end {col} must be greater than the start {col}.",
+                        f"Constraint '{label}' on model '{model}', suffix '{suffix}' specifies a 'between' "
+                        f"window from {col}={self.startval:g} to {col}={self.endval:g}. Because {col} is "
+                        f"non-decreasing, {col}={self.endval:g} can never occur after {col}={self.startval:g}.")
 
-        return [dict(imin=start, imax=end+1, require_length=len(endcol), once=self.once)]
+        start_inds = _crossing_indices(startdat, self.startval)
+        if len(start_inds) == 0:
+            # Interval never started
+            return []
+        start = int(start_inds[0])
+
+        end_inds = _crossing_indices(enddat, self.endval)
+        end = None
+        for idx in end_inds:
+            idx = int(idx)
+            if idx < start:
+                continue
+            if idx == start:
+                # If enddat already equals endval at the start row, that exact hit is at
+                # (not after) start -- e.g. ``between C=6, C=6`` (#888, con_test.prop:39).
+                if not np.isnan(enddat[start]) and np.isclose(enddat[start], self.endval, atol=0.):
+                    continue
+                # Both start and end are strict crossings inside step (start, start+1).
+                # When both read the same variable, end occurs after start only if the step
+                # moves from startval toward endval.
+                if self.startkeys == self.endkeys:
+                    if start + 1 >= len(startdat):
+                        continue
+                    step = startdat[start + 1] - startdat[start]
+                    if not (step * (self.endval - self.startval) > 0):
+                        continue
+            end = idx
+            break
+        if end is None:
+            # Interval never ended
+            end = len(startdat) - 1
+
+        return [dict(imin=start, imax=end + 1, require_length=len(enddat), once=self.once)]
 
 
 class AlwaysConstraint(Constraint):
