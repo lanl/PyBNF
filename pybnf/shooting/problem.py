@@ -715,18 +715,52 @@ def _ic_columns(trace, state_names):
     return trace.d_end_ic[:, [trace.ic_axis.index(name) for name in state_names]]
 
 
-def _subset_rows(data, rows):
-    """One :class:`~pybnf.data.Data` restricted to a row subset, weights included.
+class SegmentData(Data):
+    """A segment's rows of an experiment's data, which still answers for the whole series
+    where scoring reads a whole-series property.
 
-    Bootstrap weights are per-point (``sqrt(w)``-folded into both the residual and the
-    Jacobian), so a segment must carry its own rows' weights or a bootstrap refit would
-    silently reweight the fit it is resampling.
+    The one such property scoring reads from the data it is handed is a column's mean: the
+    divisor of ``ave_norm_sos`` and of a ``column_mean`` sigma. Computed over a segment's own
+    rows it gave each segment its own weighting -- the late segments of a decay, with small
+    means, far more than their share -- so the segmented rungs fitted a different objective
+    and steered the fit away from its optimum (#959). The mean depends only on the data, so
+    the whole series' value is exact here, and a segmented trajectory that joins up scores
+    exactly what the unsegmented fit scores.
+    """
+
+    def __init__(self, arr, column_means):
+        super().__init__(arr=arr)
+        self._series_means = dict(column_means)
+
+    def column_mean(self, col_header):
+        return self._series_means[col_header]
+
+
+def _subset_rows(data, rows):
+    """One experiment's :class:`~pybnf.data.Data` restricted to a row subset, as a
+    :class:`SegmentData`.
+
+    Everything scoring reads per row comes with the rows. Bootstrap weights are per point
+    (``sqrt(w)``-folded into both the residual and the Jacobian), so a segment must carry
+    its own rows' weights or a bootstrap refit would silently reweight the fit it is
+    resampling. The per-measurement binding table (``measurement_params``, ADR-0045) is
+    indexed by data row too, so each segment gets the tokens of the rows it keeps, in their
+    order; it used to be dropped, and a per-measurement model under ``job_type = ms`` stopped
+    asking for a table the experiment did declare (#1049). A column's mean is the whole
+    series' (see :class:`SegmentData`).
     """
     rows = np.asarray(rows, dtype=int)
-    out = Data(arr=np.asarray(data.data, dtype=float)[rows, :].copy())
+    out = SegmentData(np.asarray(data.data, dtype=float)[rows, :].copy(),
+                      {name: data.column_mean(name) for name in data.cols})
     out.cols = dict(data.cols)
     out.headers = dict(data.headers)
     out.indvar = data.indvar
     if data.weights is not None:
         out.weights = np.asarray(data.weights, dtype=float)[rows, :].copy()
+    table = getattr(data, 'measurement_params', None)
+    if table is not None:
+        out.measurement_params = {
+            column: {placeholder: [tokens[row] for row in rows]
+                     for placeholder, tokens in by_placeholder.items()}
+            for column, by_placeholder in table.items()}
     return out

@@ -218,9 +218,18 @@ the model's **state**, so both a generated network (``.net``, via BNGL) and an S
 model with ``sbml_backend = bngsim`` are supported; a network-free (NFsim) model never
 enumerates a state and is refused. It refuses, by name and up front, a fit it
 would otherwise quietly change — a dose-response scan or pre-equilibration protocol (no time axis
-to cut, or a measured phase that already starts from a carried state), and any scored quantity that
-is a function of a whole series (an analytic per-series ``scale``, a data ``normalization``, a
-``cumulative`` column, or BPSL constraints). An analytically profiled noise scale
+to cut, or a measured phase that already starts from a carried state), a scored action that can
+stop before its horizon (``stop_if``, ``steady_state=>1``), and any scored quantity that is a
+function of a whole series (an analytic per-series ``scale``, a data ``normalization``, a
+``cumulative`` column, a ``postprocess`` script, or BPSL constraints). It also refuses
+``ind_var_rounding = 1``, which scores each datum against the nearest row of the action's own
+output grid while a segment is simulated at the data times themselves, and, on the bngsim
+SBML/Antimony path, a time course with a nonzero ``t_start``, which the ordinary SBML path does
+not yet honour (#884). These refusals come as the configuration loads, so under
+``refine_method = ms`` they come before the search rather than after it. On a ``.net`` model a
+scored ``simulate()``'s own ``t_start``, ``atol`` and ``rtol`` are honoured exactly as an ordinary
+fit honours them. A ``column_mean`` sigma (``objective = ave_norm_sos``) is the mean of the whole
+series in every segment, as it is in the unsegmented fit. An analytically profiled noise scale
 (``noise_profiling = 1``) is fine and is the recommended pairing: it is profiled over the pooled
 data residuals, which continuity defects never enter. ``ms`` drives its own search on the master
 rather than across a cluster the way the metaheuristics do (a segment is not a parameter-set
@@ -256,12 +265,17 @@ are worth leaving alone unless you have a reason:
   measurement is evidence about a different model, which is why the default has not moved.
 * ``ms_penalty`` (default ``10``) and ``ms_penalty_growth`` (default ``5``) — the augmented
   Lagrangian's initial penalty and its growth factor, capped at ``ms_max_penalty``. Deliberately
-  **tight**: a loose start was measured both worse *and* twice as expensive, because the inner
-  solve on a nearly-unconstrained subproblem never converges and burns its whole budget.
+  **tight**. Both must exceed 1, and a value that does not is refused: the inner tolerance
+  tightens by a factor of ``1/ms_penalty`` after each accepted iteration, so at 1 it never
+  tightens and below 1 it loosens, and every rung stalls short of the optimum.
 * ``ms_feasibility_tol`` / ``ms_optimality_tol`` (both ``1e-6``) — the scaled continuity defect and
   the projected-gradient optimality a run must reach together to report convergence. The optimality
   tolerance is looser than ``gntr_grad_tol`` on purpose: it measures the *augmented* Lagrangian's
-  gradient, which carries a factor of the penalty.
+  gradient, which carries a factor of the penalty. The unsegmented last rung is held to the same
+  measured tolerance, and each start's summary line says how that rung ended
+  (``last stage m=1 converged``, or ``stalled`` / ``max_outer`` with the optimality it reached).
+  The tolerance is absolute, so on an objective of very small or very large scale it may need
+  setting to match.
 * ``ms_inner_iterations`` (default ``50``) — trust-region iterations per outer iteration; an
   approximate inner solve is what the method is designed around. ``ms_max_iterations`` caps outer
   iterations per rung and defaults to the global ``max_iterations``.

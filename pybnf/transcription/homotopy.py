@@ -130,12 +130,30 @@ class HomotopyResult:
         """
         return '   '.join('%s: %.6g' % (s.name, s.best_score) for s in self.stages)
 
+    def last_stage(self):
+        """How the last stage that ran ended, as a phrase: ``'m=1 converged'``, or
+        ``'m=1 stalled at optimality 0.0281'`` -- the stage whose stop decides whether the
+        reported fit met the run's tolerance. Empty when no stage ran."""
+        if not self.stages:
+            return ''
+        outer = self.stages[-1].outer
+        if outer.converged:
+            return '%s converged' % self.stages[-1].name
+        return '%s %s at optimality %.3g' % (self.stages[-1].name, outer.stop_reason,
+                                             outer.optimality)
+
     def summary(self):
+        """One line for the run log. It names how the last stage ended, because "completed"
+        says only that every stage ran: a last stage that stopped short of the run's own
+        tolerance used to read exactly like one that converged (#913, #914)."""
         best = ('%.6g' % self.best_score) if self.best is not None else 'none'
         won = '' if self.best is None else ' (from %s #%i)' % (self.best.stage,
                                                                self.best.iteration)
-        return ('homotopy over %i stage(s), %s: best certified objective %s%s, %i evaluations%s'
-                % (len(self.stages), self.stop_reason, best, won, self.n_evaluations,
+        last = self.last_stage()
+        return ('homotopy over %i stage(s), %s%s: best certified objective %s%s, '
+                '%i evaluations%s'
+                % (len(self.stages), self.stop_reason,
+                   (', last stage %s' % last) if last else '', best, won, self.n_evaluations,
                    '' if self.certified else ' [UNCERTIFIED]'))
 
     def __repr__(self):

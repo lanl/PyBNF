@@ -414,3 +414,28 @@ rather than a contrived test pretending to measure it.
   `IC`-routed segment assembly, parallel segment simulation, the config surface); then the
   acceptance benchmark, framed on the tail and robustness the prototype measured rather than on
   the median it did not move.
+
+## Amendment (2026-12-01, #913 / #914 / #915)
+
+Three corrections to the outer loop as shipped, each of which let a run report "completed" short
+of the answer.
+
+* **The starting penalty must exceed 1.** Finding 5.1's loose arm, `ρ₀ = 0.1`, was measured on the
+  prototype, whose inner solve did not stop at `ω`. In the shipped schedule `ω` *is* the inner
+  solver's stopping tolerance and tightens by `μ = 1/ρ` on each accepted iteration
+  (Algorithm 17.4 needs `μ < 1`), so at `ρ₀ = 1` it never tightens and below 1 it loosens: each
+  rung stalls short of the optimum, and at 0.1 never leaves its start. `PenaltySchedule` and the
+  `ms_penalty` key now refuse `ρ₀ ≤ 1`, as they already refused `γ ≤ 1`. The 0.1 measurement stays
+  above as history, not as a usable setting.
+* **The unconstrained rung converges on its measured optimality.** It used to make one inner
+  solve at `ω = 1/ρ₀` and accept the solver's own success flag, contradicting "convergence is
+  measured, not delegated" above. With no constraints there is nothing to gain from a loose first
+  solve, so it is asked for `optimality_tol` at once, and it converges only when the measured
+  projected gradient meets that; an unmoved point that does not is re-solved at a tighter tolerance
+  and then reported `stalled`.
+* **An accepted point that did not move is not a stall while `ω` is above `optimality_tol`.** Every
+  multiple-shooting rung is seeded feasible, so it starts on the accepting branch with `ω = 1/ρ₀`.
+  A trust-region solver whose start already meets that returns it unmoved, and three such
+  iterations ended the rung `stalled` at its start with `ω` still `1e-4`. Those iterations are the
+  schedule tightening; they count toward the stall limit once `ω` has reached the run's own
+  tolerance, and on the penalty-raising branch always, so the penalty-raise death spiral stays cut.

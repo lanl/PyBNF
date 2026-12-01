@@ -44,10 +44,14 @@ A run has two ways of going nowhere, and the guard against them has to span **bo
 branches of the schedule.
 
 On the accepting branch: the convergence test needs the defect and the first-order
-optimality below tolerance in *one* iterate, and once a run is feasible the schedule's
-inner tolerance is already floored -- so an inner solver that cannot drive the augmented
-Lagrangian's optimality lower re-solves a near-identical subproblem every remaining outer
-iteration.
+optimality below tolerance in *one* iterate, so an inner solver that cannot drive the
+augmented Lagrangian's optimality lower re-solves a near-identical subproblem every
+remaining outer iteration. That is a stall only once the inner tolerance has been tightened
+to the run's own ``optimality_tol``. Before then an accepted point that did not move is a
+solver that met the looser tolerance it was handed, and the next iteration hands it a
+tighter one. A run that starts feasible -- every rung of a multiple-shooting ladder is
+seeded that way -- starts with the inner tolerance at ``1/rho``, far from floored, and
+counting those iterations as a stall ended such a rung at its own start point (#914).
 
 On the penalty-raising branch the failure is worse, because raising ``rho`` is only
 justified if the previous inner solve *did* something. An inner solver that fails on an
@@ -136,9 +140,15 @@ class PenaltySchedule:
         self.optimality_tol = float(optimality_tol)
         self.feasibility_tol = float(feasibility_tol)
         self.multiplier_clamp = float(multiplier_clamp)
-        if not np.isfinite(self.initial_penalty) or self.initial_penalty <= 0.0:
-            raise TranscriptionError('initial_penalty must be finite and positive; got %r.'
-                                     % initial_penalty)
+        if not np.isfinite(self.initial_penalty) or self.initial_penalty <= 1.0:
+            # The targets tighten by mu = 1/rho on every accepted iteration (Algorithm 17.4
+            # needs mu < 1), so at rho = 1 they never move and below 1 they loosen: each
+            # rung then stalls short of the optimum and the run still reports it completed
+            # (#915). Refused here as well as in the ms config so no consumer can build one.
+            raise TranscriptionError(
+                'The initial penalty must be finite and exceed 1 -- the schedule tightens its '
+                'tolerances by 1/penalty, so a penalty of %r never tightens them.'
+                % initial_penalty)
         if self.growth <= 1.0:
             raise TranscriptionError(
                 'The penalty growth factor must exceed 1 -- a factor of %r never tightens the '
@@ -481,6 +491,11 @@ class AugmentedLagrangian:
                                      % (len(multipliers.values), m))
 
         eta, omega = self.schedule.reset_targets(multipliers.penalty)
+        if m == 0:
+            # With no constraints there is no penalty to condition and no multiplier to
+            # estimate, so nothing is gained by solving loosely first: the inner solve is
+            # asked for the run's own tolerance from the start (#913).
+            omega = self.schedule.optimality_tol
         iterates = []
         inner_evals = 0
         outer_evals = 0
@@ -539,17 +554,46 @@ class AugmentedLagrangian:
             self._record(record, iterates, best)
 
             if m == 0:
-                # No constraints: the transcription already *is* the ordinary problem, and
-                # every further outer iteration would re-solve the identical subproblem.
-                # This is the last stage of a segment homotopy, not a degenerate case.
-                converged = optimality <= self.schedule.optimality_tol or outcome.converged
-                stop_reason = 'unconstrained'
-                break
+                # No constraints: the transcription already *is* the ordinary problem, the
+                # last rung of a segment homotopy. It converges on the optimality measured
+                # here, never on the inner solver's own flag: that flag says the solver met
+                # the tolerance it was handed, and a run that took it as convergence stopped
+                # one loose solve short of the optimum (#913, ADR-0109's "convergence is
+                # measured, not delegated").
+                if optimality <= self.schedule.optimality_tol:
+                    converged = True
+                    stop_reason = 'converged'
+                    break
+                if step > self.STALL_STEP:
+                    # It moved (an inner solve that ran out of iterations, say): carry on.
+                    stalled_for = 0
+                    continue
+                # It did not move, though the measurement says it is not stationary: the
+                # solver's own stopping test (a scaled gradient, a negligible step) passed
+                # where this one does not. Ask for more before calling it stalled.
+                stalled_for += 1
+                if stalled_for >= self.max_stall:
+                    stop_reason = 'stalled'
+                    break
+                omega = max(omega * 0.1, self.schedule.TARGET_FLOOR)
+                continue
+
+            # Inside the feasibility target the schedule accepts the step and tightens the
+            # inner tolerance; outside it, it raises the penalty.
+            accepting = defect_norm <= max(eta, self.schedule.feasibility_tol)
 
             # Progress is the defect improving or the point moving. It is deliberately NOT
             # the optimality improving: a penalty raise scales the augmented gradient by
-            # gamma, so optimality is not comparable across one.
-            if defect_norm < self.STALL_FACTOR * prev_defect or step > self.STALL_STEP:
+            # gamma, so optimality is not comparable across one. Nor is it a stall when an
+            # accepted point did not move because the inner solve met a tolerance the
+            # schedule has yet to tighten to the run's own: the next iteration asks for
+            # more. A rung seeded feasible starts exactly there, and counting those
+            # iterations ended it "stalled" at its start point with the inner tolerance
+            # still at 1e-4 (#914).
+            waiting_on_the_schedule = (accepting and outcome.converged
+                                       and omega > self.schedule.optimality_tol)
+            if (defect_norm < self.STALL_FACTOR * prev_defect or step > self.STALL_STEP
+                    or waiting_on_the_schedule):
                 stalled_for = 0
             else:
                 stalled_for += 1
@@ -567,7 +611,7 @@ class AugmentedLagrangian:
             # tightening `eta` eventually drops below any achievable defect and the loop
             # raises `rho` on a point that is feasible by every standard that matters --
             # buying nothing and making the next subproblem worse conditioned.
-            if defect_norm <= max(eta, self.schedule.feasibility_tol):
+            if accepting:
                 # The KKT test, measured at this point: the defects are feasible and the
                 # augmented Lagrangian is stationary in the box, so `lambda + rho c` is a
                 # multiplier certifying the constrained solution.

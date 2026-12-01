@@ -43,6 +43,7 @@ from pybnf.transcription import (
     PenaltySchedule,
     WORST_DEFECTS,
     TranscriptionError,
+    projected_gradient_norm,
     TranscriptionProblem,
     VariableBlock,
     coarsening_ladder,
@@ -665,9 +666,29 @@ class TestPenaltySchedule:
         with pytest.raises(TranscriptionError, match='never tightens'):
             PenaltySchedule(growth=1.0)
 
-    def test_a_non_positive_penalty_refuses(self):
-        with pytest.raises(TranscriptionError, match='finite and positive'):
-            PenaltySchedule(initial_penalty=0.0)
+    @pytest.mark.parametrize('penalty', [0.0, 0.1, 1.0, np.inf, np.nan])
+    def test_a_penalty_that_never_tightens_the_targets_refuses(self, penalty):
+        """#915: the targets tighten by 1/rho, so a start at or below 1 never tightens them
+        (at 1 they stay put, below 1 they loosen) and every rung stalls short of the
+        optimum while the run reports it completed."""
+        with pytest.raises(TranscriptionError, match='exceed 1'):
+            PenaltySchedule(initial_penalty=penalty)
+
+    def test_a_penalty_at_or_below_one_never_tightens_the_inner_tolerance(self):
+        """The arithmetic the refusal rests on, checked by hand rather than through the
+        schedule: Algorithm 17.4 tightens omega by mu = 1/rho, so the inner tolerance after
+        three accepted iterations is omega_0 * mu**3 -- falling only when rho > 1."""
+        for rho, expected in ((10.0, 1e-4), (1.0, 1.0), (0.1, 1e4)):
+            mu = 1.0 / rho
+            omega = mu
+            for _ in range(3):
+                omega *= mu
+            assert omega == pytest.approx(expected)
+        schedule = PenaltySchedule(initial_penalty=10.0)
+        _eta, omega = schedule.reset_targets(10.0)
+        for _ in range(3):
+            _eta, omega = schedule.tighten(10.0, _eta, omega)
+        assert omega == pytest.approx(1e-4)
 
 
 class TestMultipliers:
@@ -727,13 +748,71 @@ class TestAugmentedLagrangian:
                    for s in (1.0, 1e3)]
         assert np.allclose(results[0].final_point, results[1].final_point, atol=1e-6)
 
-    def test_an_unconstrained_transcription_takes_exactly_one_inner_solve(self):
+    def test_an_unconstrained_transcription_converges_on_the_measured_optimality(self):
+        """With no constraints the inner solve is asked for the run's own optimality_tol
+        at once, so a solver that meets it ends the rung after one solve, converged.
+
+        The tolerance is 1e-4 here because it is absolute and this problem's curvature is
+        large: at its optimum one unit in the last place of theta moves the gradient by
+        about 7e-6, so 1e-6 is below what any solver can show, and the loop would rightly
+        call the rung stalled rather than converged."""
         problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
-        result = AugmentedLagrangian(problem, least_squares_inner_solver).run(
+        schedule = PenaltySchedule(optimality_tol=1e-4)
+        seen = []
+
+        def solver(subproblem, u0, tolerance):
+            # Stops on the gradient alone: least_squares_inner_solver's xtol stops it at a
+            # measured optimality near 1e-5, which this loop no longer takes as converged.
+            seen.append(tolerance)
+            result = least_squares(lambda u: subproblem.at(u).residual_model()[0], u0,
+                                   jac=lambda u: subproblem.at(u).residual_model()[1],
+                                   bounds=(subproblem.lower, subproblem.upper),
+                                   xtol=1e-15, ftol=1e-15, gtol=tolerance)
+            return InnerOutcome(result.x, converged=result.status > 0)
+
+        result = AugmentedLagrangian(problem, solver, schedule=schedule).run(
             problem.layout.initial_point([0.4]))
-        assert result.stop_reason == 'unconstrained'
-        assert len(result.iterates) == 1
+        assert result.stop_reason == 'converged'
         assert result.converged
+        assert len(result.iterates) == 1
+        assert seen == [schedule.optimality_tol]
+        assert result.optimality <= schedule.optimality_tol
+
+    def test_an_unconstrained_rung_does_not_take_the_inner_flag_as_convergence(self):
+        """#913: the unsegmented rung used to stop after one inner solve whenever the solver
+        reported success, at whatever tolerance it met. A solver that reports success while
+        still far from stationary is not convergence: the loop asks again, and calls the
+        rung stalled -- not converged -- if the point will not move."""
+        problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
+        start = problem.layout.initial_point([0.4])
+
+        def lazy(subproblem, u0, tolerance):
+            # Claims success without taking a step: the shape of a solver whose own
+            # stopping test passed where the outer loop's measurement does not.
+            return InnerOutcome(u0, converged=True, n_evaluations=1)
+
+        result = AugmentedLagrangian(problem, lazy, max_stall=3).run(start)
+        assert not result.converged
+        assert result.stop_reason == 'stalled'
+        assert len(result.iterates) == 3
+        assert result.optimality > PenaltySchedule().optimality_tol
+
+    def test_an_unconstrained_rung_tightens_until_the_measurement_is_met(self):
+        """Each unmoved solve hands the next a tolerance ten times tighter, so a solver whose
+        scaled stopping test is looser than the projected-gradient measurement gets there."""
+        problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
+        seen = []
+
+        def picky(subproblem, u0, tolerance):
+            seen.append(tolerance)
+            if tolerance > 1e-8:
+                return InnerOutcome(u0, converged=True, n_evaluations=1)
+            return least_squares_inner_solver(subproblem, u0, 1e-12)
+
+        result = AugmentedLagrangian(problem, picky, max_stall=3).run(
+            problem.layout.initial_point([0.4]))
+        assert result.converged, result.stop_reason
+        assert seen[:3] == pytest.approx([1e-6, 1e-7, 1e-8])
 
     def test_an_infeasible_system_stops_at_the_penalty_ceiling(self):
         class Infeasible(ConstrainedQuadratic):
@@ -807,6 +886,72 @@ class TestAugmentedLagrangian:
         assert len(result.iterates) <= 6
         assert result.defect_norm <= PenaltySchedule().feasibility_tol
         assert result.best is not None
+
+    def test_a_feasible_start_is_not_a_stall_while_the_inner_tolerance_is_loose(self):
+        """#914. A run seeded feasible -- every multiple-shooting rung is -- starts with the
+        inner tolerance at 1/rho = 0.1. When the gradient there is already below that, a
+        trust-region solver correctly returns its start ("gradient already flat"), the point
+        does not move, and the old stall rule ended the run there after three iterations, at
+        its start point, with the inner tolerance still 1e-4. Those iterations are the
+        schedule tightening, not a stall: the run must go on until the solver is asked for
+        enough to move, and then converge.
+
+        The oracle is the closed form: min 0.5 s [(x - 1)^2 + y^2] on x = y is x = y = 0.5,
+        whatever the scale s, which here makes the gradient at the start 1.2e-5."""
+        scale = 2e-5
+
+        class Scaled(ConstrainedQuadratic):
+            def objective_at(self, u):
+                residual = np.sqrt(scale) * np.array([u[0] - 1.0, u[1]])
+                jac = np.sqrt(scale) * np.eye(2)
+                return ObjectiveModel(0.5 * residual @ residual, jac.T @ residual,
+                                      residual=residual, jacobian=jac,
+                                      least_squares_exact=True)
+
+            def equality_at(self, u):
+                jac = BlockJacobian((1, 2), [JacobianBlock(slice(0, 1), slice(0, 2),
+                                                           np.array([[1.0, -1.0]]))])
+                return EqualityModel(np.array([u[0] - u[1]]), jac, names=('equal',))
+
+            def certify(self, reported):
+                x = float(reported[0])
+                return Certificate.accept(0.5 * scale * ((x - 1.0) ** 2 + x ** 2))
+
+        def flat_at_start(subproblem, u0, tolerance):
+            # trf's behaviour: a start whose gradient already meets the tolerance is
+            # returned unmoved and reported as converged.
+            model = subproblem.at(u0)
+            if projected_gradient_norm(u0, model.gradient, subproblem.lower,
+                                       subproblem.upper) <= tolerance:
+                return InnerOutcome(u0, converged=True, n_evaluations=1)
+            return least_squares_inner_solver(subproblem, u0, tolerance)
+
+        # The tolerance is absolute, so it is set to resolve x on this scale: stationarity
+        # along x = y is |2 s (x - 0.5)| <= tol, i.e. |x - 0.5| <= 2.5e-6 here.
+        schedule = PenaltySchedule(optimality_tol=1e-10, feasibility_tol=1e-8)
+        start = np.array([0.4, 0.4])                       # feasible: x = y
+        result = AugmentedLagrangian(Scaled(), flat_at_start, schedule=schedule, max_outer=40,
+                                     max_stall=3).run(start)
+        assert result.converged, result.stop_reason
+        assert np.allclose(result.final_point, [0.5, 0.5], atol=1e-5)
+        assert result.best.reported[0] == pytest.approx(0.5, abs=1e-5)
+
+    def test_a_feasible_run_still_stalls_once_the_inner_tolerance_is_floored(self):
+        """The #914 exemption ends where the schedule does: once the inner tolerance has
+        reached optimality_tol, an accepted point that will not move is a stall again."""
+        problem = ConstrainedQuadratic()
+
+        def claims_success(subproblem, u0, tolerance):
+            return InnerOutcome(ConstrainedQuadratic.OPTIMUM + np.array([1e-3, -1e-3]),
+                                converged=True, n_evaluations=1)
+
+        result = AugmentedLagrangian(problem, claims_success, max_outer=50,
+                                     max_stall=3).run(np.array([0.9, 0.0]))
+        assert result.stop_reason == 'stalled'
+        assert not result.converged
+        # 0.1 -> 1e-6 takes five accepted iterations at rho = 10, then three unmoved ones.
+        assert len(result.iterates) <= 10
+
 
     def test_a_penalty_raise_on_a_point_that_never_moves_stops_instead_of_escalating(self):
         """The death spiral the stall detector exists to cut, and the reason it must span

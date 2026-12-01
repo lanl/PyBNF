@@ -45,6 +45,8 @@ from .parsing import (
     _snapshot_label,
 )
 from .expressions import (
+    TOLERANCE_KEYS,
+    action_tolerance,
     _bngl_failure,
     _bngl_value,
     _eval_numeric,
@@ -1843,10 +1845,9 @@ class BngsimModel(NetModel):
 
         # Gap 3: atol, rtol, seed
         run_kwargs = {}
-        if 'atol' in sim_params:
-            run_kwargs['atol'] = _eval_numeric(str(sim_params['atol']))
-        if 'rtol' in sim_params:
-            run_kwargs['rtol'] = _eval_numeric(str(sim_params['rtol']))
+        for key in TOLERANCE_KEYS:
+            if key in sim_params:
+                run_kwargs[key] = action_tolerance(sim_params[key], key, where)
         explicit_seed = None
         if 'seed' in sim_params:
             explicit_seed = int(_eval_numeric(str(sim_params['seed'])))

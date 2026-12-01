@@ -51,6 +51,33 @@ def _bngl_failure(exc, message):
     return PybnfError(message)
 
 
+#: The BNGL action arguments that are an ODE integrator's error tolerances.
+TOLERANCE_KEYS = ('atol', 'rtol')
+
+
+def action_tolerance(value, key, where):
+    """An action's ``atol=>`` or ``rtol=>`` as the number every path integrates with (#1038).
+
+    Read as :func:`_eval_numeric` reads it, so ``atol=>1e-6/10`` means ``1e-7`` on the
+    ordinary path, on a multiple-shooting segment and in the load-time check alike; multiple
+    shooting used to read it with ``float()`` and drop what that could not parse. Refused
+    unless it is a finite number of at least 0, which is what CVODE accepts: what bngsim or
+    run_network did with anything else was left to them, and every simulation failing was one
+    outcome. ``where`` names the action for the message.
+    """
+    try:
+        number = _eval_numeric(str(value))
+    except Exception as exc:     # an unknown name, or arithmetic that fails (1/0): not a number
+        raise PybnfError(
+            '%s sets %s=>%s, which does not evaluate to a number: %s'
+            % (where, key, value, getattr(exc, 'message', exc))) from exc
+    if not np.isfinite(number) or number < 0:
+        raise PybnfError(
+            '%s sets %s=>%s, which is %r. An ODE error tolerance must be a finite number '
+            'of at least 0.' % (where, key, value, float(number)))
+    return float(number)
+
+
 def _eval_numeric(expr_str, extra_ns=None):
     """A numeric action argument (``setParameter``'s value, ``t_end=>...``) as a number.
 

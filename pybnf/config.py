@@ -321,6 +321,8 @@ class Configuration:
         self._check_output_keys_unique()
         # ...and a datum is at a time its simulation writes a row at, where that is known now.
         self._refuse_data_without_rows()
+        # An action's ODE tolerances are numbers an integrator accepts, on every backend (#1038).
+        self._refuse_bad_action_tolerances()
         # Deferred until here (post-_load_experiments) so the 'smoothing' misuse check sees the
         # edition-2 models' synthesized simulate/parameter_scan actions -- and thus their
         # `stochastic` flag (#471). Legacy models set the flag at parse time, so the check is
@@ -391,6 +393,8 @@ class Configuration:
         self._load_postprocessing()
         # A postprocessing target is one more key a consumer reads (#850).
         self._check_output_keys_unique()
+        # Each fit type this run will build refuses here what it cannot honour (#912).
+        self._check_fit_type_surfaces()
         # Off-diagonal cross-product pruning (#484, ADR-0069). Runs last, when exp_data,
         # constraints, and postprocessing are all populated: records per model the full
         # output suffixes any consumer reads, so the backend execute() can skip the
@@ -399,6 +403,25 @@ class Configuration:
         # not-cleanly-separable model, so legacy jobs are byte-identical.
         self._compute_emit_suffixes()
         logger.debug('Completed configuration')
+
+    def _check_fit_type_surfaces(self):
+        """Give each fit type this run will build its say on the loaded configuration.
+
+        A fit type that cannot honour part of a configuration declares a
+        ``check_loaded_config(config)`` classmethod, which raises. It is called for the job's
+        own fit type and, under ``refine = 1``, for the refiner too: the refiner is built
+        only after the search before it has finished, so a refusal it made at run time would
+        cost the user that whole search (#912). Called last, once the data, the constraints,
+        the objective and the postprocessing are all loaded.
+        """
+        codes = [self.config.get('fit_type')]
+        if self.config.get('refine') == 1:
+            codes.append(self.config.get('refine_method'))
+        for code in dict.fromkeys(codes):
+            entry = FIT_TYPE_REGISTRY.get(code)
+            hook = getattr(entry.cls, 'check_loaded_config', None) if entry is not None else None
+            if hook is not None:
+                hook(self)
 
     @staticmethod
     def default_config():
@@ -1956,6 +1979,37 @@ class Configuration:
         of a long grid."""
         shown = ['%g' % t for t in rows]
         return ', '.join(shown if len(shown) <= 12 else shown[:5] + ['...'] + shown[-5:])
+
+    def _refuse_bad_action_tolerances(self):
+        """Refuse an ``atol=>`` or ``rtol=>`` on a BNGL action that is not a finite number of at
+        least 0 (#1038).
+
+        Every path that integrates the action reads the value as
+        :func:`~pybnf.bngsim_model.expressions.action_tolerance` does, and refuses there too,
+        but only once a simulation runs; on BNG2.pl the value goes to run_network, which fails
+        every simulation instead. Read here, from the model's own action and protocol lines,
+        it stops the configuration before anything runs, whichever backend it is for.
+        """
+        from .bngsim_model.expressions import TOLERANCE_KEYS, action_tolerance
+        from .bngsim_model.parsing import _collapse_action_line_continuations, _parse_action_dict
+        for model in self.models.values():
+            if not isinstance(model, BNGLModel):
+                continue
+            lines = list(getattr(model, 'actions', None) or []) + \
+                list(getattr(model, 'protocol', None) or [])
+            for raw in lines:
+                line = re.sub(r'#.*$', '', _collapse_action_line_continuations(str(raw))).strip()
+                match = re.match(r'(\w+)\s*\(\s*\{', line)
+                if match is None:
+                    continue
+                name = match.group(1)
+                if not (name.startswith('simulate') or name in ('parameter_scan', 'bifurcate')):
+                    continue
+                params = _parse_action_dict(line.rstrip(';').strip(), name) or {}
+                for key in TOLERANCE_KEYS:
+                    if key in params:
+                        action_tolerance(params[key], key,
+                                         'Model %s: the action %s' % (model.name, line))
 
     def _refuse_data_without_rows(self):
         """Refuse a datum at a time that the output it is scored against has no row at (#872

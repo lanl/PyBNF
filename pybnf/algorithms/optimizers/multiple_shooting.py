@@ -59,7 +59,8 @@ import logging
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from pydantic import Field
+import numpy as np
+from pydantic import Field, model_validator
 
 from .gradient_base import GradientOptimizer
 from ..multistart_report import NOT_STARTED, StartRecord
@@ -176,22 +177,40 @@ class MSConfig(PyBNFConfigModel):
     the three reads a trajectory, which is deliberate: a placement derived from nominal
     dynamics would put the transcription's structure where the fit has not established
     anything, and on the motivating problem those dynamics are exactly what is in question.
+
+    The ranges below are refused when the configuration loads, not met at run time or
+    quietly clamped (#915). ``ms_penalty`` has to exceed 1, as ``ms_penalty_growth`` does:
+    the schedule tightens its tolerances by ``1/rho`` after each accepted outer iteration,
+    so at a penalty of 1 they never tighten, and below 1 they loosen, and each rung ends
+    "stalled" short of the optimum (below 1, at its own start) while the run reports that
+    it completed. ``ms_coarsening`` has to be at least 2, and ``ms_parallel_segments`` at
+    least 1, where a smaller value used to be clamped to 1 without a word.
     """
 
-    ms_segments: int = 4
-    ms_coarsening: int = 2
-    ms_penalty: float = 10.0
-    ms_penalty_growth: float = 5.0
-    ms_max_penalty: float = 1e8
-    ms_feasibility_tol: float = 1e-6
-    ms_optimality_tol: float = 1e-6
-    ms_inner_iterations: int = 50
-    ms_aux_decades: float = 6.0
+    ms_segments: int = Field(4, ge=1)
+    ms_coarsening: int = Field(2, ge=2)
+    ms_penalty: float = Field(10.0, gt=1.0, allow_inf_nan=False)
+    ms_penalty_growth: float = Field(5.0, gt=1.0, allow_inf_nan=False)
+    ms_max_penalty: float = Field(1e8, gt=1.0, allow_inf_nan=False)
+    ms_feasibility_tol: float = Field(1e-6, gt=0.0, allow_inf_nan=False)
+    ms_optimality_tol: float = Field(1e-6, gt=0.0, allow_inf_nan=False)
+    ms_inner_iterations: int = Field(50, ge=1)
+    ms_aux_decades: float = Field(6.0, gt=0.0, allow_inf_nan=False)
     ms_knot_placement: Literal['equal_time', 'equal_observations'] = 'equal_time'
     ms_knots: list = Field(default_factory=list)
-    ms_parallel_segments: int = 1
+    ms_parallel_segments: int = Field(1, ge=1)
 
     RUNTIME_KEYS: ClassVar[frozenset] = frozenset({'ms_max_iterations'})
+
+    @model_validator(mode='after')
+    def _ceiling_is_not_below_the_start(self):
+        # A ceiling below the start would be the first raise's cap and the schedule could
+        # never reach it; PenaltySchedule refuses the same pair, but only once a run builds it.
+        if self.ms_max_penalty < self.ms_penalty:
+            raise ValueError('ms_max_penalty (%r) is below ms_penalty (%r); the penalty '
+                             'ceiling must be at least the starting penalty'
+                             % (self.ms_max_penalty, self.ms_penalty))
+        return self
 
 
 # The same pair of flags `gntr` carries, and for the same reasons.
@@ -437,7 +456,7 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             self._require_carryable_state(model)
             self._request_state_sensitivities(model)
             for suffix, exp_data in self.exp_data.get(model.name, {}).items():
-                backend = self._make_backend(model, suffix)
+                backend, start = self._make_backend(model, suffix)
                 label = str(suffix)
                 if KNOT in label:
                     raise PybnfError(
@@ -454,7 +473,7 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                         hint='Fit this model with job_type = gntr, which resolves the '
                              'routing per evaluation.')
                 specs.append(ShootingExperiment((model.name, suffix), backend, exp_data,
-                                                routing, label=label, start=0.0,
+                                                routing, label=label, start=start,
                                                 placement=self.placement,
                                                 knots=self.knots or None))
         if not specs:
@@ -508,23 +527,32 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                  for condition, (read_params, read_ic) in columns.items()})
 
     def _make_backend(self, model, suffix):
-        """The segment simulator for one scored ``(model, condition)`` pair.
+        """``(segment simulator, start time)`` for one scored ``(model, condition)`` pair.
 
         Two backends, because the two model paths differ in *what a simulation returns*,
         not in whether they have a state (#577). The SBML/Antimony path reports its species
         as the trajectory's columns with ``species:`` sensitivity selectors on both axes; the
         ``.net`` path reports observables and expressions, so its backend asks for both
         selector families on one run and appends the species columns itself.
+
+        The start time is where the scored action starts integrating from the model's own
+        state, which is where segment 0 and the single-shoot certificate start. On the
+        ``.net`` path that is the action's ``t_start``, read as the ordinary path reads it;
+        it used to be taken as 0 whatever the action said, so ms integrated the declared
+        initial state over an extra ``[0, t_start]`` and fitted a different model, with no
+        message (#911).
         """
         timeout = self.config.config['wall_time_sim']
         if _is_sbml_path(model):
             action, mutant = self._resolve_sbml_action(model, suffix)
             self._require_simple_time_course(model, action, suffix)
-            return BngsimSegmentBackend(model, action, mutant, suffix, timeout=timeout)
+            return (BngsimSegmentBackend(model, action, mutant, suffix, timeout=timeout),
+                    0.0)
         sim_params, mutant = self._resolve_net_action(model, suffix)
         self._require_simple_net_action(sim_params, suffix)
         self._require_fresh_net_start(model, sim_params, suffix)
-        return NetSegmentBackend(model, sim_params, mutant, suffix, timeout=timeout)
+        return (NetSegmentBackend(model, sim_params, mutant, suffix, timeout=timeout),
+                _net_start_time(model, sim_params, suffix))
 
     def _resolve_sbml_action(self, model, suffix):
         """The ``(action, condition)`` pair whose output is scored under ``suffix``.
@@ -707,6 +735,11 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         elif sim_params.get('stop_if'):
             reason = ('a stop_if condition can end it before its horizon, so its knots are '
                       'not placed on a span it is guaranteed to reach')
+        elif _flag(sim_params.get('steady_state', 0)):
+            # The SBML gate's steady_state refusal, on the .net path, where it was missing:
+            # the ordinary run stops once the state settles, a segment never does.
+            reason = ('steady_state=>1 ends it once the state settles, so its knots are not '
+                      'placed on a span it is guaranteed to reach')
         if reason is None:
             return
         raise PybnfError(
@@ -726,6 +759,13 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             reason = 'a relaxation to steady state has no fixed horizon to place knots on'
         elif getattr(action, 'initial_state_only', False):
             reason = 'it measures only t = 0, so there is nothing to segment'
+        elif float(getattr(action, 't_start', 0.0) or 0.0) != 0.0:
+            # The ordinary bngsim SBML path integrates from t = 0 whatever t_start says
+            # (#884), so a segmented fit could not be scored against the same model the
+            # unsegmented one runs. Refused until both honour it (#911).
+            reason = ('it starts at t_start = %g, which the ordinary bngsim SBML path does '
+                      'not yet honour (#884), so the segments and the single-shoot score '
+                      'would describe different models' % float(action.t_start))
         elif getattr(model, '_resolve_method', None) is not None \
                 and model._resolve_method(action) != 'ode':
             reason = 'it is not integrated as an ODE, so it carries no forward sensitivities'
@@ -737,49 +777,95 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             hint='Fit with job_type = gntr, which needs no segment transcription.')
 
     def _require_series_are_cuttable(self):
-        """Refuse a fit whose scored quantity is a function of a whole series.
+        """The load-time refusals again, against this run's own configuration, so a caller
+        that builds the algorithm without going through a loaded
+        :class:`~pybnf.config.Configuration` meets them too."""
+        self.check_loaded_config(self.config)
 
-        Each of these is computed *over* the series it belongs to, so splitting the series
-        changes it -- and a transcription that changes the objective is not a transcription
-        of the requested fit. An analytically profiled noise scale is deliberately absent
-        from this list; see the module docstring.
+    @classmethod
+    def check_loaded_config(cls, config):
+        """Refuse, as the configuration loads, a fit this transcription would score differently.
+
+        Called by :class:`~pybnf.config.Configuration` once everything below is loaded, both
+        for ``job_type = ms`` and for ``refine = 1, refine_method = ms`` -- the refiner is not
+        built until the search before it has finished, so a refusal left to the run would
+        fire only after that whole search.
+
+        Most of these are a function of a whole series: each is computed *over* the series it
+        belongs to, so splitting the series changes it, and a transcription that changes the
+        objective is not a transcription of the requested fit. A ``postprocess`` script is in
+        that class because it is handed the whole simulated series and may compute anything
+        from it, so it cannot be applied segment by segment (#912). An analytically profiled
+        noise scale is deliberately absent; see the module docstring. ``ind_var_rounding = 1``
+        is refused for a different reason: it scores each datum against the simulated row
+        nearest to it, on the action's own output grid, and a segment is simulated at the
+        data times themselves, so the two can disagree about which time a datum is compared
+        with.
         """
-        if self.config.config.get('normalization'):
+        settings = config.config
+        # Name the key that chose this method, and the gradient alternative on the same key.
+        if settings.get('fit_type') == 'ms':
+            who, other = 'job_type = ms', 'job_type = gntr'
+        else:
+            who, other = 'refine_method = ms', 'refine_method = gntr'
+        if getattr(config, 'postprocessing', None):
+            suffixes = sorted('%s (model %s)' % (suffix, model)
+                              for model, suffix in config.postprocessing)
             raise PybnfError(
-                "Multiple shooting (job_type = ms) cuts each experiment's time course into "
+                "Multiple shooting (%s) cuts each experiment's time course into "
+                "segments and scores each segment separately, and this fit runs a postprocess "
+                "script on %s. A postprocess script is handed the whole simulated series and "
+                "may compute anything from it, so it cannot be applied to one segment at a "
+                "time; until now ms skipped it and fitted the unprocessed simulation (#912)."
+                % (who, ', '.join(suffixes)),
+                hint='Fit with %s, which runs the script on each whole series.' % other)
+        if int(settings.get('ind_var_rounding', 0) or 0):
+            raise PybnfError(
+                "Multiple shooting (%s) simulates each segment at the measurement "
+                "times themselves, and this fit sets ind_var_rounding = 1, which scores each "
+                "datum against the nearest row of the action's own output grid -- possibly a "
+                "different time. The segmented fit would not score what the requested fit "
+                "scores." % who,
+                hint=['Set ind_var_rounding = 0 and put the measurement times on the '
+                      'output grid (an edition-2 experiment does this for you).',
+                      'Or fit with %s.' % other])
+        if settings.get('normalization'):
+            raise PybnfError(
+                "Multiple shooting (%s) cuts each experiment's time course into "
                 "segments, and this fit normalizes its data (normalization = %s) -- a "
                 "normalizer is computed over the whole series, so the segments would be "
                 "normalized differently from the fit that was requested."
-                % self.config.config['normalization'],
-                hint='Fit with job_type = gntr, which scores each series whole.')
-        if getattr(self.objective, '_analytic_scale', None):
+                % (who, settings['normalization']),
+                hint='Fit with %s, which scores each series whole.' % other)
+        objective = getattr(config, 'obj', None)
+        if getattr(objective, '_analytic_scale', None):
             raise PybnfError(
-                "Multiple shooting (job_type = ms) cuts each experiment's time course into "
+                "Multiple shooting (%s) cuts each experiment's time course into "
                 "segments, and this fit profiles an analytic per-series scale (ADR-0066) -- "
                 "the scale is a property of the whole series, so each segment would be "
-                "scaled on its own.",
-                hint='Fit with job_type = gntr, which profiles the scale over the whole '
-                     'series.')
-        for by_suffix in self.exp_data.values():
-            for suffix, exp_data in by_suffix.items():
-                for column in exp_data.cols:
-                    if self.objective._is_cumulative(column):
-                        raise PybnfError(
-                            "Multiple shooting (job_type = ms) cuts each experiment's time "
-                            "course into segments, and column '%s' of experiment '%s' is "
-                            "declared cumulative -- its prediction is the difference from "
-                            "the previous row, and at a knot that row is in another "
-                            "segment." % (column, suffix),
-                            hint='Fit with job_type = gntr, which differences the whole '
-                                 'series.')
-        if self.config.constraints:
+                "scaled on its own." % who,
+                hint='Fit with %s, which profiles the scale over the whole series.' % other)
+        if objective is not None and hasattr(objective, '_is_cumulative'):
+            for by_suffix in (getattr(config, 'exp_data', None) or {}).values():
+                for suffix, exp_data in by_suffix.items():
+                    for column in exp_data.cols:
+                        if objective._is_cumulative(column):
+                            raise PybnfError(
+                                "Multiple shooting (%s) cuts each experiment's "
+                                "time course into segments, and column '%s' of experiment "
+                                "'%s' is declared cumulative -- its prediction is the "
+                                "difference from the previous row, and at a knot that row is "
+                                "in another segment." % (who, column, suffix),
+                                hint='Fit with %s, which differences the whole series.'
+                                     % other)
+        if getattr(config, 'constraints', None):
             raise PybnfError(
-                "Multiple shooting (job_type = ms) does not support a fit with qualitative "
+                "Multiple shooting (%s) does not support a fit with qualitative "
                 "or inequality constraints (.con / .prop): a constraint is stated over a "
                 "trajectory, and a segmented trajectory does not join up until the run "
-                "converges.",
-                hint='Fit with job_type = gntr, which evaluates the constraints on the '
-                     'whole trajectory.')
+                "converges." % who,
+                hint='Fit with %s, which evaluates the constraints on the whole '
+                     'trajectory.' % other)
 
     # --- reporting --------------------------------------------------------- #
     def _best_homotopy(self):
@@ -876,6 +962,27 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         del res
         raise PybnfError('job_type = ms drives its own search and does not use the '
                          'propose/score loop. This is an internal wiring error.')
+
+
+def _net_start_time(model, sim_params, suffix):
+    """Where a scored ``.net`` ``simulate()`` starts: its ``t_start``, read as the ordinary
+    path reads it (``continue=>1`` is refused before this is asked), else 0."""
+    from ...bngsim_model.expressions import _eval_numeric
+    if 't_start' not in sim_params:
+        return 0.0
+    try:
+        start = float(_eval_numeric(str(sim_params['t_start'])))
+    except Exception as exc:
+        raise PybnfError(
+            "Model %s: the simulate action scored as '%s' sets t_start=>%s, which does not "
+            "evaluate to a number: %s" % (getattr(model, 'name', '?'), suffix,
+                                         sim_params['t_start'], getattr(exc, 'message', exc))
+        ) from exc
+    if not np.isfinite(start):
+        raise PybnfError("Model %s: the simulate action scored as '%s' sets t_start=>%s, "
+                         "which is not finite." % (getattr(model, 'name', '?'), suffix,
+                                                    sim_params['t_start']))
+    return start
 
 
 def _model_as_written(model):

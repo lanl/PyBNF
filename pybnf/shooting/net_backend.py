@@ -77,6 +77,14 @@ class NetSegmentBackend(SegmentBackend):
         self.suffix = str(suffix)
         self.timeout = timeout
         self.print_functions = _flag(self.sim_params.get('print_functions', 0))
+        # Read once, as the ordinary .net path reads them, so a tolerance that is not a plain
+        # number is honoured rather than dropped and a bad one is refused before any segment
+        # runs (#1038).
+        from ..bngsim_model.expressions import TOLERANCE_KEYS, action_tolerance
+        where = "Model %s, the simulate action scored as '%s'" % (
+            getattr(model, 'name', '?'), self.suffix)
+        self._tolerances = {key: action_tolerance(self.sim_params[key], key, where)
+                            for key in TOLERANCE_KEYS if key in self.sim_params}
         self._states = tuple(model._engine_model.species_names)
         self._nominal = self._declared_state()
         self.n_simulations = 0
@@ -253,13 +261,7 @@ class NetSegmentBackend(SegmentBackend):
     def _run_kwargs(self):
         """The action's own tolerances and this fit's ``wall_time_sim``, as the ordinary
         net simulate path passes them."""
-        kwargs = {}
-        for key in ('atol', 'rtol'):
-            if key in self.sim_params:
-                try:
-                    kwargs[key] = float(self.sim_params[key])
-                except (TypeError, ValueError):
-                    pass
+        kwargs = dict(self._tolerances)
         try:
             timeout = float(self.timeout)
         except (TypeError, ValueError):
