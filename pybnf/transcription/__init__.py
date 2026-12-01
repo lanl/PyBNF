@@ -37,7 +37,7 @@ Three prototype measurements are baked into the defaults rather than left as tun
 ``8-4-2-1``), and the run reports its **best certified** iterate rather than its last.
 """
 
-from .errors import TranscriptionError
+from .errors import StageSkipped, TranscriptionError
 from .layout import QUALIFIER, AugmentedLayout, VariableBlock
 from .equality import BlockJacobian, EqualityModel, EqualitySystem, JacobianBlock
 from .augmented import (
@@ -61,6 +61,7 @@ from .outer import (
 from .homotopy import HomotopyResult, StageResult, coarsening_ladder, run_homotopy
 
 __all__ = [
+    'StageSkipped',
     'TranscriptionError',
     'QUALIFIER',
     'AugmentedLayout',

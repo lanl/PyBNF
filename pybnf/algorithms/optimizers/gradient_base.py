@@ -468,7 +468,16 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
         settings = getattr(config, 'config', None) or {}
         key = ('job_type' if settings.get('fit_type', cls.fit_type) == cls.fit_type
                else 'refine_method')
+        from ...bngsim_model.nf_model import BngsimNfModel
         for model in models:
+            if isinstance(model, BngsimNfModel):
+                # It inherits the sensitivity hook and has no sensitivities to give: a gradient
+                # fit, or refine, of it ended in an AttributeError after the whole search.
+                raise PybnfError(
+                    "Gradient-based fitting (%s = %s) requires forward sensitivities, and model "
+                    "'%s' is simulated network-free (NFsim or RuleMonkey), which is stochastic "
+                    "and has none." % (key, cls.fit_type, getattr(model, 'name', '?')),
+                    hint=[_FALLBACK_HINT])
             if not hasattr(model, 'enable_output_sensitivities'):
                 raise PybnfError(
                     "Gradient-based fitting (%s = %s) requires the bngsim "

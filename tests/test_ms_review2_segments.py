@@ -36,6 +36,7 @@ from pybnf.printing import PybnfError
 from pybnf.shooting import seed_stage
 from pybnf.shooting.solver import GaussNewtonSolver
 from pybnf.transcription import (
+    StageSkipped,
     AugmentedLagrangian,
     AugmentedLayout,
     BlockJacobian,
@@ -296,8 +297,10 @@ def test_a_knot_restart_keeps_a_species_that_is_negative(tmp_path):
                      'model = %s : %s' % (model, exp), 'job_type = ms', 'objective = sos',
                      'uniform_var = v1 0.01 10')
         stage, u = _seeded_stage(conf, 2, [0.4])
-    except PybnfError as refusal:
-        assert 'counter' in str(refusal.message)
+    except (PybnfError, StageSkipped) as refusal:
+        # Refused by name, or (since the third review) the rung skipped by name: a negative
+        # state at a knot depends on the point a rung is seeded from, so the ladder goes on.
+        assert 'counter' in str(getattr(refusal, 'message', refusal))
         return
 
     by_hand = 0.5 * np.sum((_parabola(times, 0.4) - _parabola(times, 0.5)) ** 2)

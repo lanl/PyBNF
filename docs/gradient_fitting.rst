@@ -230,8 +230,12 @@ parameter or compartment a rate rule drives) or that has events: a knot carries 
 alone. These refusals, the action checks among them, come as the configuration loads, or, where
 they depend on the backend a model is set up on, when the search sets its models up, so under
 ``refine_method = ms`` they come before the search rather than after it. A knot is stored as the
-log10 of each state, so a state that is negative at a knot (a species that counts time up from a
-negative value) is refused when the rung is seeded. On a ``.net`` model a
+log10 of each state, so it holds any positive value exactly but not a negative one, nor an exact
+0, which it writes as ``1e-12``. A rung seeded with a state negative at a knot, or with a 0 that
+the model then grows from ``1e-12`` (so the segments no longer score what the series scores), is
+skipped, with the reason printed under the start's stage trace, and the ladder goes on: whether
+a state is negative depends on the point a rung is seeded from, and the last rung has no
+knots. On a ``.net`` model a
 scored ``simulate()``'s own ``t_start``, ``atol`` and ``rtol`` are honoured exactly as an ordinary
 fit honours them, and its on/off settings are read the same way. A ``column_mean`` sigma (``objective = ave_norm_sos``) is the mean of the whole
 series in every segment, as it is in the unsegmented fit. An analytically profiled noise scale

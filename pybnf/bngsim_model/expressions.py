@@ -80,14 +80,18 @@ def action_tolerance(value, key, where):
 
 def action_flag(value, key, where):
     """An action's on/off setting (``continue``, ``steady_state``, ``print_functions``,
-    ``reset_conc``) as every ``.net`` path reads it: BNGL arithmetic, then ``int``, so
-    ``steady_state=>2-1`` is on. A value that does not evaluate to a number (``true``, ``1/0``)
-    is refused, naming the setting: it used to be off on multiple shooting's segment backend,
-    and ``1/0`` failed every simulation as a property of the point on the ordinary path.
-    ``where`` names the action for the message.
+    ``reset_conc``) as the bngsim bridges read it: BNGL arithmetic, on when not zero, so
+    ``steady_state=>2-1`` is on, and so is ``0.5``, as it is to BNG2.pl's Perl and to
+    :mod:`pybnf.bngsim_model.grid` (``int()`` read it as off). A value that does not evaluate
+    to a finite number (``true``, ``1/0``) is refused, naming the setting: it used to be off on
+    multiple shooting's segment backend, and ``1/0`` failed every simulation as a property of
+    the point on the ordinary path. ``where`` names the action for the message.
     """
     try:
-        return bool(int(_eval_numeric(str(value))))
+        number = float(_eval_numeric(str(value)))
+        if not np.isfinite(number):
+            raise ValueError('%r is not finite' % number)
+        return number != 0.0
     except Exception as exc:     # an unknown name, 1/0, an infinite value: not a setting
         raise PybnfError(
             '%s sets %s=>%s, which does not evaluate to a number: %s'

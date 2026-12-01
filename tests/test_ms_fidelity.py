@@ -691,16 +691,89 @@ def test_a_dose_response_under_ms_is_refused_as_one(tmp_path):
 
 
 @pytest.mark.parametrize('text, on', [('1', True), ('0', False), ('2-1', True),
-                                      ('"0.5*2"', True)])
+                                      ('"0.5*2"', True), ('0.5', True), ('-1', True)])
 def test_an_action_flag_reads_bngl_arithmetic(text, on):
     from pybnf.bngsim_model.expressions import action_flag
     assert action_flag(text, 'steady_state', 'here') is on
 
 
-@pytest.mark.parametrize('text', ['true', '1/0', ''])
+@pytest.mark.parametrize('text', ['true', '1/0', '', 'inf'])
 def test_an_action_flag_that_is_not_a_number_is_refused(text):
     """'true' and an empty value were off on the segment backend; 1/0 failed every
     simulation on the ordinary path as a property of the point."""
     from pybnf.bngsim_model.expressions import action_flag
     with pytest.raises(PybnfError, match='steady_state=>'):
         action_flag(text, 'steady_state', 'here')
+
+
+# ---------------------------------------------------------------------------
+# Found by the third independent review
+# ---------------------------------------------------------------------------
+
+_NF_AB = """begin model
+begin parameters
+  k1  0.5
+  k2  0.2
+end parameters
+begin molecule types
+  A()
+  B()
+end molecule types
+begin seed species
+  A()  2000
+end seed species
+begin observables
+  Molecules Btot B()
+end observables
+begin reaction rules
+  A() -> B()  k1
+  B() -> 0    k2
+end reaction rules
+end model
+begin actions
+  generate_network({overwrite=>1})
+  %s
+end actions
+"""
+
+
+@pytest.mark.bngsim
+@pytest.mark.bngsim_nfsim
+def test_a_gradient_fit_of_a_network_free_model_is_refused_by_name(tmp_path):
+    """A network-free model inherits the sensitivity hook and has no sensitivities; a gradient
+    fit of it ended in an AttributeError, on main as on the branch."""
+    H.require_bng2pl()
+    model = Path(tmp_path) / 'nf.bngl'
+    model.write_text(_NF_AB % 'simulate({method=>"nf",t_end=>10,n_steps=>10,suffix=>"tc"})')
+    times = np.linspace(0.0, 10.0, 11)
+    exp = _exp_file(tmp_path / 'tc.exp', times, _b_of_t(times, 0.5, 0.2, 2000.0), 'Btot')
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim',
+                 'model = %s : %s' % (model, exp), 'job_type = gntr', 'objective = sos',
+                 'uniform_var = k1 0.05 3', 'uniform_var = k2 0.05 3')
+    with pytest.raises(PybnfError, match='job_type = gntr.*network-free'):
+        H.build(conf, 'gntr')
+
+
+@pytest.mark.bngsim
+@pytest.mark.bngsim_nfsim
+def test_a_network_free_action_reads_its_numbers_as_bngl_arithmetic(tmp_path, monkeypatch):
+    """The network-free bridge read t_end, n_steps and print_functions with float(), so
+    t_end=>"5*2" and print_functions=>2-1, which the .net bridge and BNG2.pl read as 10 and
+    on, failed. The run must output at t = 0..10 and score the function column."""
+    H.require_bng2pl()
+    H.install(monkeypatch)
+    model = Path(tmp_path) / 'nf.bngl'
+    model.write_text((_NF_AB % 'simulate({method=>"nf",t_end=>"5*2",n_steps=>"2*5",'
+                      'suffix=>"tc",print_functions=>2-1})').replace(
+        'begin reaction rules', 'begin functions\n  Bhalf() = Btot/2\nend functions\n'
+                                'begin reaction rules'))
+    times = np.linspace(0.0, 10.0, 11)
+    exp = _exp_file(tmp_path / 'tc.exp', times, _b_of_t(times, 0.5, 0.2, 1000.0), 'Bhalf')
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim',
+                 'model = %s : %s' % (model, exp), 'job_type = de', 'objective = sos',
+                 'population_size = 4', 'max_iterations = 1', 'random_seed = 3',
+                 'uniform_var = k1 0.45 0.55', 'uniform_var = k2 0.18 0.22')
+    alg = H.build(conf, 'de')
+    H.drive(alg)
+    # Stochastic, so the score is not zero; it is finite only if every row was simulated.
+    assert np.isfinite(alg.trajectory.best_score())

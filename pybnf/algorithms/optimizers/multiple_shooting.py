@@ -410,6 +410,10 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             print1('Start %i of %i: %s' % (index + 1, len(self.start_psets),
                                            result.summary()))
             print1('  stage trace: %s' % result.trace())
+            for _position, stage, reason in result.skipped:
+                # A rung that cannot transcribe the fit at the point it was seeded from is
+                # skipped, not the run ended; the ladder's last rung has no knots.
+                print1('  %s skipped: %s.' % (stage, reason))
             if not result.certified:
                 # The ladder always ends unsegmented, so this should not happen; say so
                 # loudly rather than let an unreconstructed score read as a fit result.

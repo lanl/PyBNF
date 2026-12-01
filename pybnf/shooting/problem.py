@@ -64,6 +64,7 @@ from ..printing import PybnfError
 from ..pset import FreeParameter
 from ..transcription import (
     AugmentedLayout,
+    StageSkipped,
     BlockJacobian,
     Certificate,
     EqualityModel,
@@ -607,7 +608,9 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
     """
     reported = np.asarray(reported, dtype=float).reshape(-1)
     pset = pset_from_u(reported)
+    name = name or ('m=%i' % n_segments)
     staged, blocks, scales = [], [], {}
+    floored = False
     for spec in specs:
         experiment = SegmentedExperiment(spec, spec.grid(n_segments))
         nominal = np.maximum(np.asarray(spec.backend.nominal_state, dtype=float), STATE_FLOOR)
@@ -615,8 +618,16 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
         scales[experiment.key] = magnitude
         centre = np.log10(magnitude)
         lower, upper = centre - aux_decades, centre + aux_decades
-        for block_name, seed in zip(experiment.grid.block_names, seeds):
-            initial = np.log10(np.maximum(seed, STATE_FLOOR))
+        for block_name, knot_time, seed in zip(experiment.grid.block_names,
+                                               experiment.grid.knot_times, seeds):
+            _require_positive_knot(experiment, knot_time, seed, magnitude, name)
+            # Every positive value is stored exactly, however small: a floor that does not
+            # know the model's units moved a decay that had reached 5e-13 at a knot up to 1e-12.
+            # Only a value a log10 cannot hold -- zero, or the rounding a solver leaves around
+            # it -- is written as the floor, and checked below.
+            representable = seed > 0.0
+            floored = floored or not np.all(representable)
+            initial = np.log10(np.where(representable, seed, STATE_FLOOR))
             # A knot's own value is always inside its box. A state that has fallen more than
             # aux_decades below its peak by the knot used to be clipped up to the box's floor,
             # so the rung started from a state the trajectory does not reach, and the scaled
@@ -627,8 +638,11 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
             blocks.append(VariableBlock(block_name, experiment.state_names, block_lower,
                                         block_upper, initial))
         staged.append(experiment)
-    return MultipleShootingProblem(staged, objective, variables, pset_from_u, blocks, scales,
-                                   name=name or ('m=%i' % n_segments), pool=pool)
+    problem = MultipleShootingProblem(staged, objective, variables, pset_from_u, blocks, scales,
+                                      name=name, pool=pool)
+    if floored:
+        _require_faithful_seed(problem, reported)
+    return problem
 
 
 def _seed_knots(experiment, pset, nominal):
@@ -656,9 +670,7 @@ def _seed_knots(experiment, pset, nominal):
     seeds = []
     for knot_time in grid.knot_times:
         row = int(np.argmin(np.abs(times - knot_time)))
-        seed = np.asarray(data.data, dtype=float)[row, columns]
-        _require_positive_knot(experiment, knot_time, seed, magnitude)
-        seeds.append(seed)
+        seeds.append(np.asarray(data.data, dtype=float)[row, columns])
     return seeds, np.maximum(magnitude, STATE_FLOOR)
 
 
@@ -666,24 +678,60 @@ def _seed_knots(experiment, pset, nominal):
 #: read as zero: an integrator leaves a species that should be 0 at about -1e-15 of its scale.
 NEGATIVE_KNOT_TOLERANCE = 1e-8
 
+#: How closely a rung seeded with a floored zero must reproduce the series' own score at the
+#: seed for its transcription to be the requested fit there (relative, absolute).
+SEED_FIDELITY_RTOL = 1e-6
+SEED_FIDELITY_ATOL = 1e-9
 
-def _require_positive_knot(experiment, knot_time, seed, magnitude):
-    """Refuse a knot whose state is negative: a knot is stored as the log10 of each state, so it
-    cannot hold one. A species that counts time upward from -10 used to be floored and clipped
-    to a positive value there, and the segments after the knot integrated a different series
-    (the PEtab fixtures with a ``counter()`` clock have one)."""
+
+def _require_positive_knot(experiment, knot_time, seed, magnitude, stage):
+    """Skip a rung whose seed puts a negative state at a knot: a knot is stored as the log10 of
+    each state, so it cannot hold one.
+
+    The rung is skipped, not the run ended: whether a state is negative at a knot depends on
+    the point the rung is seeded from (a start whose trajectory dips below zero, in a fit whose
+    answer is positive throughout), and the ladder's last rung has no knots. A species that
+    counts time up from -10 used to be floored and clipped to a positive value there, so the
+    segments after the knot integrated a different series.
+    """
     negative = [(name, value) for name, value, scale
                 in zip(experiment.state_names, seed, magnitude)
                 if value < -NEGATIVE_KNOT_TOLERANCE * max(scale, STATE_FLOOR)]
     if not negative:
         return
-    raise PybnfError(
-        "Multiple shooting stores each knot's state as its log10, so it cannot carry a negative "
-        "value, and in experiment '%s' at the knot at t = %g %s." % (
+    raise StageSkipped(stage, (
+        "a knot stores the log10 of each state, and in experiment '%s' at the knot at "
+        "t = %g %s at the point this rung is seeded from" % (
             experiment.key[1], knot_time,
-            ', '.join("'%s' is %.6g" % (name, value) for name, value in negative)),
-        hint='Fit with job_type = gntr (or refine_method = gntr), which carries no state '
-             'across a knot.')
+            ', '.join("'%s' is %.6g" % (name, value) for name, value in negative))))
+
+
+def _require_faithful_seed(problem, reported):
+    """Skip a rung that, seeded with a zero state written as :data:`STATE_FLOOR`, does not
+    reproduce the series' own score at the seed.
+
+    A knot cannot hold an exact 0, so the floor stands in for it, which is harmless unless the
+    model amplifies it: an unseeded autocatalyst ``X + F -> 2 X`` regrows from 1e-12 after the
+    knot, and the segments then score a different series while the scaled defect reads 1e-12.
+    Seeded from a continuous run, a faithful rung scores what the series scores, so the
+    single-shoot certificate at the same point is the test. Asked only when a zero was floored,
+    so an ordinary rung pays nothing for it.
+    """
+    u0 = problem.layout.initial_point(reported)
+    segmented = problem.objective_at(u0).value
+    if not np.isfinite(segmented):
+        return              # a seed that does not simulate is the outer loop's to handle
+    certificate = problem.certify(reported)
+    if not certificate.accepted:
+        return
+    whole = certificate.objective
+    if abs(segmented - whole) <= (SEED_FIDELITY_RTOL * max(abs(segmented), abs(whole))
+                                  + SEED_FIDELITY_ATOL):
+        return
+    raise StageSkipped(problem.name, (
+        "a knot stores the log10 of each state, so a state that is 0 at a knot restarts at "
+        "%g, and from the point this rung is seeded from the model grows it: the segments "
+        "score %.6g where the series scores %.6g" % (STATE_FLOOR, segmented, whole)))
 
 
 # ---------------------------------------------------------------------------

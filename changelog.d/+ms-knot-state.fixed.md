@@ -1,6 +1,6 @@
 - **A multiple-shooting knot could not hold every state the trajectory reaches.** A knot is
-  stored as the log10 of each state. A state that had fallen more than `ms_aux_decades` below
-  its peak was clipped up to its box, and a state that was negative (a species counting time
-  up from -10) was floored to a positive value, so the segmented rungs fitted a different
-  series. A knot's box now always holds its own value, and a negative state at a knot is
-  refused by name.
+  the log10 of each state. A value below `1e-12`, or more than `ms_aux_decades` below its
+  peak, was moved up, and a negative one (a species counting time up from -10) was floored,
+  so the segmented rungs fitted a different series. Every positive value is now stored
+  exactly. A rung whose seed is negative at a knot, or holds a 0 the model grows back, is
+  skipped with the reason printed, and the ladder goes on.

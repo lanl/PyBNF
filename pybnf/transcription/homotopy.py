@@ -43,7 +43,7 @@ continuation information actually lives.
 import numpy as np
 
 from .augmented import TranscriptionProblem
-from .errors import TranscriptionError
+from .errors import StageSkipped, TranscriptionError
 from .outer import AugmentedLagrangian, CertifiedBest
 
 
@@ -110,11 +110,14 @@ _STOP_PHRASES = {
 class HomotopyResult:
     """What a whole ladder produced."""
 
-    def __init__(self, stages, best, stop_reason, certified):
+    def __init__(self, stages, best, stop_reason, certified, skipped=()):
         self.stages = tuple(stages)
         self.best = best
         self.stop_reason = str(stop_reason)
         self.certified = bool(certified)
+        #: ``(position in the ladder, stage name, reason)`` for each stage that was skipped
+        #: because it could not be built faithfully at its seeding point (:class:`StageSkipped`).
+        self.skipped = tuple(skipped)
 
     @property
     def best_score(self):
@@ -137,7 +140,21 @@ class HomotopyResult:
         coarsening is converting the segmented stages, which is the mechanism the method
         rests on, and it shows it before the run finishes.
         """
-        return '   '.join('%s: %.6g' % (s.name, s.best_score) for s in self.stages)
+        entries = [(position, '%s: %.6g' % (s.name, s.best_score))
+                   for position, s in zip(self._positions(), self.stages)]
+        entries += [(position, '%s: skipped' % name) for position, name, _ in self.skipped]
+        return '   '.join(text for _position, text in sorted(entries))
+
+    def _positions(self):
+        """Each stage that ran's position in the ladder, counting the skipped ones."""
+        skipped = {position for position, _name, _reason in self.skipped}
+        positions, position = [], 0
+        for _stage in self.stages:
+            while position in skipped:
+                position += 1
+            positions.append(position)
+            position += 1
+        return positions
 
     def last_stage(self):
         """How the last stage that ran ended, as a phrase: ``'m=1 converged'``, or
@@ -200,6 +217,7 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
 
     shared_best = CertifiedBest()
     results = []
+    skipped = []
     previous_layout = None
     point = None
     stop_reason = 'completed'
@@ -210,7 +228,13 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
             stop_reason = 'stopped'
             break
 
-        problem = stage if isinstance(stage, TranscriptionProblem) else stage(reported)
+        try:
+            problem = stage if isinstance(stage, TranscriptionProblem) else stage(reported)
+        except StageSkipped as skip:
+            # This stage cannot transcribe the fit at the incoming point; the next one starts
+            # from the same point, as if this one had not moved it.
+            skipped.append((index, skip.stage, skip.reason))
+            continue
         if not isinstance(problem, TranscriptionProblem):
             raise TranscriptionError(
                 'Homotopy stage %i produced %r, not a TranscriptionProblem.'
@@ -243,4 +267,4 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
             stop_reason = outer.stop_reason
             break
 
-    return HomotopyResult(results, shared_best.record, stop_reason, certified)
+    return HomotopyResult(results, shared_best.record, stop_reason, certified, skipped=skipped)

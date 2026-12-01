@@ -1570,3 +1570,27 @@ class TestInterfaces:
                     for alias in node.names:
                         assert not alias.name.startswith('pybnf'), \
                             '%s imports %s' % (path.name, alias.name)
+
+
+class TestSkippedStages:
+
+    def test_a_stage_that_cannot_be_built_at_its_point_is_skipped_and_reported(self):
+        """A stage callable may raise StageSkipped (a multiple-shooting rung whose knots cannot
+        hold the incoming trajectory). The ladder records it, goes on from the same point, and
+        the trace shows it in its place."""
+        from pybnf.transcription import StageSkipped
+        seen = []
+
+        def unbuildable(reported):
+            seen.append(np.array(reported))
+            raise StageSkipped('m=2', 'a knot cannot hold that state')
+
+        def last(reported):
+            seen.append(np.array(reported))
+            return ShootingProblem(1, *shooting_data(n=21), theta_seed=float(reported[0]))
+
+        result = run_homotopy([unbuildable, last], least_squares_inner_solver, [0.4])
+        assert [stage.name for stage in result.stages] == ['m=1']
+        assert result.skipped == ((0, 'm=2', 'a knot cannot hold that state'),)
+        assert result.trace().startswith('m=2: skipped   m=1: ')
+        assert seen[0][0] == seen[1][0] == 0.4       # the next stage starts from the same point
