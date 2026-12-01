@@ -604,6 +604,12 @@ class Constraint:
         if target not in ('hinge', 'logit', 'probit'):
             raise PybnfError(f"Unknown qualitative_loss target '{target}'. "
                              "Expected one of 'auto', 'hinge', 'probit', 'logit'.")
+        if ((target == 'hinge' and self.penalty_model == 'static')
+                or (target == 'logit' and self.penalty_model == 'logit')
+                or (target == 'probit' and self.penalty_model == 'likelihood')):
+            if target == 'hinge' and self.min_penalty is None:
+                self.min_penalty = 0.0
+            return
         if target in ('logit', 'probit') and self.penalty_model == 'static':
             label = self.source_line or f'{self.quant1}<{self.quant2}'
             if self.alt1 is not None:
@@ -719,7 +725,7 @@ class Constraint:
             return
         lo = float(np.min(finite))
         hi = float(np.max(finite))
-        if (val < lo and not np.isclose(val, lo, atol=0.)) or (val > hi and not np.isclose(val, hi, atol=0.)):
+        if (val < lo and not np.isclose(lo, val, atol=0.)) or (val > hi and not np.isclose(hi, val, atol=0.)):
             label = self.source_line or f'{self.quant1}<{self.quant2}'
             if col == 'time':
                 range_note = f'[{lo:g}, {hi:g}] (t_end={hi:g})'
@@ -1152,12 +1158,16 @@ class Constraint:
         * **smooth** (probit / logit ``.prop``): ``P''`` by a central finite difference of the
           analytic slope :meth:`_smooth_slope` (accurate to ~1e-9 on the smooth slope, and
           consistent-by-construction with the gradient's slope), clamped to ``>= 0``."""
-        if self.penalty_model == 'static':
-            return np.zeros((n_param, n_param))
         difference, a = self._difference_argmax(sim_data_dict, imin, imax, once, require_length,
                                                 imin2, imax2)
         if np.isnan(difference):
             return np.full((n_param, n_param), np.nan)
+        if self.penalty_model == 'static':
+            if (difference > 0 or (difference == 0. and not self.or_equal)) and self.alt1 is not None:
+                alt_diff, _ = self._alt_difference_argmax(sim_data_dict, imin, imax, once, require_length)
+                if np.isnan(alt_diff):
+                    return np.full((n_param, n_param), np.nan)
+            return np.zeros((n_param, n_param))
         scale = self._effective_scale(pset_values)
         if scale == 0:
             return np.zeros((n_param, n_param))
@@ -1439,14 +1449,17 @@ class BetweenConstraint(Constraint):
                     continue
                 # 3. Distinct values on the same variable collapsing to row/step `start`:
                 #    `end` occurs after `start` only if the local step moves from `startval`
-                #    toward `endval`.
+                #    toward `endval` (skipping plateaus / duplicate timestamps equal to
+                #    `startdat[start]`).
                 if self.startkeys == self.endkeys:
-                    valid_after = np.nonzero(~np.isnan(startdat[start + 1:]))[0]
-                    if valid_after.size > 0:
-                        step = startdat[start + 1 + int(valid_after[0])] - startdat[start]
+                    after = startdat[start + 1:]
+                    diff_after = np.nonzero(~np.isnan(after) & (after != startdat[start]))[0]
+                    if diff_after.size > 0:
+                        step = startdat[start + 1 + int(diff_after[0])] - startdat[start]
                     else:
-                        valid_before = np.nonzero(~np.isnan(startdat[:start]))[0]
-                        step = (startdat[start] - startdat[int(valid_before[-1])]) if valid_before.size > 0 else 0.0
+                        before = startdat[:start]
+                        diff_before = np.nonzero(~np.isnan(before) & (before != startdat[start]))[0]
+                        step = (startdat[start] - startdat[int(diff_before[-1])]) if diff_before.size > 0 else 0.0
                     if not (step * (self.endval - self.startval) > 0):
                         continue
             end = idx

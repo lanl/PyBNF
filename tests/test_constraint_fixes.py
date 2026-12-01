@@ -1455,3 +1455,131 @@ end actions
                 ],
                 files={'ab.xml': self._SBML_AB, 'c.prop': 'A < 5 at time=2 logit scale 1.0\n'},
             )
+
+    def test_isclose_boundary_symmetry_matches_crossing_indices(self, tmp_path):
+        """Range guards at load and scoring time must use the same np.isclose argument order
+        as _crossing_indices so a near-boundary target is never accepted and then missed."""
+        # Lower boundary: lo=10.0, val=9.9999000001 -> np.isclose(val, lo, atol=0.) is True
+        # while np.isclose(lo, val, atol=0.) is False.
+        val_lo = 9.9999000001
+        assert np.isclose(val_lo, 10.0, atol=0.)
+        assert not np.isclose(10.0, val_lo, atol=0.)
+        sim_lo = _sim_from_dict({'time': [10.0, 20.0], 'A': [100.0, 100.0]})
+        c_lo = constraint.AtConstraint('A', '<', 1.0, 'm', 'tc', 1.0, None, val_lo)
+        with pytest.raises(DataMismatchError, match=r'outside the simulated range'):
+            c_lo.penalty(sim_lo)
+
+        # Negative upper boundary: hi=-10.0, val=-9.9999000001 -> same asymmetry.
+        val_hi = -9.9999000001
+        assert np.isclose(val_hi, -10.0, atol=0.)
+        assert not np.isclose(-10.0, val_hi, atol=0.)
+        sim_hi = _sim_from_dict({'k': [-20.0, -10.0], 'A': [100.0, 100.0]})
+        c_hi = constraint.AtConstraint('A', '<', 1.0, 'm', 'tc', 1.0, 'k', val_hi)
+        with pytest.raises(DataMismatchError, match=r'outside the simulated range'):
+            c_hi.penalty(sim_hi)
+
+        # Load-time guard refuses the same asymmetric lower boundary on BNGL t_start=10.
+        bngl = """\
+begin model
+begin parameters
+  k 1
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 10
+end seed species
+begin observables
+  Molecules Obs_A A()
+end observables
+begin reaction rules
+  A() -> 0 k
+end reaction rules
+end model
+begin actions
+  generate_network({overwrite=>1})
+  simulate({method=>"ode",t_start=>10,t_end=>20,n_steps=>10,suffix=>"tc"})
+end actions
+"""
+        with pytest.raises(PybnfError, match=r'outside the simulated range'):
+            _build_conf(
+                tmp_path,
+                conf_lines=[
+                    'model = m.bngl : tc.prop',
+                    'fit_type = check',
+                    'objfunc = sos',
+                    'output_dir = out',
+                ],
+                files={'m.bngl': bngl, 'tc.prop': f'Obs_A < 1 at {val_lo}\n'},
+                skip_bng_check=True,
+            )
+
+    def test_between_tight_window_on_plateau_or_duplicate_times(self):
+        """A tight between window on a plateau / duplicated timestamp must not leak to the end."""
+        sim_dup = _sim_from_dict({
+            'time': [0.0, 10.0, 10.0, 20.0],
+            'A': [0.0, 0.0, 0.0, 100.0],
+        })
+        c_dup = constraint.BetweenConstraint('A', '<', 1.0, 'm', 'tc', 1.0, None, 10.0, None, 10.00005)
+        iv = c_dup._penalty_intervals(sim_dup)[0]
+        assert (iv['imin'], iv['imax']) == (1, 2)
+        assert c_dup.penalty(sim_dup) == 0.0
+
+        # Plateau at the end of the trajectory falls back to the preceding distinct point.
+        sim_end_plateau = _sim_from_dict({
+            'time': [0.0, 10.0, 10.0],
+            'A': [100.0, 0.0, 100.0],
+        })
+        c_end = constraint.BetweenConstraint('A', '<', 1.0, 'm', 'tc', 1.0, None, 9.99995, None, 10.0)
+        iv_end = c_end._penalty_intervals(sim_end_plateau)[0]
+        assert (iv_end['imin'], iv_end['imax']) == (1, 2)
+        assert c_end.penalty(sim_end_plateau) == 0.0
+
+    def test_coerce_penalty_model_same_family_is_noop(self):
+        """Coercing a constraint to its own family must preserve zero-scale and static fields."""
+        c_zero_w = constraint.AlwaysConstraint(
+            'A', '<', 1.0, 'm', 'tc', weight=0.0, altpenalty=['B', '<', 0.0], minpenalty=3.0
+        )
+        c_zero_w.coerce_penalty_model('hinge')
+        assert c_zero_w.penalty_model == 'static'
+        assert c_zero_w.weight == 0.0
+        assert c_zero_w.alt1 == 'B'
+        assert c_zero_w.min_penalty == 3.0
+
+        c_step = constraint.AlwaysConstraint(
+            'A', '<', 1.0, 'm', 'tc', weight=None, pmin=0.05, pmax=0.95, tolerance=0.0
+        )
+        c_step.coerce_penalty_model('probit')
+        assert c_step.penalty_model == 'likelihood'
+        assert c_step.tolerance == 0.0
+        assert c_step.pmin == 0.05 and c_step.pmax == 0.95
+
+        c_logit = constraint.AlwaysConstraint(
+            'A', '<', 1.0, 'm', 'tc', weight=None, scale=2.5, pmin=0.01, pmax=0.99
+        )
+        c_logit.coerce_penalty_model('logit')
+        assert c_logit.penalty_model == 'logit'
+        assert c_logit.scale == 2.5
+        assert c_logit.pmin == 0.01 and c_logit.pmax == 0.99
+
+    def test_static_penalty_curvature_propagates_nan_and_checks_length(self):
+        """Static get_penalty_curvature must return NaN over all-NaN observable or alt windows."""
+        sim_nan_obs = _sim_from_dict({
+            'time': [0.0, 1.0],
+            'A': [np.nan, np.nan],
+            'B': [10.0, 10.0],
+        })
+        raw_sens, n_param = _cell_raw_sens(['A', 'B'], 2)
+        c_static = constraint.AlwaysConstraint('A', '<', 1.0, 'm', 'tc', weight=2.0)
+        assert np.isnan(c_static.penalty(sim_nan_obs))
+        assert np.all(np.isnan(c_static.penalty_gradient(sim_nan_obs, raw_sens, {}, n_param)))
+        assert np.all(np.isnan(c_static.penalty_curvature(sim_nan_obs, raw_sens, {}, n_param)))
+
+        # Violated static constraint with all-NaN altpenalty column also propagates NaN to curvature.
+        c_alt_nan = constraint.AlwaysConstraint(
+            'B', '<', 1.0, 'm', 'tc', weight=2.0, altpenalty=['A', '<', 0.0]
+        )
+        assert np.isnan(c_alt_nan.penalty(sim_nan_obs))
+        assert np.all(np.isnan(c_alt_nan.penalty_gradient(sim_nan_obs, raw_sens, {}, n_param)))
+        assert np.all(np.isnan(c_alt_nan.penalty_curvature(sim_nan_obs, raw_sens, {}, n_param)))

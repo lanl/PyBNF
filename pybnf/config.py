@@ -2163,7 +2163,7 @@ class Configuration:
             indvar, lo, hi, monotonic_dir = spec
             if col_name is not None and col_name != indvar:
                 return None
-            if (val < lo and not np.isclose(val, lo, atol=0.)) or (val > hi and not np.isclose(val, hi, atol=0.)):
+            if (val < lo and not np.isclose(lo, val, atol=0.)) or (val > hi and not np.isclose(hi, val, atol=0.)):
                 label = con.source_line or f'{con.quant1}<{con.quant2}'
                 if indvar == 'time':
                     range_note = f'[{lo:g}, {hi:g}] (t_end={hi:g})'
