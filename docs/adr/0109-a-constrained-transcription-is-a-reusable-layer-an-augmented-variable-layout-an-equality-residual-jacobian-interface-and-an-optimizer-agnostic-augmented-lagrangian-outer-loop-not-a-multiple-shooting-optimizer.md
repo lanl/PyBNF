@@ -451,13 +451,15 @@ of the answer.
 * **A stage that cannot be built faithfully at its point is skipped, not fatal.** A stage callable
   may raise `StageSkipped`; `run_homotopy` records it (`HomotopyResult.skipped`, shown in the
   trace) and starts the next stage from the same point. Multiple shooting raises it for a rung
-  whose seed puts a negative state at a knot (below the integrator's own noise), or a 0 that its
-  floor stands in for and the model amplifies: a property of the point the rung is seeded from,
-  which ended a whole multi-start fit when it was an error, though the fit's answer was positive
-  throughout. Whether the floor matters is measured by moving it further down and integrating
-  the same seeded rung again, so the restart's own integration error, common to both, does not
-  count, and by comparing each state's two trajectories against that state's scale, not the two
-  scores. Two earlier versions compared scores: against the single-shoot certificate, which
-  skipped rungs the floor could not touch once an action loosened its tolerances, and between
-  the two passes, which a large misfit elsewhere in the score let an amplified floor hide
-  behind, and which a score at the integrator's own noise made look amplified.
+  whose seed puts a negative state at a knot (below the integrator's own noise): a property of
+  the point the rung is seeded from, which ended a whole multi-start fit when it was an error,
+  though the fit's answer was positive throughout.
+* **A knot holds an exact 0.** A knot coordinate `u` is the state `10**u - 1e-12` (multiple
+  shooting's `KNOT_OFFSET`), not `10**u`, so 0 is exact and every positive value keeps its
+  relative precision down to about 1e-16; the chain factor `ln(10) 10**u` is unchanged. A plain
+  log10 had to write a 0 as a small floor, which changed the fit wherever the model amplified it
+  (an unseeded autocatalyst regrows from it; a ratio of two floored species reads 0.5 where it
+  is 0). Three successive tests of whether a floor mattered -- against the single-shoot score,
+  then between two floors' scores, then between two floors' trajectories -- were each fooled in
+  one direction or the other, by integrator error, by a misfit elsewhere, or by an observable the
+  states do not show. Representing the 0 removes the question.

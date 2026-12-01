@@ -228,22 +228,21 @@ _FALLBACK_HINT = (
 
 
 def _unsupported_scored_output(model, exp_data):
-    """``(output, what)`` for the first scored output of a bngsim ``.net`` or SBML model that an
-    action the gradient path cannot differentiate writes, else ``None``.
+    """``(output, what)`` for the first scored output of a bngsim ``.net`` or SBML model that a
+    run that is not an ODE integration writes, else ``None``.
 
-    The same two refusals the ``.net`` backend makes of a scored action at its first evaluation
-    (``net_model``: ``_sensitivity_request_kwargs`` and the continuation-scan check): a run that
-    is not an ODE integration, and a ``parameter_scan`` with ``reset_conc=>0`` or a
-    ``bifurcate``, whose points each carry a parameter-dependent state from the one before.
-    Every action that writes a scored output is judged, as the backend judges each, not only
-    the last one, whose output is the one kept. An unscored such action needs no sensitivities
-    and runs (#475).
+    The refusal the ``.net`` backend makes of a scored action at its first evaluation
+    (``net_model._sensitivity_request_kwargs``), whatever state the action starts from. Every
+    action that writes a scored output is judged, as the backend judges each, not only the last
+    one, whose output is the one kept. An unscored such action needs no sensitivities and runs
+    (#475). The backend's other refusal of a scored action, a continuation scan from the seed,
+    depends on whether the scan starts from a carried state, which the whole action list
+    decides; it is left to the backend, which makes it at the first evaluation.
     """
     outputs = set((exp_data or {}).get(getattr(model, 'name', None)) or {})
     if not outputs:
         return None
     from ...bngsim_model.classification import _normalize_action_method
-    from ...bngsim_model.expressions import action_flag
     from ...bngsim_model.parsing import (
         _parse_bifurcate_action, _parse_parameter_scan_action, _parse_simulate_action)
     from ...output_keys import simulation_conditions
@@ -262,30 +261,22 @@ def _unsupported_scored_output(model, exp_data):
                 method = _normalize_action_method(params.get('method', 'ode'),
                                                   params.get('poplevel'))[0]
             except ValueError:
-                method = 'ode'          # an unknown method is the backend's to refuse
-            continuation = kind == 'bifurcate' or (
-                kind == 'parameter_scan'
-                and not action_flag(params.get('reset_conc', 1), 'reset_conc',
-                                    'The parameter_scan with suffix "%s"' % suffix))
+                continue            # an unknown method is the backend's to refuse
         elif getattr(action, 'suffix', None) is not None:
             suffix = action.suffix
             method = (model._resolve_method(action)
                       if getattr(model, '_resolve_method', None) is not None
                       else getattr(action, 'method', 'ode'))
-            kind, continuation = type(action).__name__, False
+            kind = type(action).__name__
         else:
+            continue
+        if method == 'ode':
             continue
         for condition in simulation_conditions(model):
             key = suffix + (condition.suffix if condition is not None else '')
-            if key not in outputs:
-                continue
-            if method != 'ode':
+            if key in outputs:
                 return key, 'a %s run with method %r, which has no forward sensitivities' % (
                     kind, method)
-            if continuation:
-                return key, ('a continuation %s (reset_conc=>0) or bifurcate, whose points '
-                             'each carry a parameter-dependent state from the one before'
-                             % kind)
     return None
 
 class GradientOptimizer(ConcurrentMultiStartOptimizer):

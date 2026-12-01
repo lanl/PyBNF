@@ -84,6 +84,15 @@ from .parallel import SERIAL, SegmentTask
 #: rather than being discovered as a divide-by-zero inside the penalty term.
 STATE_FLOOR = 1e-12
 
+#: What a knot coordinate is offset by: a knot ``u`` holds the state ``10**u - KNOT_OFFSET``.
+#: A plain log10 cannot hold an exact 0, and writing one as a small positive floor changed the
+#: fit wherever the model amplifies it (an unseeded autocatalyst regrows from it, a ratio of
+#: two floored species reads 0.5 where it is 0); every test of whether a floor mattered was
+#: fooled in one direction or the other. With the offset a 0 is exact
+#: (``10**log10(1e-12) - 1e-12 == 0.0``), any positive value keeps its full relative precision
+#: down to about 1e-16, and the chain factor ``d state / d u = ln(10) * 10**u`` is unchanged.
+KNOT_OFFSET = STATE_FLOOR
+
 #: Half-width, in decades, of an auxiliary state's box around its own magnitude. Wide
 #: enough that the box is not a constraint on the search (the #563 prototype used a fixed
 #: ``1e-6 .. 1e3`` window and never reported a knot pinned at a bound), finite because the
@@ -285,7 +294,7 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
         if segment == 0:
             return None
         block = experiment.grid.block_names[segment - 1]
-        values = 10.0 ** self._layout.internal_of(u, block)
+        values = 10.0 ** self._layout.internal_of(u, block) - KNOT_OFFSET
         return dict(zip(experiment.state_names, values))
 
     def _traces(self, u):
@@ -363,7 +372,9 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
         state as a genuine free parameter is what lets the assembly treat it as one: it
         supplies the ``ln(10) * 10**u`` chain factor from the same
         :mod:`pybnf.priors.scale` code the reported parameters use, rather than from a
-        second implementation of log10.
+        second implementation of log10. Its value is ``10**u``, the state plus
+        :data:`KNOT_OFFSET`: the offset does not change the chain factor, which is all the
+        assembly reads from it.
         """
         params = [pset.get_param(v.name) for v in self.variables]
         for block in self._layout.blocks:
@@ -500,8 +511,8 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
                 trace = per_segment[segment]
                 rows = self._constraint_rows[block_name]
                 next_slice = self._layout.slice_of(block_name)
-                z_next = 10.0 ** u[next_slice]
-                residual[rows] = trace.end_state - z_next
+                z_next = 10.0 ** u[next_slice]           # d(state)/du / ln(10), not the state
+                residual[rows] = trace.end_state - (z_next - KNOT_OFFSET)
 
                 # d(end state)/d(reported parameters), folded from this segment's routing
                 # exactly as the objective's columns are, then taken into sampling space.
@@ -610,7 +621,6 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
     pset = pset_from_u(reported)
     name = name or ('m=%i' % n_segments)
     staged, blocks, scales = [], [], {}
-    floored = []                  # (block name, mask) of the zeros written as the floor
     for spec in specs:
         experiment = SegmentedExperiment(spec, spec.grid(n_segments))
         nominal = np.maximum(np.asarray(spec.backend.nominal_state, dtype=float), STATE_FLOOR)
@@ -621,31 +631,23 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
         for block_name, knot_time, seed in zip(experiment.grid.block_names,
                                                experiment.grid.knot_times, seeds):
             _require_positive_knot(experiment, knot_time, seed, magnitude, name)
-            # Every positive value is stored exactly, however small: a floor that does not
-            # know the model's units moved a decay that had reached 5e-13 at a knot up to 1e-12.
-            # Only a value a log10 cannot hold -- zero, or the solver's noise around it -- is
-            # written as the floor, and checked below.
-            representable = seed > 0.0
-            if not np.all(representable):
-                floored.append((block_name, ~representable))
-            initial = np.log10(np.where(representable, seed, STATE_FLOOR))
+            # Every value from 0 up is stored exactly (KNOT_OFFSET): a floor written in place
+            # of a 0 changed the fit wherever the model amplified it, and one that did not know
+            # the model's units moved a decay that had reached 5e-13 up to 1e-12. A value just
+            # below 0, within the solver's noise (_require_positive_knot), is that noise: 0.
+            initial = np.log10(np.maximum(seed, 0.0) + KNOT_OFFSET)
             # A knot's own value is always inside its box. A state that has fallen more than
             # aux_decades below its peak by the knot used to be clipped up to the box's floor,
             # so the rung started from a state the trajectory does not reach, and the scaled
             # defect, measured against the peak, still read as continuous (a decay scored as
             # ln(A) fitted a different series on its segmented rungs).
-            # A floored zero's box also holds the probe _require_floor_is_inert scores it at.
-            margin = np.where(representable, 1.0, 1.0 + FLOOR_PROBE_DECADES)
-            block_lower = np.minimum(lower, initial - margin)
+            block_lower = np.minimum(lower, initial - 1.0)
             block_upper = np.maximum(upper, initial + 1.0)
             blocks.append(VariableBlock(block_name, experiment.state_names, block_lower,
                                         block_upper, initial))
         staged.append(experiment)
-    problem = MultipleShootingProblem(staged, objective, variables, pset_from_u, blocks, scales,
-                                      name=name, pool=pool)
-    if floored:
-        _require_floor_is_inert(problem, reported, floored)
-    return problem
+    return MultipleShootingProblem(staged, objective, variables, pset_from_u, blocks, scales,
+                                   name=name, pool=pool)
 
 
 def _seed_knots(experiment, pset, nominal):
@@ -681,24 +683,6 @@ def _seed_knots(experiment, pset, nominal):
 #: the solver's noise around zero rather than a negative state.
 NEGATIVE_KNOT_NOISE = 10.0
 
-#: How far down a floored zero is moved to see whether the floor matters, in decades.
-FLOOR_PROBE_DECADES = 6.0
-
-#: How much a state's trajectory may move when the floored zeros are moved
-#: FLOOR_PROBE_DECADES lower, relative to the state's scale, before the floor counts as
-#: changing the fit: this, or FLOOR_SENSITIVITY_PER_RTOL times the integrator's relative
-#: tolerance if that is larger. Moving a floored state moves bngsim's per-species absolute
-#: tolerance and with it the step control, by about 0.1 rtol of a state at rtol = 1e-4.
-FLOOR_SENSITIVITY_RTOL = 1e-6
-FLOOR_SENSITIVITY_PER_RTOL = 100.0
-
-#: A state's scale for that test is its own magnitude, but never below this fraction of the
-#: experiment's largest: bngsim's own floor for a species' tolerance (its #1420).
-FLOOR_SCALE_FRACTION = 1e-6
-
-#: A floored state may move by this many floors on top of that: the floor itself differs
-#: between the two passes by almost a floor, and a factor of a few is not amplification.
-FLOOR_AMPLIFICATION = 10.0
 
 def _require_positive_knot(experiment, knot_time, seed, magnitude, stage):
     """Skip a rung whose seed puts a negative state at a knot: a knot is stored as the log10 of
@@ -728,67 +712,6 @@ def _require_positive_knot(experiment, knot_time, seed, magnitude, stage):
             experiment.key[1], knot_time,
             ', '.join("'%s' is %.6g" % (name, value) for name, value in negative))))
 
-
-def _require_floor_is_inert(problem, reported, floored):
-    """Skip a rung whose trajectories depend on the floor its zero states are written as.
-
-    A knot cannot hold an exact 0, so :data:`STATE_FLOOR` stands in for it, which is harmless
-    unless the model amplifies it: an unseeded autocatalyst ``X + F -> 2 X`` regrows from the
-    floor to the whole pool after the knot, and the segments then score a different series
-    while the scaled defect reads 1e-12. The test is the floor's own effect: the rung's
-    segments are integrated with the floored zeros at the floor and again
-    :data:`FLOOR_PROBE_DECADES` lower, every other coordinate the same, and each state's two
-    trajectories are compared, against that state's scale (its magnitude, but not below
-    :data:`FLOOR_SCALE_FRACTION` of the experiment's largest) and the floor itself
-    (:data:`FLOOR_AMPLIFICATION`). Both passes restart at the same knots from the same states,
-    so the integrator's own error is common to them.
-
-    The trajectories, not the score: a score is dominated by whatever misfit a seed has
-    elsewhere, so an amplified floor hid behind a large one (and the rung started 1e6 away from
-    continuous), and where the score is itself at the integrator's noise, on data a model fits
-    exactly, a floor that cannot matter moved it by a large fraction. Asked only when a zero was
-    floored, so an ordinary rung pays nothing for it.
-    """
-    layout = problem.layout
-    u0 = layout.initial_point(reported)
-    probe = u0.copy()
-    for block_name, mask in floored:
-        span = layout.slice_of(block_name)
-        probe[np.arange(span.start, span.stop)[mask]] -= FLOOR_PROBE_DECADES
-    lowered = problem._traces(probe)
-    at_floor = problem._traces(u0)          # last, so the cache holds the start point
-    if lowered is None or at_floor is None:
-        return              # a seed that does not simulate is the outer loop's to handle
-    worst = None
-    for experiment, segments_floor, segments_lowered in zip(
-            problem.experiments, at_floor[1], lowered[1]):
-        _atol, rtol = experiment.backend.integration_tolerances()
-        allowed = max(FLOOR_SENSITIVITY_RTOL, FLOOR_SENSITIVITY_PER_RTOL * float(rtol))
-        magnitude = np.asarray(problem._scales[experiment.key], dtype=float)
-        scale = np.maximum(magnitude, FLOOR_SCALE_FRACTION * float(np.max(magnitude)))
-        for segment, (trace_floor, trace_lowered) in enumerate(
-                zip(segments_floor, segments_lowered)):
-            for index, state in enumerate(experiment.state_names):
-                path_floor = _state_column(trace_floor.data, state)
-                path_lowered = _state_column(trace_lowered.data, state)
-                moved = float(np.max(np.abs(path_floor - path_lowered)))
-                bound = allowed * scale[index] + FLOOR_AMPLIFICATION * STATE_FLOOR
-                if moved > bound and (worst is None or moved / bound > worst[0]):
-                    worst = (moved / bound, experiment.key[1], segment, state, moved,
-                             float(np.max(np.abs(path_floor))))
-    if worst is None:
-        return
-    _ratio, label, segment, state, moved, reached = worst
-    raise StageSkipped(problem.name, (
-        "a knot stores the log10 of each state, so a state that is 0 at a knot restarts at "
-        "%g, and from the point this rung is seeded from the model amplifies it: in segment %i "
-        "of experiment '%s', '%s' reaches %.6g, and moves by %.6g when the floor is %g decades "
-        "lower" % (STATE_FLOOR, segment, label, state, reached, moved, FLOOR_PROBE_DECADES)))
-
-
-def _state_column(data, state):
-    """One state's trajectory from a segment's ``Data``."""
-    return np.asarray(data.data, dtype=float)[:, data.cols[state]]
 
 # ---------------------------------------------------------------------------
 # Small helpers

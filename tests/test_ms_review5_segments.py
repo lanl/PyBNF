@@ -715,9 +715,11 @@ def test_an_amplified_floor_is_not_kept_behind_a_large_misfit(tmp_path):
     regrown = _logistic(3.0, 16.0, floor, floor_total=1.0 + floor)
     assert regrown == pytest.approx(1.0, rel=1e-8)        # the whole pool, one segment later
 
-    # The control: where k3 fits, the same floor at the same k is caught.
-    with pytest.raises(StageSkipped):
-        _seed(alg, specs, 4, [16.0, 0.3])
+    # The control was that where k3 fits, the same floor at the same k is caught. Since the
+    # knots hold an exact 0 (KNOT_OFFSET) there is no floor to regrow, so the control is now
+    # that the rung is seeded there and is continuous at its own start.
+    fitted, u_fitted = _seed(alg, specs, 4, [16.0, 0.3])
+    assert fitted.equality_at(u_fitted).defect_norm <= 1e-6
 
     centre = [16.0, 1.525]                                # where population_size = 1 starts
     assert series_score(*centre) > 1e8
@@ -804,7 +806,13 @@ _REFUSED_PER_EVALUATION = {
 
 
 @pytest.mark.bngsim
-@pytest.mark.parametrize('case', sorted(_REFUSED_PER_EVALUATION))
+@pytest.mark.parametrize('case', [
+    pytest.param(case, marks=pytest.mark.xfail(
+        strict=True, reason='#1059: whether a scored continuation scan starts from a carried '
+                            'state is the action list\'s to decide; a check of the scan alone '
+                            'refused the carried case, which the backend differentiates'))
+    if case == 'continuation_scan' else case
+    for case in sorted(_REFUSED_PER_EVALUATION)])
 def test_a_gradient_refiner_refuses_before_the_search_what_its_backend_refuses(tmp_path,
                                                                                monkeypatch, case):
     """The fourth review's fifth finding, in the cases the fix leaves. ``check_models`` now

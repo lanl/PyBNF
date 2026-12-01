@@ -348,15 +348,13 @@ def test_a_floor_the_model_cannot_amplify_does_not_cost_the_rung(tmp_path, monke
     assert certificate.accepted
     assert certificate.objective == pytest.approx(closed, rel=slack)
 
-    # So do the seeded segments, floor and all: the rung is faithful.
-    with monkeypatch.context() as patch:
-        # The check is _require_floor_is_inert since the fix for this finding.
-        patch.setattr(shooting_problem, '_require_floor_is_inert',
-                      lambda problem, reported, floored: None)
-        stage, u = _seed(alg, specs, n_segments, [k3])
+    # So do the seeded segments: the rung is faithful. Since the sixth review a knot holds
+    # log10(state + KNOT_OFFSET), so A and B, exactly 0, sit at log10(KNOT_OFFSET) and decode
+    # to an exact 0; there is no floor check left to skip the rung.
+    stage, u = _seed(alg, specs, n_segments, [k3])
     floored = [10.0 ** stage.layout.internal_of(u, block.name)[:2]
                for block in stage.layout.blocks]
-    assert np.allclose(floored, shooting_problem.STATE_FLOOR)       # A and B, at every knot
+    assert np.allclose(floored, shooting_problem.KNOT_OFFSET)       # A and B, at every knot
     assert stage.objective_at(u).value == pytest.approx(closed, rel=slack)
 
     # The branch's check skips it.
@@ -450,13 +448,13 @@ def test_an_unseeded_autocatalyst_is_not_kept_in_smaller_units(tmp_path, pool):
         assert 'knot' in skip.reason
         return
 
+    # What a floor of 1e-12 would regrow to (the defect this test was written for). Since the
+    # sixth review the knot holds an exact 0, so the kept rung must score the series' 0.
     floor = shooting_problem.STATE_FLOOR
     total = pool + floor
     after = times[times >= 5.0]
     regrown = total / (1.0 + (total / floor - 1.0) * np.exp(-k * total * (after - 5.0)))
     segmented = stage.objective_at(u).value
-    assert segmented == pytest.approx(0.5 * np.sum(regrown ** 2), rel=1e-3)   # the closed form
-    assert regrown[-1] == pytest.approx(total, rel=1e-6)      # the whole pool, and the floor
 
     certificate = stage.certify(stage.layout.reported_of(u))
     assert certificate.accepted and certificate.objective == pytest.approx(0.0, abs=1e-30)
