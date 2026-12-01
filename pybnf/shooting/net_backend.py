@@ -135,6 +135,10 @@ class NetSegmentBackend(SegmentBackend):
             own_seed = self._lane_seeds.get(lane)
             self.n_simulations += 1
         if initial_state:
+            # Back to a state no run advanced before the knot is written: see the same reset in
+            # pybnf.shooting.bngsim_backend (bngsim >= 0.17.3 refuses a sensitivity run from a
+            # knot written over an advanced state, and a save keeps that mark).
+            engine.reset()
             for name, value in initial_state.items():
                 if name not in self._state_set:
                     raise PybnfError(
