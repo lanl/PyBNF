@@ -197,14 +197,16 @@ def test_sampler_files_and_starting_params_order(tmp_path, monkeypatch, objectiv
 def test_continue_run_and_starting_params_together_are_refused(tmp_path, monkeypatch, objective):
     """``continue_run = 1`` starts every chain from the previous run's MLE_params.txt, so a
     ``starting_params`` line beside it would never be used. It used to be accepted without a
-    word; now the configuration is refused when it loads (#1013)."""
+    word; now a fresh run refuses it (#1013). The configuration itself still loads, as a
+    read-back of an earlier run's archive needs."""
     from pybnf.parse import load_config
     H.install(monkeypatch)
     monkeypatch.chdir(tmp_path)
     (tmp_path / 'order.conf').write_text(
         _sampler_conf(tmp_path, objective) + 'continue_run = 1\n')
+    conf = load_config(str(tmp_path / 'order.conf'))
     with pytest.raises(PybnfError, match="both 'starting_params' and 'continue_run' are set"):
-        load_config(str(tmp_path / 'order.conf'))
+        conf.check_sampler_run_settings()
 
 
 @pytest.mark.parametrize('objective', OBJECTIVES)

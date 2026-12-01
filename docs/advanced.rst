@@ -59,7 +59,7 @@ Bootstrapping
 
 Bootstrapping is a method of uncertainty quantification in which fitting is repeated several times with random subsets of the data. PyBNF can be configured to perform bootstrapping by setting the ``bootstrap`` config key to a value equal to the number of bootstrap replicates.
 
-Bootstrapping is for the optimizers. A configuration that sets ``bootstrap`` with a sampler (``mh``, ``pt``, ``am``, ``dream``, ``p_dream`` or ``hmc``) is refused when it loads: a sampler's posterior samples already describe the parameter uncertainty, and no sampler restarted cleanly for a replicate.
+Bootstrapping is for the optimizers. A configuration that sets ``bootstrap`` with a sampler (``mh``, ``pt``, ``am``, ``dream``, ``p_dream`` or ``hmc``) is refused when the run starts: a sampler's posterior samples already describe the parameter uncertainty, and no sampler restarted cleanly for a replicate.
 
 After the initial fitting run completes, PyBNF will repeat the fitting run the specified number of times. For each of these bootstrap replicates, a different random sample of the experimental data is used. For an exp file with *n* data points, the random sample consists of *n* points sampled *with replacement*, such that some points are used multiple times and others are unused. 
 

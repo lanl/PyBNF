@@ -128,9 +128,10 @@ class ChainRecord:
         self._n = len(used)
 
 
-#: The samplers whose accept test applies beta (``BasicBayesMCMCAlgorithm``). Every other
-#: sampler in the family refuses a beta other than 1 at load (#860); a new sampler stays in
-#: that refusing group until it is wired to read beta_list.
+#: The samplers whose accept test applies beta (``BasicBayesMCMCAlgorithm``). A fresh run of
+#: any other sampler refuses a beta other than 1 and any beta_range
+#: (``Configuration.check_sampler_run_settings``, #860); a new sampler stays in that refusing
+#: group until it is wired to read beta_list.
 BETA_READERS = frozenset({'mh', 'pt'})
 
 
@@ -189,30 +190,6 @@ class MCMCFamilyConfig(PyBNFConfigModel):
         ADR-0014), which now warns about every foreign key each MCMC fit does not own
         -- more precisely than this hook's hand-listed branches did.
         """
-        # Only mh and pt temper their target with beta (BasicBayesMCMCAlgorithm reads
-        # beta_list in its accept test). am, dream, p_dream and hmc sample the beta = 1
-        # posterior whatever beta says, and the key is in their schema, so check_unused_keys
-        # cannot catch it. Refuse a beta they would ignore (#860).
-        if conf_dict['fit_type'] not in BETA_READERS:
-            fit_type = conf_dict['fit_type']
-            readers = ' and '.join(sorted(BETA_READERS))
-            if 'beta_range' in conf_dict:
-                raise PybnfError(
-                    f"'beta_range' is not read by job_type = {fit_type}",
-                    f"This config file sets 'beta_range', but job_type = {fit_type} does not "
-                    f"temper its target: it samples the beta = 1 posterior whatever beta is "
-                    f"set to. Only {readers} read beta.",
-                    "Remove the 'beta_range' line, or use job_type = pt for a tempered ladder.")
-            if 'beta' in conf_dict and any(float(b) != 1.0 for b in conf_dict['beta']):
-                values = ' '.join('%g' % float(b) for b in conf_dict['beta'])
-                raise PybnfError(
-                    f"'beta' is not read by job_type = {fit_type}",
-                    f"This config file sets 'beta = {values}', but job_type = {fit_type} does "
-                    f"not temper its target: it samples the beta = 1 posterior whatever beta "
-                    f"is set to. Only {readers} read beta.",
-                    "Remove the 'beta' line, or use job_type = mh to sample the tempered "
-                    "posterior.")
-
         # exchange_every/reps_per_beta are pt-only; pin them for the non-pt methods
         # (the warning for a user who set them on a non-pt fit comes from
         # check_unused_keys now).
@@ -281,6 +258,19 @@ class BayesianAlgorithm(Algorithm):
     #: can record no draw at all (#921). A sampler that draws on some other schedule (hmc
     #: keeps every post-warmup draw) sets it to False.
     SAMPLES_AFTER_BURN_IN = True
+
+    @classmethod
+    def recording_starts_after(cls, conf):
+        """``(label, n)``: this sampler records draws only at iterations after ``n``, which the
+        config calls ``label``. Read by the configuration's sampling-window check (#921) and by
+        :meth:`check_convergence`."""
+        return 'burn_in', conf['burn_in']
+
+    def _has_recorded_a_draw(self, iteration):
+        """Whether iterations up to ``iteration`` include one that records a draw."""
+        _, after = self.recording_starts_after(self.config.config)
+        last = (iteration // self.sample_every) * self.sample_every
+        return last >= 1 and last > after
 
     def __init__(self, config):
         super().__init__(config)
@@ -849,8 +839,11 @@ class BayesianAlgorithm(Algorithm):
 
     def check_convergence(self, iteration, max_rhat):
         """Check if R-hat has converged below threshold. Returns True if should stop."""
+        # Not before the first recorded draw: a stop there ends the run with an empty
+        # samples.txt, the end state #921 is about, which the load-time check cannot see.
         if (self.rhat_threshold > 0
                 and iteration > self.burn_in
+                and self._has_recorded_a_draw(iteration)
                 and max_rhat is not None
                 and max_rhat <= self.rhat_threshold):
             print1(f'R-hat converged ({max_rhat:.4f} <= {self.rhat_threshold:.4f}). Stopping.')

@@ -397,7 +397,6 @@ class Configuration:
         # naming a profiled-out parameter is caught rather than silently ignored.
         self._load_start_point()
         self._check_starting_params()
-        self._check_sampler_run_settings()
         self._load_postprocessing()
         # A postprocessing target is one more key a consumer reads (#850).
         self._check_output_keys_unique()
@@ -4409,18 +4408,6 @@ class Configuration:
                 "matched differently -- 'starting_params' is positional, by declaration order, "
                 "while a start point is by name. Keep the start point and delete "
                 "'starting_params'.")
-        if self.config.get('continue_run') == 1:
-            # The sampler base seeds the start point into the first chain and then overwrites
-            # every chain with adaptive_files/MLE_params.txt, so the start point was accepted
-            # and never used (found with #1013).
-            raise PybnfError(
-                'both start_point and continue_run are set',
-                "This config file declares a start point (start_point / initial_value) and also "
-                "sets 'continue_run = 1'. continue_run starts every chain from the previous "
-                "run's adaptive_files/MLE_params.txt, so the start point would never be used. "
-                "Delete the 'start_point' line(s) and 'initial_value:' field(s) (every sampler "
-                "parameter has a prior, so the field is optional), or remove 'continue_run = 1'.")
-
         self._warn_unbounded_start_points()
 
     def _check_starting_params(self):
@@ -4434,30 +4421,156 @@ class Configuration:
 
         Refusing rather than warning is deliberate and is #559's own preference: a warning
         about a key that has never done anything is indistinguishable from the silence that
-        caused the bug report. The key keeps working unchanged for the six sampler fit_types
-        that do read it.
+        caused the bug report. For the six sampler fit_types that do read it, its values are
+        checked when a fresh run starts (:meth:`check_sampler_run_settings`, #1013).
+        """
+        if not self.config.get('starting_params'):
+            return
+        fit_type = self.config['fit_type']
+        entry = FIT_TYPE_REGISTRY.get(fit_type)
+        if entry is not None and entry.family == 'sampler':
+            return
+        samplers = ' / '.join(sorted(c for c, e in FIT_TYPE_REGISTRY.items()
+                                     if e.family == 'sampler'))
+        raise PybnfError(
+            f"'starting_params' is not read by job_type = {fit_type}",
+            f"This config file sets 'starting_params', but job_type = {fit_type} has never "
+            f"read it -- only the samplers ({samplers}) do. Until now the line was accepted "
+            f"and then silently discarded, so the fit started somewhere else entirely.",
+            "Use the start point instead, which every job_type reads and which is matched by "
+            "NAME rather than by declaration order: one 'start_point = <parameter> <value>' "
+            "line per parameter you want to pin.")
+
+    def check_sampler_run_settings(self):
+        """Refuse sampler settings that cannot give the run the user asked for.
+
+        Called when a fresh run starts (``pybnf.main``), not when a configuration loads, for
+        the reason :meth:`check_trajectory_output_job_type` gives: a configuration is also
+        loaded to read a finished run back (``inference_data.from_pybnf`` reloads the run's
+        archived ``.conf``) and to resume one with ``-r``, and a run made before these
+        refusals existed was valid when it was made. A no-op for every job_type that is not a
+        sampler, whose configuration may carry a sampler key that check_unused_keys already
+        reports as ignored.
+
+        * ``bootstrap`` (#935, #862). No sampler restores its own state for a replicate: mh,
+          pt and am stopped with a TypeError at the first replicate, after the whole main run;
+          dream and p_dream reported a prior draw as each replicate's fit and emptied the main
+          run's samples.txt; hmc has no reset at all.
+        * ``beta`` / ``beta_range`` on a sampler that does not temper (#860). Only
+          ``BETA_READERS`` apply beta; the others sample the beta = 1 posterior whatever it says,
+          and a list of betas still reset their population_size to its length.
+        * A ``max_iterations`` / ``burn_in`` / ``sample_every`` combination under which no
+          iteration records a draw (#921): dream and p_dream checked nothing, so a run with the
+          default burn_in finished "successfully" with an empty samples.txt. For am the window
+          starts after ``burn_in + adaptive``, where its second record (combined_params.txt,
+          read back by a later continue_run) begins.
+        * ``starting_params`` (#1013): one finite, in-box value per free parameter, in
+          declaration order, checked as a start point is; and not beside ``continue_run = 1``,
+          which sets every chain itself. A start point beside ``continue_run = 1`` likewise.
+        """
+        fit_type = self.config['fit_type']
+        entry = FIT_TYPE_REGISTRY.get(fit_type)
+        if entry is None or entry.family != 'sampler':
+            return
+
+        if self.config.get('bootstrap'):
+            raise PybnfError(
+                f"bootstrap is not supported for job_type = {fit_type}",
+                f"This config file sets 'bootstrap = {self.config['bootstrap']}' with the sampler "
+                f"job_type = {fit_type}. No sampler restarts cleanly for a bootstrap replicate: "
+                f"depending on the sampler, the run either stopped with an error after the "
+                f"whole main run, or reported a random draw from the prior as each replicate's "
+                f"fit. A sampler's posterior samples already describe the parameter "
+                f"uncertainty.",
+                "Remove the 'bootstrap' line and use the credible intervals the sampler writes, "
+                "or bootstrap a fit with an optimizer job_type.")
+
+        # Imported here: the samplers package imports this module.
+        from .algorithms.samplers.base import BETA_READERS
+        if fit_type not in BETA_READERS:
+            readers = ' and '.join(sorted(BETA_READERS))
+            if self.config.get('beta_range') is not None:
+                raise PybnfError(
+                    f"'beta_range' is not read by job_type = {fit_type}",
+                    f"This config file sets 'beta_range', but job_type = {fit_type} does not "
+                    f"temper its target: it samples the beta = 1 posterior whatever beta is "
+                    f"set to. Only {readers} read beta.",
+                    "Remove the 'beta_range' line, or use job_type = pt for a tempered ladder.")
+            beta = [float(b) for b in self.config.get('beta') or [1.0]]
+            if beta != [1.0]:
+                values = ' '.join('%g' % b for b in beta)
+                raise PybnfError(
+                    f"'beta' is not read by job_type = {fit_type}",
+                    f"This config file sets 'beta = {values}', but job_type = {fit_type} does "
+                    f"not temper its target: it samples the beta = 1 posterior whatever beta "
+                    f"is set to. Only {readers} read beta"
+                    + (f", and a list of {len(beta)} betas set population_size to {len(beta)}."
+                       if len(beta) > 1 else "."),
+                    "Remove the 'beta' line, or use job_type = mh to sample the tempered "
+                    "posterior.")
+
+        if getattr(entry.cls, 'SAMPLES_AFTER_BURN_IN', False):
+            self._check_sampling_window(fit_type, entry.cls)
+
+        self._check_starting_params_values(fit_type)
+
+        continue_run = self.config.get('continue_run') == 1
+        if continue_run and self.start_point:
+            # The sampler base seeds the start point into the first chain and then overwrites
+            # every chain with adaptive_files/MLE_params.txt, so the start point was accepted
+            # and never used (found with #1013).
+            raise PybnfError(
+                'both start_point and continue_run are set',
+                "This config file declares a start point (start_point / initial_value) and also "
+                "sets 'continue_run = 1'. continue_run starts every chain from the previous "
+                "run's adaptive_files/MLE_params.txt, so the start point would never be used. "
+                "Delete the 'start_point' line(s) and 'initial_value:' field(s) (every sampler "
+                "parameter has a prior, so the field is optional), or remove 'continue_run = 1'.")
+
+    def _check_sampling_window(self, fit_type, algorithm_class):
+        """Refuse a run in which no iteration records a draw (#921), for a sampler that records
+        at iteration ``i`` when ``i > after`` and ``i % sample_every == 0``, up to
+        ``max_iterations``. ``after`` is burn_in, or burn_in + adaptive for am."""
+        max_iterations = self.config['max_iterations']
+        sample_every = self.config['sample_every']
+        label, after = algorithm_class.recording_starts_after(self.config)
+        if sample_every < 1:
+            raise PybnfError(
+                f"sample_every must be at least 1, got {sample_every}",
+                f"job_type = {fit_type} records a draw every 'sample_every' iterations, so "
+                f"'sample_every' must be a positive whole number.")
+        if max_iterations <= after:
+            raise PybnfError(
+                f"max_iterations ({max_iterations}) must be greater than {label} ({after}), "
+                f"otherwise no samples will be collected.",
+                hint=f"job_type = {fit_type} records draws only after the first {label} "
+                     f"iterations, and burn_in defaults to 10000 when the config file does not "
+                     f"set it. Raise max_iterations or lower {label.replace(' + ', ' or ')}.")
+        # The last iteration that is a multiple of sample_every. It records a draw if it is an
+        # iteration at all (>= 1; burn_in may be negative) and comes after the window opens.
+        last_sampled = (max_iterations // sample_every) * sample_every
+        if last_sampled < 1 or last_sampled <= after:
+            raise PybnfError(
+                "no iteration of this run records a sample",
+                f"job_type = {fit_type} records a draw at each iteration after {label} "
+                f"({after}) that is a multiple of sample_every ({sample_every}). No iteration "
+                f"from {max(after + 1, 1)} to max_iterations ({max_iterations}) is a multiple "
+                f"of {sample_every}, so the run would finish with no samples, histograms or "
+                f"credible intervals.",
+                f"Raise max_iterations, or lower {label.replace(' + ', ' or ')} or "
+                f"sample_every.")
+
+    def _check_starting_params_values(self, fit_type):
+        """Check a sampler's ``starting_params`` against the parameters it lands on (#1013).
+
+        The sampler copies the values into every chain by position, in declaration order
+        (samplers/base.py start_run). Before this, an out-of-box value left am stuck outside
+        the box for the whole run, an extra value was dropped and a missing one was an
+        IndexError.
         """
         values = self.config.get('starting_params')
         if not values:
             return
-        fit_type = self.config['fit_type']
-        entry = FIT_TYPE_REGISTRY.get(fit_type)
-        if entry is None or entry.family != 'sampler':
-            samplers = ' / '.join(sorted(c for c, e in FIT_TYPE_REGISTRY.items()
-                                         if e.family == 'sampler'))
-            raise PybnfError(
-                f"'starting_params' is not read by job_type = {fit_type}",
-                f"This config file sets 'starting_params', but job_type = {fit_type} has never "
-                f"read it -- only the samplers ({samplers}) do. Until now the line was accepted "
-                f"and then silently discarded, so the fit started somewhere else entirely.",
-                "Use the start point instead, which every job_type reads and which is matched by "
-                "NAME rather than by declaration order: one 'start_point = <parameter> <value>' "
-                "line per parameter you want to pin.")
-
-        # The sampler copies the values into every chain by position, in declaration order
-        # (samplers/base.py start_run), so each value is checked here against the parameter it
-        # will land on (#1013). Before this, an out-of-box value left am stuck outside the box
-        # for the whole run, an extra value was dropped and a missing one was an IndexError.
         if self.config.get('continue_run') == 1:
             raise PybnfError(
                 "both 'starting_params' and 'continue_run' are set",
@@ -4486,65 +4599,6 @@ class Configuration:
                          "order. samples.txt and sorted_params*.txt sort their columns by "
                          "name, so a row pasted from one of them can put a value on the wrong "
                          "parameter. Check the order, widen the bounds, or correct the value.")
-
-    def _check_sampler_run_settings(self):
-        """Refuse sampler settings that cannot give the run the user asked for.
-
-        * ``bootstrap`` on any sampler (#935, #862). No sampler restores its own state for a
-          replicate: mh, pt and am stopped with a TypeError at the first replicate, after the
-          whole main run; dream and p_dream stopped each replicate after its initial
-          population, so every replicate's "fit" was a prior draw, and the replicate emptied
-          the main run's samples.txt; hmc has no reset at all.
-        * A ``max_iterations`` / ``burn_in`` / ``sample_every`` combination under which no
-          iteration records a draw (#921). mh, pt and am checked only
-          ``max_iterations > burn_in``, each in its own place, and dream and p_dream not at
-          all, so a dream run with the default burn_in finished "successfully" with an empty
-          samples.txt and no histograms or credible intervals.
-        """
-        fit_type = self.config['fit_type']
-        entry = FIT_TYPE_REGISTRY.get(fit_type)
-        if entry is None or entry.family != 'sampler':
-            return
-
-        if self.config.get('bootstrap'):
-            raise PybnfError(
-                f"bootstrap is not supported for job_type = {fit_type}",
-                f"This config file sets 'bootstrap = {self.config['bootstrap']}' with the sampler "
-                f"job_type = {fit_type}. No sampler restarts cleanly for a bootstrap replicate: "
-                f"depending on the sampler, the run either stopped with an error after the "
-                f"whole main run, or reported a random draw from the prior as each replicate's "
-                f"fit. A sampler's posterior samples already describe the parameter "
-                f"uncertainty.",
-                "Remove the 'bootstrap' line and use the credible intervals the sampler writes, "
-                "or bootstrap a fit with an optimizer job_type.")
-
-        if not getattr(entry.cls, 'SAMPLES_AFTER_BURN_IN', False):
-            return
-        max_iterations = self.config['max_iterations']
-        burn_in = self.config['burn_in']
-        sample_every = self.config['sample_every']
-        if sample_every < 1:
-            raise PybnfError(
-                f"sample_every must be at least 1, got {sample_every}",
-                f"job_type = {fit_type} records a draw every 'sample_every' iterations, so "
-                f"'sample_every' must be a positive whole number.")
-        if max_iterations <= burn_in:
-            raise PybnfError(
-                f"max_iterations ({max_iterations}) must be greater than burn_in ({burn_in}), "
-                f"otherwise no samples will be collected.",
-                hint=f"job_type = {fit_type} records draws only after the first 'burn_in' "
-                     f"iterations, and burn_in defaults to 10000 when the config file does not "
-                     f"set it. Raise max_iterations or lower burn_in.")
-        last_sampled = (max_iterations // sample_every) * sample_every
-        if last_sampled <= burn_in:
-            raise PybnfError(
-                "no iteration of this run records a sample",
-                f"job_type = {fit_type} records a draw at each iteration after burn_in "
-                f"({burn_in}) that is a multiple of sample_every ({sample_every}). No "
-                f"iteration from {burn_in + 1} to max_iterations ({max_iterations}) is a "
-                f"multiple of {sample_every}, so the run would finish with no samples, "
-                f"histograms or credible intervals.",
-                "Raise max_iterations, or lower burn_in or sample_every.")
 
     def _warn_unbounded_start_points(self):
         """Warn once for start points that no declared box can validate (#583 item 3, #559 §2).

@@ -2728,7 +2728,7 @@ For all Bayesian algorithms
   
   For ``sa``, should typically be set to a single, small value which will increase over the course of the fitting run. 
 
-  Only ``mh``, ``pt`` and ``sa`` read ``beta``. ``am``, ``dream``, ``p_dream`` and ``hmc`` always sample the beta = 1 posterior, so they refuse a ``beta`` other than 1.
+  Only ``mh``, ``pt`` and ``sa`` read ``beta``. ``am``, ``dream``, ``p_dream`` and ``hmc`` always sample the beta = 1 posterior, so a run of one of them is refused if ``beta`` is anything but a single 1.
   
   Default: 1
   
@@ -2755,9 +2755,9 @@ For all Bayesian algorithms except ``sa``
   the :math:`\hat{R}` / ESS diagnostics read -- see ``diagnostics_every``.
 
   A draw is recorded at each iteration after ``burn_in`` that is a multiple of ``sample_every``,
-  up to ``max_iterations``. A configuration under which no iteration records a draw is refused
-  when it loads -- for example ``max_iterations = 400`` with ``burn_in`` left at its default of
-  10000. (``hmc`` does not read ``burn_in``.)
+  up to ``max_iterations``. A run under which no iteration records a draw is refused when it
+  starts -- for example ``max_iterations = 400`` with ``burn_in`` left at its default of 10000.
+  For ``am`` the window opens after ``burn_in + adaptive``. (``hmc`` does not read ``burn_in``.)
   
   Default: 10000
   
@@ -2981,7 +2981,7 @@ For Adaptive MCMC
   ``start_point`` pins only the first chain and the others start from independent draws, while
   ``starting_params`` sets every chain.
 
-  The values are checked when the configuration loads. A line with more or fewer values than
+  The values are checked when a run starts. A line with more or fewer values than
   there are free parameters is refused, as is a value outside its parameter's box, a value that is
   not finite, and a value of 0 or less for a log-scaled parameter. ``starting_params`` together
   with ``continue_run = 1`` is refused, because ``continue_run`` sets every chain itself.

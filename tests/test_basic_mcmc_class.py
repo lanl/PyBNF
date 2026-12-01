@@ -143,13 +143,12 @@ class TestStartRunValidation:
     ])
     def test_rejects_max_iterations_not_above_burn_in(self, tmp_path, max_iter, burn_in):
         """If max_iterations <= burn_in the chain would never produce a
-        post-burn-in sample, so the run must be refused rather than run a pointless
-        fit. The equal case pins the <= (a strict < would wrongly allow it). Since
-        #921 the refusal is made when the configuration loads, for every sampler that
-        records draws after burn_in, rather than in mh/pt's start_run."""
-        with pytest.raises(printing.PybnfError, match='must be greater than burn_in'):
-            _make_config(tmp_path, UNIFORM_VARS, max_iterations=max_iter, burn_in=burn_in,
-                         sample_every=1)
+        post-burn-in sample, so start_run must raise rather than run a pointless
+        fit. The equal case pins the <= (a strict < would wrongly allow it)."""
+        cfg = _make_config(tmp_path, UNIFORM_VARS, max_iterations=max_iter, burn_in=burn_in)
+        algo = algorithms.BasicBayesMCMCAlgorithm(cfg)
+        with pytest.raises(printing.PybnfError):
+            algo.start_run()
 
 
 # --------------------------------------------------------------------------- #

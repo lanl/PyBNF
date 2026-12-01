@@ -1,4 +1,9 @@
-"""Sampler settings that ran to a wrong or empty result, now refused when the configuration loads.
+"""Sampler settings that ran to a wrong or empty result, now refused when a fresh run starts.
+
+The refusals are made by ``Configuration.check_sampler_run_settings``, which ``pybnf.main``
+calls when a fresh run starts, not when a configuration loads: a configuration is also loaded to
+read a finished run back and to resume one, and a run made before these refusals was valid when
+it was made (the precedent is ``check_trajectory_output_job_type``, #990).
 
 * #921 -- a ``max_iterations`` / ``burn_in`` / ``sample_every`` combination under which no
   iteration records a draw. dream and p_dream never checked it, so a run with the default
@@ -43,9 +48,17 @@ def _lines(job_type, *extra, window=True):
     return _HEAD + ['job_type = %s' % job_type] + (_WINDOW if window else []) + list(extra)
 
 
-def _load(tmp_path, monkeypatch, lines):
+def _configuration(tmp_path, monkeypatch, lines):
+    """The configuration as a read-back or a resume loads it: no fresh-run checks."""
     monkeypatch.chdir(tmp_path)
     return config.Configuration(parse.ploop(('\n'.join(lines) + '\n').splitlines(keepends=True)))
+
+
+def _load(tmp_path, monkeypatch, lines):
+    """The configuration as a fresh run takes it: loaded, then checked."""
+    conf = _configuration(tmp_path, monkeypatch, lines)
+    conf.check_sampler_run_settings()
+    return conf
 
 
 def _refusal(tmp_path, monkeypatch, lines):
@@ -75,22 +88,27 @@ def test_the_sampler_sets_are_the_registry_family():
 
 @pytest.mark.parametrize('job_type', BURN_IN_SAMPLERS)
 def test_max_iterations_not_above_burn_in_is_refused(tmp_path, monkeypatch, job_type):
-    """The issue's case: max_iterations = 400 and no burn_in line, so burn_in is 10000."""
+    """The issue's case: max_iterations = 400 and no burn_in line, so burn_in is 10000. am's
+    window opens after burn_in + adaptive, and adaptive also defaults to 10000."""
     error = _refusal(tmp_path, monkeypatch, _lines(job_type, 'max_iterations = 400',
                                                    'sample_every = 2', window=False))
-    assert error.log_message == ('max_iterations (400) must be greater than burn_in (10000), '
-                                 'otherwise no samples will be collected.')
+    opens = 'burn_in + adaptive (20000)' if job_type == 'am' else 'burn_in (10000)'
+    assert error.log_message == ('max_iterations (400) must be greater than %s, '
+                                 'otherwise no samples will be collected.' % opens)
     assert 'burn_in defaults to 10000' in error.message
 
 
 @pytest.mark.parametrize('job_type', BURN_IN_SAMPLERS)
 def test_a_window_with_no_multiple_of_sample_every_is_refused(tmp_path, monkeypatch, job_type):
-    """max_iterations > burn_in is not enough: iterations 401..450 hold no multiple of 100."""
+    """max_iterations > burn_in is not enough: iterations 401..450 (406..450 for am, whose window
+    opens after burn_in + adaptive = 405) hold no multiple of 100."""
     error = _refusal(tmp_path, monkeypatch, _lines(
         job_type, 'max_iterations = 450', 'burn_in = 400', 'adaptive = 5',
         'sample_every = 100', window=False))
     assert error.log_message == 'no iteration of this run records a sample'
-    assert 'No iteration from 401 to max_iterations (450) is a multiple of 100' in error.message
+    first = 406 if job_type == 'am' else 401
+    assert ('No iteration from %d to max_iterations (450) is a multiple of 100' % first
+            in error.message)
 
 
 @pytest.mark.parametrize('job_type', BURN_IN_SAMPLERS)
@@ -318,3 +336,86 @@ def test_an_unseeded_sampler_still_says_sampled(tmp_path, monkeypatch):
     path = tmp_path / 'out' / 'Results' / 'start_point.txt'
     assert {source for _, source in _start_point_rows(path).values()} == {'sampled'}
     assert 'starts_pinned\t0' in path.read_text()
+
+
+# =============================================================================================
+# Review round 1
+# =============================================================================================
+
+# One conf per refusal. Each must still LOAD (a finished run's archived conf is reloaded to read
+# it back, and -r reloads it to resume), and be refused only when a fresh run starts.
+_REFUSED_AT_RUN_START = {
+    'bootstrap': _lines('mh', 'bootstrap = 2'),
+    'beta': _lines('am', 'beta = 0.25'),
+    'beta_range': _lines('dream', 'beta_range = 0.5 1'),
+    'window': _lines('dream', 'max_iterations = 400', window=False),
+    'starting_params beside continue_run': _sp_lines('am', 'starting_params = 7 70 3',
+                                                     'continue_run = 1'),
+    'starting_params count': _sp_lines('am', 'starting_params = 7 70 3 99'),
+}
+
+
+@pytest.mark.petab
+@pytest.mark.parametrize('case', sorted(_REFUSED_AT_RUN_START))
+def test_a_refused_conf_still_loads_for_read_back_and_resume(tmp_path, monkeypatch, case):
+    conf = _configuration(tmp_path, monkeypatch, _REFUSED_AT_RUN_START[case])
+    with pytest.raises(printing.PybnfError):
+        conf.check_sampler_run_settings()
+
+
+def test_a_fresh_cli_run_is_refused_before_its_output_directory_is_made(tmp_path, monkeypatch):
+    """The refusal is wired into pybnf.main: #921's own dream conf stops with exit 1, and the
+    output directory is never made."""
+    from . import lwf_harness as L
+    (tmp_path / 'dream.conf').write_text('\n'.join(
+        _lines('dream', 'max_iterations = 400', 'sample_every = 2', window=False)) + '\n')
+    assert L.run_main(monkeypatch, tmp_path, tmp_path / 'dream.conf') == 1
+    assert not (tmp_path / 'out').exists()
+
+
+@pytest.mark.parametrize('job_type', ['de', 'pso'])
+def test_a_stray_continue_run_on_an_optimizer_keeps_its_start_point(tmp_path, monkeypatch,
+                                                                    job_type):
+    """continue_run is a sampler key; an optimizer reports it unused and does read its start
+    point, so the start point + continue_run refusal does not apply (review F1)."""
+    conf = _load(tmp_path, monkeypatch, _HEAD + ['job_type = %s' % job_type,
+                                                 'max_iterations = 5', 'continue_run = 1',
+                                                 'start_point = g1 1.5'])
+    assert conf.start_point == {'g1': 1.5}
+
+
+def test_am_needs_a_draw_after_burn_in_plus_adaptive(tmp_path, monkeypatch):
+    """am's combined_params.txt keeps iterations after burn_in + adaptive = 35. Iterations 36..38
+    hold no multiple of 10, so the run is refused (review F4); 36..40 hold 40."""
+    error = _refusal(tmp_path, monkeypatch, _lines('am', 'max_iterations = 38', 'burn_in = 20',
+                                                   'adaptive = 15', 'sample_every = 10',
+                                                   window=False))
+    assert error.log_message == 'no iteration of this run records a sample'
+    assert 'after burn_in + adaptive (35)' in error.message
+    error = _refusal(tmp_path, monkeypatch, _lines('am', 'max_iterations = 35', 'burn_in = 20',
+                                                   'adaptive = 15', 'sample_every = 1',
+                                                   window=False))
+    assert error.log_message == ('max_iterations (35) must be greater than burn_in + adaptive '
+                                 '(35), otherwise no samples will be collected.')
+    _load(tmp_path, monkeypatch, _lines('am', 'max_iterations = 40', 'burn_in = 20',
+                                        'adaptive = 15', 'sample_every = 10', window=False))
+
+
+@pytest.mark.parametrize('job_type', ['dream', 'mh'])
+def test_a_negative_burn_in_cannot_count_iteration_zero(tmp_path, monkeypatch, job_type):
+    """Iterations run from 1, so with max_iterations = 5 and sample_every = 10 nothing is
+    recorded, whatever burn_in is (review F3)."""
+    error = _refusal(tmp_path, monkeypatch, _lines(job_type, 'max_iterations = 5',
+                                                   'burn_in = -1', 'sample_every = 10',
+                                                   window=False))
+    assert 'No iteration from 1 to max_iterations (5)' in error.message
+
+
+@pytest.mark.parametrize('job_type', NON_TEMPERING)
+def test_a_list_of_ones_is_refused_because_it_sets_population_size(tmp_path, monkeypatch,
+                                                                   job_type):
+    """beta = 1 1 1 is the beta = 1 posterior, but the list still set population_size to 3
+    (review F5)."""
+    error = _refusal(tmp_path, monkeypatch, _lines(job_type, 'beta = 1 1 1'))
+    assert "'beta = 1 1 1'" in error.message
+    assert 'a list of 3 betas set population_size to 3' in error.message

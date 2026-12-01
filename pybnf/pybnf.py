@@ -701,9 +701,11 @@ def main():
             alg, pending, config = _load_resumed_algorithm(continue_file, cmdline_args)
             _apply_cluster_flags(config, cmdline_args)
         else:
-            # Fresh run: refuse what this job type cannot write before touching the output
-            # directory, then prepare the output directory tree and build the algorithm.
+            # Fresh run: refuse what this job type cannot write, and sampler settings that
+            # cannot give the run asked for (#860, #921, #935, #1013), before touching the
+            # output directory, then prepare the output directory tree and build the algorithm.
             config.check_trajectory_output_job_type()
+            config.check_sampler_run_settings()
             _prepare_run_directories(config, cmdline_args)
             pending = None
             _apply_cluster_flags(config, cmdline_args)

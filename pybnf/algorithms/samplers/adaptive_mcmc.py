@@ -203,6 +203,14 @@ class Adaptive_MCMC(BayesianAlgorithm):
     #: #990), resolved on first use for a run resumed from a backup made before it existed.
     trajectory_suffixes = None
 
+    @classmethod
+    def recording_starts_after(cls, conf):
+        """am records into samples.txt after burn_in, but its second record of the draws,
+        Runs/combined_params.txt (copied to adaptive_files/ and read back by a later
+        continue_run with calculate_covari), keeps only iterations after burn_in + adaptive.
+        A run must put a draw into both, so the window starts at the later of the two."""
+        return 'burn_in + adaptive', conf['burn_in'] + conf['adaptive']
+
     def __init__(self, config):  # expdata, objective, priorfile, gamma=0.1):
         super().__init__(config)
         self.adaptive = self.config.config['adaptive']
