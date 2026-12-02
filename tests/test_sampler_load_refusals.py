@@ -429,7 +429,7 @@ def test_a_list_of_ones_is_refused_because_it_sets_population_size(tmp_path, mon
     (review F5)."""
     error = _refusal(tmp_path, monkeypatch, _lines(job_type, 'beta = 1 1 1'))
     assert "'beta = 1 1 1'" in error.message
-    assert 'a list of 3 betas set population_size to 3' in error.message
+    assert 'a list of 3 betas would set population_size to 3' in error.message
 
 
 # =============================================================================================
@@ -587,3 +587,9 @@ def test_a_resumed_run_refused_at_its_bootstrap_keeps_its_finished_files(tmp_pat
     assert (results / 'credible95.0_final.txt').exists()
     assert not [p.name for p in results.rglob('*_end*')]
     assert not (tmp_path / 'out' / 'Results-boot0').exists()
+    # The refused phase is recorded, as a skipped refine is (review 7).
+    import json
+    phases = json.loads((results / 'method_chain.json').read_text())['phases']
+    assert [(p['phase'], p['status']) for p in phases] == [('fit', 'completed'),
+                                                          ('bootstrap', 'skipped')]
+    assert phases[1]['reason'] == 'bootstrap is not supported for a sampler'

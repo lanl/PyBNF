@@ -4536,7 +4536,7 @@ class Configuration:
             raise PybnfError(
                 f"bootstrap is not supported for job_type = {fit_type}",
                 (f"The run being resumed was started with {setting}. Its fit is complete and "
-                 f"written, and no bootstrap replicate is run: " if resumed else
+                 f"written, and no bootstrap replicate is run. " if resumed else
                  f"This config file sets {setting} with the sampler job_type = {fit_type}. ")
                 + "No sampler restarts cleanly for a bootstrap replicate: depending on the "
                   "sampler, the run either stopped with an error after the whole main run, or "
@@ -4576,8 +4576,8 @@ class Configuration:
                 f"{source} 'beta = {values}', but job_type = {fit_type} does "
                 f"not temper its target: it samples the beta = 1 posterior whatever beta "
                 f"is set to. Only {readers} read beta"
-                + (f", and a list of {len(beta)} betas set population_size to {len(beta)}."
-                   if len(beta) > 1 else "."),
+                + (f", and a list of {len(beta)} betas {'set' if resumed else 'would set'} "
+                   f"population_size to {len(beta)}." if len(beta) > 1 else "."),
                 resume_hint if resumed else
                 "Remove the 'beta' line, or use job_type = pt, which tempers by beta (mh does "
                 "too, but is deprecated)." if len(beta) == 1 else

@@ -233,6 +233,14 @@ def _load_resumed_algorithm(continue_file, cmdline_args):
     else:
         print0('Resuming a fitting run')
 
+    # What would make the rest of a resumed sampler run wrong or empty is refused here, with the
+    # max_iterations -r N gives it (#860, #921); how it started is not rechecked. Before
+    # add_iterations, because mh and pt restart their finished chains there, which records a
+    # draw: a refusal after it came with samples.txt already changed (review 7). A backup made
+    # during the refine holds the refiner, whose sampling is over, so it is not checked.
+    if not alg.refine:
+        config.check_sampler_run_settings(
+            resumed=True, max_iterations=alg.max_iterations + (cmdline_args.resume or 0))
     alg.add_iterations(cmdline_args.resume)
     alg.prepare_resume()
     if isinstance(alg, algs.SimplexAlgorithm):
@@ -694,15 +702,9 @@ def main():
         continue_file = _resolve_continue_file(config, cmdline_args)
         if continue_file:
             # Restart the loaded algorithm
+            # _load_resumed_algorithm refuses a resume that cannot give the run asked for. alg
+            # is bound only once it returns, so a refused resume runs no cleanup into the run.
             resumed, pending, config = _load_resumed_algorithm(continue_file, cmdline_args)
-            # What would make the rest of a resumed sampler run wrong or empty is refused here,
-            # with the max_iterations -r N gives it (#860, #921); how it started is not
-            # rechecked. A backup made during the refine holds the refiner, whose sampling is
-            # over, so there is nothing of the sampler's left to check. alg is bound only after
-            # the check, so a refused resume does not run cleanup into the run it refused.
-            if not resumed.refine:
-                config.check_sampler_run_settings(resumed=True,
-                                                  max_iterations=resumed.max_iterations)
             alg = resumed
             # Made only once the resume is accepted, so a refused one leaves the run as it was.
             os.makedirs(alg.sim_dir, exist_ok=True)
@@ -804,6 +806,11 @@ def main():
             try:
                 config.check_bootstrap_supported(resumed=bool(continue_file))
             except PybnfError:
+                # Recorded, as a skipped refine is, so the record says what did not run.
+                _record_phase(alg, 'bootstrap', config.config['fit_type'], method_chain.SKIPPED,
+                              reason='bootstrap is not supported for a sampler',
+                              extra={'replicates_requested': config.config['bootstrap'],
+                                     'replicates_completed': 0})
                 # The fit (and any refine) is complete and written; cleanup() is for a run that
                 # did not finish, and would only add _end copies of it.
                 alg = None

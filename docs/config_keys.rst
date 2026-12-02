@@ -2765,8 +2765,8 @@ For all Bayesian algorithms except ``sa``
   ``am`` also keeps a second record of its draws, ``Results/A_MCMC/Runs/combined_params.txt``
   (read back by a later ``continue_run``), which takes only the iterations after
   ``burn_in + adaptive``; a run must give that record a draw too. A run resumed with ``-r`` is
-  checked again with the ``max_iterations`` it resumes with; a refused resume can be continued
-  with ``-r N``, which adds iterations. ``burn_in`` (and, for ``am``, ``adaptive``) must be 0 or
+  checked again with the ``max_iterations`` it resumes with; a resume refused for having too few
+  iterations can be continued with ``-r N``, which adds them. ``burn_in`` (and, for ``am``, ``adaptive``) must be 0 or
   more. A run that stops early with no recorded draw, for example on ``wall_time_fit``, ends with
   an error. (``hmc`` does not read ``burn_in``.)
   
@@ -3087,6 +3087,8 @@ For DREAM
   generation). Multiple tries per generation raise the per-generation acceptance rate and help
   parameter-rich or strongly correlated posteriors mix. Composes with the ``de`` and ``whitened``
   proposals and with the snooker update; ``proposal = kalman`` requires ``n_try = 1``. Default: ``1``
+
+``rhat_threshold = float``
   If set to a positive value, the algorithm stops automatically once all parameters have
   :math:`\hat{R}` below this threshold. It is checked only once the run has recorded a draw
   (for ``am``, once a draw has also reached ``combined_params.txt``), so a stop never leaves
