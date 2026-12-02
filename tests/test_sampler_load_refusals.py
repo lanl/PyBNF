@@ -566,3 +566,24 @@ def test_the_beta_hint_does_not_send_a_ladder_to_mh(tmp_path, monkeypatch, beta,
     """mh pools the draws of several betas, and is deprecated, so both point at pt (review 6)."""
     error = _refusal(tmp_path, monkeypatch, _lines('dream', 'beta = %s' % beta))
     assert hint in error.message
+
+
+# =============================================================================================
+# Review round 6
+# =============================================================================================
+
+def test_a_resumed_run_refused_at_its_bootstrap_keeps_its_finished_files(tmp_path, monkeypatch,
+                                                                         capsys):
+    """A run started with bootstrap before #935 and resumed with -r finishes its fit, then is
+    refused before the first replicate. The fit is complete and written, so the error exit
+    must not run cleanup(), which would add _end copies of it (review 6)."""
+    resume = _backup_of_an_unchecked_run(tmp_path, monkeypatch, _lines('dream', 'bootstrap = 1'))
+    assert resume() == 1
+    said = capsys.readouterr().out
+    assert 'The run being resumed was started with' in said
+    results = tmp_path / 'out' / 'Results'
+    rows = [line for line in open(results / 'samples.txt') if not line.startswith('#')]
+    assert len(rows) == 4 * 20                                    # iterations 21..40, 4 chains
+    assert (results / 'credible95.0_final.txt').exists()
+    assert not [p.name for p in results.rglob('*_end*')]
+    assert not (tmp_path / 'out' / 'Results-boot0').exists()
