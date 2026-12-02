@@ -644,11 +644,16 @@ class SummationObjective(ObjectiveFunction):
         if np.isposinf(target):
             return sim_data.data.shape[0] - 1
         if self.rounding == 0:
-            # Find the row number of sim_data column 0 that is almost equal to exp_data[rownum, 0]
-            sim_row = np.argmax(np.isclose(sim_data[indvar], target, atol=0.))
-            # If no such row existed, sim_row comes out as 0; check for that and error if it happened
-            if sim_row == 0 and not np.isclose(sim_data[indvar][0], target, atol=0.):
+            # The row of sim_data whose independent variable is almost equal to the datum's,
+            # and of several such, the nearest. The tolerance is numpy's default rtol, relative
+            # to the value, so on a late time base (t ~ 1e4 sampled every 0.1) the row before a
+            # datum's own is also "close"; taking the first close row scored every datum against
+            # the row before it, and every fit type reported a wrong best fit with no message.
+            times = np.asarray(sim_data[indvar], dtype=float)
+            close = np.flatnonzero(np.isclose(times, target, atol=0.))
+            if close.size == 0:
                 raise PybnfError(f'Experimental data includes {indvar}={target}, but that {indvar} is not in the simulation output. ')
+            sim_row = int(close[np.argmin(np.abs(times[close] - target))])
         elif self.rounding == 1:
             # Take the closest row to the exp data
             sim_row = np.argmin(abs(sim_data[indvar] - target))

@@ -5,3 +5,4 @@
   unsegmented rung, leaving the start point's score as the reported fit, exit status 0. A knot
   that close to a measurement is now placed on it; a rung that cannot be evaluated is reported
   and the ladder goes on; and a run that never evaluated its fit is refused.
+  A start that already meets `min_objective` is reported, not refused.

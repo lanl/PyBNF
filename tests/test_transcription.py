@@ -1681,6 +1681,17 @@ class TestUnevaluableStages:
 
         failed = ladder(_Unevaluable)
         assert failed.best is not None            # the start point did certify
-        with pytest.raises(PybnfError, match='certified no fit'):
+        with pytest.raises(PybnfError, match='certified no fit: no start evaluated its fit'):
             run(failed)
         assert run(ladder(ShootingProblem), failed) is None
+
+        # A certified score of its own below min_objective is the stop every fit type makes,
+        # and is reported, not refused; one above it is still refused.
+        def run_with(floor, *results):
+            alg = types.SimpleNamespace(homotopies=list(results), _budget_spent=lambda: False,
+                                        config=types.SimpleNamespace(config={
+                                            'fit_type': 'ms', 'min_objective': floor}))
+            return MS._refuse_no_certified_fit(alg, [])
+        assert run_with(failed.best_score * 1.01, failed) is None
+        with pytest.raises(PybnfError, match='certified no fit'):
+            run_with(failed.best_score * 0.99, failed)

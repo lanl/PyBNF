@@ -266,10 +266,10 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
         if outer.stop_reason == 'inner_failed':
             # This stage could not be evaluated where it stopped. The stages after it are other
             # transcriptions of the same fit (a segment ladder's last has no knots at all), so
-            # the ladder goes on, as past a skipped stage: from the best point this stage
-            # certified, else the point it started from, with nothing carried from the point
-            # that failed. Ending here used to report a start point as the fit when only the
-            # segmented stages could not be evaluated.
+            # the ladder goes on, as past a skipped stage: from the reported parameters of the
+            # best point this stage certified, else the point it started from, built afresh
+            # (no auxiliary variable is carried from this stage). Ending here used to report a
+            # start point as the fit when only the segmented stages could not be evaluated.
             if outer.best is not None:
                 reported = np.asarray(outer.best.reported, dtype=float).reshape(-1)
             previous_problem = None

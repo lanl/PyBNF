@@ -451,21 +451,31 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         every rung failed to evaluate may still hold a certified score, of the point it
         started from (its certificate needs no sensitivities); that point is not a fit, and
         reporting it as one was the same failure with a number attached. A run the wall-time
-        budget stopped is not refused here: it reports the budget.
+        budget stopped is not refused here: it reports the budget. Nor is one a certified score
+        of its own stopped at ``min_objective``: the run met the stop every fit type makes, and
+        reports that point as they would.
         """
         if not self.homotopies or self._budget_spent():
             return
         if any(result.best is not None and _evaluated(result) for result in self.homotopies):
             return
+        floor = self.config.config.get('min_objective', -np.inf)
+        if any(result.best is not None and result.best_score < floor
+               for result in self.homotopies):
+            return
+        held = any(result.best is not None for result in self.homotopies)
         failures = []
         for spec in specs:
             if spec.backend.last_failure and spec.backend.last_failure not in failures:
                 failures.append(spec.backend.last_failure)
         who = _who(self.config)
         raise PybnfError(
-            '%s certified no fit: no start reached a point whose ordinary single-shoot '
-            'simulation could be scored. %s.%s'
-            % (who, ' '.join('Start %i: %s.' % (i + 1, result.summary())
+            '%s certified no fit: %s. %s.%s'
+            % (who, ('no start evaluated its fit at any point, so the only scores it holds are '
+                     'of the points its starts began from')
+               if held else ('no start reached a point whose ordinary single-shoot simulation '
+                             'could be scored'),
+               ' '.join('Start %i: %s.' % (i + 1, result.summary())
                              for i, result in enumerate(self.homotopies)).rstrip('.'),
                (' The last segment simulation that failed reported: %s'
                 % '; '.join(failures)) if failures else ''),

@@ -1284,3 +1284,41 @@ def test_no_segment_starts_a_rounding_error_before_its_first_output(placement):
                 for segment in range(m):
                     pts, _rows = grid.sample_times(segment)
                     assert np.min(np.diff(pts)) > 1e-6 * span, (step, n, m, segment, pts)
+
+
+# ---------------------------------------------------------------------------
+# Every fit type: a datum is scored against its own row, at any time base
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('t0', [0.0, 1e3, 1e4, 1e5, 1e6, 2e7])
+def test_each_datum_is_scored_against_its_own_simulated_row(t0):
+    """Simulated rows every 0.1 from ``t0``, data at the same times. The objective's row match
+    is shared by every fit type, the gradient assembly and the pointwise likelihood. Its
+    tolerance is relative to the time, so from ``t0 = 1e4`` the row before a datum's own is
+    also within it, and the first such row was taken: at 1e4 the rows were
+    [0, 0, 1, ..., 11], at 1e5 eleven data read row 0, and every fit reported a wrong best fit.
+    The oracle is the index: datum i is row i, and the sum of squares (PyBNF's ``sos``,
+    with no factor of 1/2) is numpy's over the pairs."""
+    from pybnf.objective import SumOfSquaresObjective
+    n = 13
+    times = t0 + 0.1 * np.arange(n)
+    simulated = np.exp(-3.0 * (times - t0))
+    measured = simulated + 0.01 * np.cos(np.arange(n))
+    sim = Data.from_columns(np.column_stack([times, simulated]), ['time', 'Atot'])
+    exp = Data.from_columns(np.column_stack([times, measured]), ['time', 'Atot'])
+    objective = SumOfSquaresObjective()
+    rows = [objective._sim_row_for(sim, exp, 'time', i) for i in range(n)]
+    assert rows == list(range(n))
+    assert objective.evaluate(sim, exp) == pytest.approx(
+        np.sum((simulated - measured) ** 2), rel=1e-12)
+
+
+def test_a_datum_no_row_is_near_is_still_refused():
+    """The nearest row is taken only among those within the tolerance; a datum none is near
+    (2.05 on a grid of whole numbers) is refused as before, not paired with a neighbour."""
+    from pybnf.objective import SumOfSquaresObjective
+    times = np.arange(5.0)
+    sim = Data.from_columns(np.column_stack([times, times]), ['time', 'Atot'])
+    exp = Data.from_columns(np.array([[2.05, 1.0]]), ['time', 'Atot'])
+    with pytest.raises(PybnfError, match=r'time=2\.05'):
+        SumOfSquaresObjective()._sim_row_for(sim, exp, 'time', 0)
