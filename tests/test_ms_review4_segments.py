@@ -42,6 +42,7 @@ from pybnf._bngsim_caps import BNGSIM_HAS_OUTPUT_SENS
 from pybnf.parse import ploop
 from pybnf.shooting import problem as shooting_problem
 from pybnf.shooting import seed_stage
+from pybnf.shooting.problem import _knot_value
 from pybnf.transcription import StageSkipped
 
 from . import recovery_harness as H
@@ -224,14 +225,15 @@ def test_a_rung_skipped_mid_ladder_leaves_the_point_and_the_bookkeeping_alone(tm
     alg, specs = _ms_specs(conf)
     built = coarsening_stages(specs, (8, 4, 2, 1), alg.objective, alg.variables,
                               alg._pset_from_u)
-    offered, starts, certified = {}, {}, []
+    offered, starts, certified, problems = {}, {}, [], {}
 
     def recording(name, build, skip=False):
         def stage(reported):
             offered[name] = np.array(reported, copy=True)
             if skip:
                 raise StageSkipped(name, 'skipped by the test')
-            return build(reported)
+            problems[name] = build(reported)
+            return problems[name]
         return stage
 
     inner = GaussNewtonSolver(max_iterations=50)
@@ -256,9 +258,13 @@ def test_a_rung_skipped_mid_ladder_leaves_the_point_and_the_bookkeeping_alone(tm
     assert np.array_equal(offered['m=4'], left_at)
     assert np.array_equal(offered['m=2'], offered['m=4'])
     assert [block.name for block in second.layout.blocks] == ['tc@1/2']
-    assert np.array_equal(
-        second.layout.internal_of(starts[second.layout.size], 'tc@1/2'),
-        first.layout.internal_of(first.outer.final_point, 'tc@1/2'))
+    # The knot carries the state it held: each rung's coordinate is offset by its own scale,
+    # so the coordinates differ and the states they decode to agree to rounding.
+    key = specs[0].key
+    assert _knot_value(second.layout.internal_of(starts[second.layout.size], 'tc@1/2'),
+                       problems['m=2']._offsets[key]) == pytest.approx(
+        _knot_value(first.layout.internal_of(first.outer.final_point, 'tc@1/2'),
+                    problems['m=8']._offsets[key]), rel=1e-12, abs=0.0)
 
     assert result.stop_reason == 'completed' and result.certified
     assert result.best.certificate.objective == min(certified)

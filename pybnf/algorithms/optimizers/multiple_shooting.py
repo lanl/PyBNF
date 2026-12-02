@@ -383,6 +383,7 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             # pool would keep the interpreter's non-daemon threads alive past the fit.
             self.pool.close()
 
+        self._refuse_no_certified_fit(specs)
         if self._budget_spent():
             self.stop_reason = self._wall_time_stop_reason(self.completed_simulations)
         elif self._reached_min_objective():
@@ -427,6 +428,36 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                 print0('Warning: some of this run\'s scores did not go through the '
                        'ordinary single-shoot path and are not comparable with an '
                        'ordinary fit\'s.')
+
+    def _refuse_no_certified_fit(self, specs):
+        """End the run with the reason when every start ran and none certified a fit.
+
+        A failed segment is scored as a failed point, so a model that fails at every point
+        (its forward sensitivities cannot be computed where it is evaluated, say) left the run
+        with no fit, "Fitting complete", an exit status of 0, and nothing that named why;
+        ``job_type = gntr`` on the same model ends with the simulator's message. A run the
+        wall-time budget stopped is not refused here: it reports the budget.
+        """
+        if not self.homotopies or self._budget_spent():
+            return
+        if any(result.best is not None for result in self.homotopies):
+            return
+        failures = []
+        for spec in specs:
+            if spec.backend.last_failure and spec.backend.last_failure not in failures:
+                failures.append(spec.backend.last_failure)
+        who = _who(self.config)
+        raise PybnfError(
+            '%s certified no fit: no start reached a point whose ordinary single-shoot '
+            'simulation could be scored. %s.%s'
+            % (who, ' '.join('Start %i: %s.' % (i + 1, result.summary())
+                             for i, result in enumerate(self.homotopies)).rstrip('.'),
+               (' The last segment simulation that failed reported: %s'
+                % '; '.join(failures)) if failures else ''),
+            hint='If the model uses discrete events or other non-differentiable constructs '
+                 '(a rate law whose derivative is infinite at a state the model reaches, '
+                 'such as L^h with h < 1 at L = 0), forward sensitivities are unavailable '
+                 'for it, and a gradient-free job_type (e.g. job_type = de) needs none.')
 
     def _reached_min_objective(self):
         """Whether a certified iterate has scored below ``min_objective``, the stop every fit

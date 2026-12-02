@@ -197,7 +197,9 @@ def test_a_knot_that_held_zero_holds_zero_after_it_is_carried_to_a_rung_with_ano
     moved = u_first.copy()
     moved[list(first.layout.names).index('kb')] = kb_next
     second, _fresh = _seed(alg, specs, 2, first.layout.reported_of(moved))
-    carried = first.layout.carry_over(moved, second.layout)
+    # The ladder carries a knot as the state it holds (MultipleShootingProblem.carried_from);
+    # at review time it copied the coordinate (first.layout.carry_over), which is what failed.
+    carried = second.carried_from(first, moved)
     control = next(e for e in second.experiments if e.key[1] == 'ctrl')
 
     held = float(second._knot_state(carried, control, 1)['L()'])

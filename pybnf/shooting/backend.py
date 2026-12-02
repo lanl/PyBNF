@@ -127,6 +127,14 @@ class SegmentBackend(ABC):
     #: :meth:`simulate`.
     n_simulations = 0
 
+    #: The message of the last :class:`SegmentSimulationFailed` a pass or a certification
+    #: caught from this backend, or ``None``. A failed segment is scored as a failed point and
+    #: the search backs off, so the message goes nowhere else; a run that certified no fit at
+    #: all reports it as the reason (one whose sensitivities fail at every point, for a rate
+    #: law whose derivative is infinite at a state the model reaches, used to end with
+    #: "Fitting complete" and no word of why).
+    last_failure = None
+
     def open_lanes(self, pset, n_lanes):
         """Prepare up to ``n_lanes`` independent simulation contexts at ``pset``; return how
         many are actually available (at least 1).

@@ -36,7 +36,8 @@ Multipliers are **not** carried between stages. Coarsening changes the constrain
 different knots, different count, different meaning -- so a multiplier estimated for a
 constraint that no longer exists is not an estimate of anything. Each stage restarts from
 ``lambda = 0`` at ``rho_0``. The auxiliary *variables* do carry over, by name
-(:meth:`~pybnf.transcription.layout.AugmentedLayout.carry_over`), which is where the
+(:meth:`~pybnf.transcription.augmented.TranscriptionProblem.carried_from`, by default
+:meth:`~pybnf.transcription.layout.AugmentedLayout.carry_over`), which is where the
 continuation information actually lives.
 """
 
@@ -218,7 +219,7 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
     shared_best = CertifiedBest()
     results = []
     skipped = []
-    previous_layout = None
+    previous_problem = None
     point = None
     stop_reason = 'completed'
     certified = True
@@ -241,10 +242,10 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
                 % (index, type(problem).__name__))
         layout = problem.layout
 
-        if previous_layout is None:
+        if previous_problem is None:
             start = layout.initial_point(reported)
         else:
-            start = previous_layout.carry_over(point, layout)
+            start = problem.carried_from(previous_problem, point)
 
         loop = AugmentedLagrangian(problem, inner_solver, schedule=schedule,
                                    max_outer=max_outer, shared_best=shared_best,
@@ -258,7 +259,7 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
             on_stage(result)
 
         point = outer.final_point
-        previous_layout = layout
+        previous_problem = problem
         reported = layout.reported_of(point)
 
         if outer.stop_reason in ('stopped', 'inner_failed'):

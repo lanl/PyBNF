@@ -899,3 +899,202 @@ def test_a_species_declared_at_zero_is_scaled_by_what_it_reaches(tmp_path):
     tampered = u.copy()
     tampered[index] = np.log10(100.0 * 10.0 ** u[index])
     assert stage.equality_at(tampered).defect_norm > 1.0
+
+
+# ---------------------------------------------------------------------------
+# A knot carried between rungs is carried as the state it holds
+# ---------------------------------------------------------------------------
+
+@_end_to_end
+@pytest.mark.parametrize('held_a, carried_a', [(1e-8, 'carried'), (-1e-14, 'seeded')])
+def test_a_knot_is_carried_to_the_next_rung_as_the_state_it_holds(tmp_path, held_a, carried_a):
+    """Each rung offsets a knot coordinate by 1e-12 of the scale it is seeded at, so the same
+    coordinate is a different state on two rungs. The four-segment rung is seeded at
+    ``A0 = 1e6`` (A's offset 1e-6) and the two-segment rung at ``A0 = 1e-3`` (1e-15). The four-
+    segment rung's knot at t = 4 is made to hold ``A = held_a``, ``B = 1e-6``; carried into
+    the two-segment rung it must hold the same states. Carried as a coordinate it held A at
+    about 1e-6 (a hundred times 1e-8) and B at 1.5e-6 instead. (An exact 0 carried where the
+    trajectory is 0 on both rungs is the eighth review's zero-ligand test.)
+
+    ``-1e-14`` is a state the second rung's coordinate cannot hold (it is below minus its
+    offset), so that coordinate keeps the second rung's own seed, the closed form's
+    ``A0 e^(-k1 4)``; B is still carried. The second rung's score at the carried point is the
+    closed form of the two segments: the unbroken series from ``A0`` before the knot, and the
+    one restarted from the carried states after it."""
+    H.require_bng2pl()
+    from pybnf.shooting import seed_stage
+    from pybnf.shooting.problem import _knot_coordinate, _knot_value
+    model = _ab_bngl(Path(tmp_path) / 'ab.bngl', 1.0)
+    times = np.arange(0.0, 8.5, 0.5)
+    k1, k2, a0 = 0.5, 0.2, 1e-3
+    measured = _b_of_t(times, 0.6, 0.15, a0)
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+                 'experiment: tc, data: %s' % _exp_file(tmp_path / 'tc.exp', times, measured,
+                                                        'Btot'),
+                 'job_type = ms', 'objective = sos', 'uniform_var = k1 0.05 3',
+                 'uniform_var = k2 0.05 3', 'loguniform_var = A0 1e-6 1e8')
+    alg = H.build(conf, 'ms')
+    alg._setup_gradient_path()
+    specs = alg._build_specs()
+
+    def point(value):
+        values = {'k1': k1, 'k2': k2, 'A0': np.log10(value)}
+        return np.array([values[v.name] for v in alg.variables], dtype=float)
+
+    first = seed_stage(specs, 4, alg.objective, alg.variables, alg._pset_from_u, point(1e6))
+    second = seed_stage(specs, 2, alg.objective, alg.variables, alg._pset_from_u, point(a0))
+    experiment, = second.experiments
+    knot, = experiment.grid.knot_times
+    block, = experiment.grid.block_names
+    assert knot == 4.0 and block in first.layout.block_names
+    names = list(experiment.state_names)
+    key = experiment.key
+    # The offsets are each rung's own: A's scale is A0 at the point each is seeded at.
+    assert first._offsets[key][names.index('A()')] == pytest.approx(1e-12 * 1e6, rel=1e-9)
+    assert second._offsets[key][names.index('A()')] == pytest.approx(1e-12 * a0, rel=1e-9)
+
+    held = {'A()': held_a, 'B()': 1e-6}
+    left = first.layout.initial_point(point(a0))
+    values = np.array([held[name] for name in names])
+    with np.errstate(invalid='ignore'):
+        coordinate = np.log10(values + first._offsets[key])
+    left[first.layout.slice_of(block)] = coordinate
+    # What the first rung holds: 1e-8 to within the 2e-22 its offset of 1e-6 resolves.
+    holds = dict(zip(names, _knot_value(coordinate, first._offsets[key])))
+    assert holds['A()'] == pytest.approx(held_a, rel=1e-6)
+    assert holds['B()'] == pytest.approx(1e-6, rel=1e-12)
+
+    carried = second.carried_from(first, left)
+    state = dict(zip(names, second._knot_state(carried, experiment, 1).values()))
+    a_knot = a0 * np.exp(-k1 * knot)
+    assert state['B()'] == pytest.approx(holds['B()'], rel=1e-12)
+    if carried_a == 'carried':
+        expected_a = held_a
+        assert state['A()'] == pytest.approx(holds['A()'], rel=1e-12)
+    else:
+        expected_a = a_knot
+        seed = second.layout.block(block).initial[names.index('A()')]
+        assert carried[second.layout.slice_of(block)][names.index('A()')] == seed
+        assert seed == pytest.approx(_knot_coordinate(a_knot, second._offsets[key])[
+            names.index('A()')], abs=1e-7)
+        assert state['A()'] == pytest.approx(a_knot, rel=1e-6)
+
+    late = times >= knot
+    tau = times - knot
+    restarted = 1e-6 * np.exp(-k2 * tau) + expected_a * k1 / (k2 - k1) * (
+        np.exp(-k1 * tau) - np.exp(-k2 * tau))
+    b_segmented = np.where(late, restarted, _b_of_t(times, k1, k2, a0))
+    expected = 0.5 * np.sum((b_segmented - measured) ** 2)
+    assert second.objective_at(carried).value == pytest.approx(expected, rel=1e-6)
+
+
+@_end_to_end
+def test_a_rung_after_a_start_twenty_decades_too_large_converges(tmp_path, monkeypatch):
+    """Exponential growth ``X' = k X`` from 1 over ten time units, fitted over
+    ``uniform_var = k 0.1 10``: the default start is the centre, k = 5.05, where X reaches
+    8.5e21. The four-segment rung moves k to the bottom of the box, where X is of order 1.
+    With one offset for the whole ladder (1e-12 of 8.5e21), the two-segment rung seeded there
+    held X(5) only to within 4e-6 and ended "stalled" where it was seeded, at an objective of
+    3.8e4; with its own offset it is feasible at its seed and converges on the fit, as it did
+    before. The fit is scipy's least squares on the closed form."""
+    model = Path(tmp_path) / 'growth.bngl'
+    model.write_text(
+        'begin model\nbegin parameters\n  k 0.5\n  kp 0.3\nend parameters\n'
+        'begin molecule types\n  X()\n  P()\nend molecule types\n'
+        'begin seed species\n  X() 1\n  P() 0\nend seed species\n'
+        'begin observables\n  Molecules Xtot X()\n  Molecules Ptot P()\nend observables\n'
+        'begin reaction rules\n  X() -> X() + X() k\n  X() -> X() + P() kp\n'
+        'end reaction rules\nend model\n')
+    times = np.linspace(0.5, 10.0, 20)
+
+    def closed(k, kp):
+        return np.exp(k * times), kp / k * (np.exp(k * times) - 1.0)
+
+    rng = np.random.default_rng(11)
+    x_true, p_true = closed(0.5, 0.3)
+    sd_x, sd_p = 0.02 * x_true, 0.02 * p_true
+    x = x_true + rng.normal(0.0, 1.0, times.size) * sd_x
+    p = p_true + rng.normal(0.0, 1.0, times.size) * sd_p
+    exp = Path(tmp_path) / 'g.exp'
+    exp.write_text('#\ttime\tXtot\tXtot_SD\tPtot\tPtot_SD\n' + ''.join(
+        '%.15g\t%.15g\t%.15g\t%.15g\t%.15g\n' % row
+        for row in zip(times, x, sd_x, p, sd_p)))
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+                 'job_type = ms', 'objective = chi_sq', 'max_iterations = 30',
+                 'uniform_var = k 0.1 10', 'uniform_var = kp 0.05 2',
+                 'experiment: g, data: %s' % exp)
+
+    def residuals(q):
+        model_x, model_p = closed(q[0], q[1])
+        return np.concatenate([(model_x - x) / sd_x, (model_p - p) / sd_p])
+    oracle = least_squares(residuals, [0.5, 0.3], xtol=1e-15, ftol=1e-15, gtol=1e-15)
+    optimum = 0.5 * np.sum(oracle.fun ** 2)
+
+    alg = _fit(conf, monkeypatch)
+    result, = alg.homotopies
+    stages = {stage.name: stage for stage in result.stages}
+    assert list(stages) == ['m=4', 'm=2', 'm=1']
+    two = stages['m=2'].outer
+    assert two.stop_reason == 'converged', result.trace()
+    assert two.best_score == pytest.approx(optimum, rel=1e-4), result.trace()
+    assert alg.trajectory.best_score() == pytest.approx(optimum, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# A run that certifies no fit says why
+# ---------------------------------------------------------------------------
+
+_ROOT_LAW = """begin model
+begin parameters
+  k  1.0
+end parameters
+begin molecule types
+  L()
+  R()
+  Rp()
+end molecule types
+begin seed species
+  L()  0
+  R()  1
+end seed species
+begin observables
+  Molecules Rptot Rp()
+  Molecules Ltot L()
+end observables
+begin functions
+  act() = k * Ltot^0.5
+end functions
+begin reaction rules
+  R() -> Rp()  act()
+end reaction rules
+end model
+"""
+
+
+@_end_to_end
+@pytest.mark.parametrize('fit', ['ms', 'gntr'])
+def test_a_fit_whose_sensitivities_fail_everywhere_ends_with_the_simulators_reason(
+        tmp_path, monkeypatch, fit):
+    """``k L^0.5`` with ``L = 0``: the rate law is 0, but its derivative in L is infinite, so
+    the forward sensitivities cannot be computed at any parameter point. ``gntr`` ends with
+    the simulator's message. ``ms`` scores each failed segment as a failed point, and used to
+    end with no fit, "Fitting complete" and an exit status of 0, the message dropped; it now
+    ends as gntr does, naming the start and the simulator's reason."""
+    H.require_bng2pl()
+    model = Path(tmp_path) / 'root.bngl'
+    model.write_text(_ROOT_LAW)
+    times = np.linspace(0.0, 4.0, 9)
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
+                 'experiment: tc, data: %s' % _exp_file(tmp_path / 'tc.exp', times,
+                                                        np.zeros(times.size), 'Rptot'),
+                 'job_type = %s' % fit, 'objective = sos', 'uniform_var = k 0.1 10')
+    H.install(monkeypatch)
+    alg = H.build(conf, fit)
+    with pytest.raises(PybnfError) as raised:
+        H.drive(alg)
+    message = str(raised.value)
+    assert 'CVODE' in message or 'sensitivit' in message, message
+    if fit == 'ms':
+        assert 'job_type = ms certified no fit' in message
+        assert 'Start 1:' in message and 'could not be evaluated' in message
+        assert len(alg.trajectory) == 0

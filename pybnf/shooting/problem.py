@@ -94,7 +94,11 @@ STATE_FLOOR = 1e-12
 #: offset a 0 is exact at the seed (``10**log10(c) - c == 0.0``), any value above about 1e-16
 #: of the offset keeps its relative precision, and the chain factor ``d state / d u =
 #: ln(10) * 10**u`` is unchanged. Relative to the scale so the transcription is the same in
-#: any units.
+#: any units, and each rung's own, from the scale it is seeded at: a ladder whose first rung
+#: was seeded where a state reached 8.5e21 and whose next was seeded where it is 1.6 decoded
+#: that state to within 3e-5 (to 0 when the first scale was 4e30), so the rung was not feasible
+#: at its own seed. A coordinate therefore means a different state on two rungs, and the
+#: ladder carries a knot as the state it holds (:meth:`MultipleShootingProblem.carried_from`).
 KNOT_OFFSET = 1e-12
 
 #: Half-width, in decades, of an auxiliary state's box around its own magnitude. Wide
@@ -147,13 +151,6 @@ class ShootingExperiment:
         self.horizon = horizon
         self.placement = str(placement)
         self.knots = tuple(float(t) for t in (knots or ()))
-        #: The knot offsets (:data:`KNOT_OFFSET` of each state's scale) every rung of one
-        #: ladder uses, fixed by its first rung's seeding. A ladder carries a knot from rung to
-        #: rung as its coordinate, so two rungs that decoded it with offsets of their own read
-        #: one coordinate as two states: a 0 carried to a rung whose scale had risen held
-        #: -5e-23, and a Hill law of it was NaN. ``None`` until a ladder seeds its first rung;
-        #: :func:`~pybnf.shooting.driver.run_multiple_shooting` clears it for each start.
-        self.knot_offsets = None
 
     def grid(self, n_segments):
         """This experiment's knots at one segment count."""
@@ -236,18 +233,17 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
     """
 
     def __init__(self, experiments, objective, variables, pset_from_u, blocks, scales,
-                 name=None, pool=None, offsets=None):
+                 name=None, pool=None):
         self.experiments = list(experiments)
         self._pool = pool or SERIAL
         self.objective = objective
         self.variables = list(variables)
         self._pset_from_u = pset_from_u
         self._scales = dict(scales)
-        #: Each experiment's per-state knot offsets: the ladder's (``offsets``, from
-        #: :attr:`ShootingExperiment.knot_offsets`), else :data:`KNOT_OFFSET` of this stage's
-        #: scales for a stage built on its own.
-        self._offsets = {key: np.asarray((offsets or {}).get(key, KNOT_OFFSET * np.asarray(
-            value, dtype=float)), dtype=float) for key, value in self._scales.items()}
+        #: Each experiment's per-state knot offsets: :data:`KNOT_OFFSET` of this stage's own
+        #: scales.
+        self._offsets = {key: KNOT_OFFSET * np.asarray(value, dtype=float)
+                         for key, value in self._scales.items()}
         self._name = name or ('m=%i' % (self.experiments[0].grid.n_segments
                                         if self.experiments else 1))
 
@@ -301,6 +297,36 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
         """The stage in one line: what it added, and where."""
         return '%s -- %s; %s' % (self._name, self._layout.describe(),
                                  '; '.join(e.grid.describe() for e in self.experiments))
+
+    # -- the homotopy step ------------------------------------------------------
+
+    def carried_from(self, previous, point):
+        """Carry ``point``, where the rung before (``previous``) stopped, onto this rung, each
+        knot as the **state** it holds.
+
+        A knot coordinate ``log10(state + c)`` depends on the offset ``c`` its rung took from
+        its own scale (:data:`KNOT_OFFSET`), so the same coordinate is a different state on
+        two rungs: carried as a coordinate, a 0 held by a rung whose scale was below this one's
+        became -5e-23 here. Each carried knot is decoded with the rung before's offsets and
+        encoded with this rung's, so a 0 stays exactly 0 and every other value keeps its
+        precision. A state this rung's coordinate cannot hold (at or below ``-c``), or whose
+        coordinate is outside this rung's box, keeps this rung's own seed, as any out-of-box
+        carried value does
+        (:meth:`~pybnf.transcription.layout.AugmentedLayout.carry_over`).
+        """
+        if not isinstance(previous, MultipleShootingProblem):
+            return super().carried_from(previous, point)
+        source = previous.layout
+        states = {}
+        for experiment in previous.experiments:
+            before = previous._offsets[experiment.key]
+            here = self._offsets[experiment.key]
+            for block_name in experiment.grid.block_names:
+                state = _knot_value(source.internal_of(point, block_name), before)
+                with np.errstate(invalid='ignore', divide='ignore'):
+                    states[block_name] = np.log10(state + here)
+        translated = source.pack(source.reported_of(point), states)
+        return source.carry_over(translated, self._layout)
 
     # -- the segment pass -------------------------------------------------------
 
@@ -599,6 +625,7 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
             try:
                 data = experiment.backend.simulate(pset, times, None)
             except SegmentSimulationFailed as exc:
+                experiment.backend.last_failure = str(exc)
                 return Certificate.reject('the reconstructed trajectory did not '
                                           'simulate (%s)' % exc)
             sim_dict.setdefault(model_name, {})[suffix] = data
@@ -637,14 +664,12 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
     reported = np.asarray(reported, dtype=float).reshape(-1)
     pset = pset_from_u(reported)
     name = name or ('m=%i' % n_segments)
-    staged, blocks, scales, offsets = [], [], {}, {}
+    staged, blocks, scales = [], [], {}
     for spec in specs:
         experiment = SegmentedExperiment(spec, spec.grid(n_segments))
         seeds, magnitude = _seed_knots(experiment, pset)
         scales[experiment.key] = magnitude
-        if spec.knot_offsets is None:
-            spec.knot_offsets = KNOT_OFFSET * magnitude
-        offset = offsets[experiment.key] = spec.knot_offsets
+        offset = KNOT_OFFSET * magnitude
         centre = np.log10(magnitude)
         lower, upper = centre - aux_decades, centre + aux_decades
         for block_name, knot_time, seed in zip(experiment.grid.block_names,
@@ -666,7 +691,7 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
                                         block_upper, initial))
         staged.append(experiment)
     return MultipleShootingProblem(staged, objective, variables, pset_from_u, blocks, scales,
-                                   name=name, pool=pool, offsets=offsets)
+                                   name=name, pool=pool)
 
 
 def _seed_knots(experiment, pset):
