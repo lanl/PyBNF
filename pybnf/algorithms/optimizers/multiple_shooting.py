@@ -1009,8 +1009,9 @@ class MultipleShootingAlgorithm(GradientOptimizer):
 
         The same gates :meth:`_build_specs` applies to the built models -- the scored action
         is a plain ODE time course that starts from the model's own state, an SBML model's
-        state is its species, explicit knots lie inside each horizon, every experiment's knots
-        have a name of their own -- asked of the action lines and the SBML wrapper the
+        state is its species, each experiment's data span a finite time after its start and
+        explicit knots lie inside that horizon, every experiment's knots have a name of their
+        own -- asked of the action lines and the SBML wrapper the
         configuration has already loaded. Under ``refine_method = ms`` the run-time gates are
         reached only once the search before the refine has finished.
         """
@@ -1031,14 +1032,14 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                     sim_params, _mutant = cls._resolve_net_action(None, model, suffix)
                     cls._require_simple_net_action(None, sim_params, suffix, who=who)
                     cls._require_fresh_net_start(None, model, sim_params, suffix, who=who)
-                    _check_knots(exp_data, labels[(str(model.name), str(suffix))],
+                    _check_grid(exp_data, labels[(str(model.name), str(suffix))],
                                  _net_start_time(model, sim_params, suffix), knots)
             elif _is_sbml_path(model):
                 _require_species_only_state(model, who)
                 for suffix, exp_data in by_suffix.items():
                     action, _mutant = cls._resolve_sbml_action(None, model, suffix)
                     cls._require_simple_time_course(None, model, action, suffix, who=who)
-                    _check_knots(exp_data, labels[(str(model.name), str(suffix))], 0.0, knots)
+                    _check_grid(exp_data, labels[(str(model.name), str(suffix))], 0.0, knots)
             else:
                 cls._require_carryable_state(None, model, who=who)
 
@@ -1237,15 +1238,21 @@ def _experiment_labels(keys):
     return labels
 
 
-def _check_knots(exp_data, label, start, knots):
-    """Refuse explicit ``ms_knots`` that do not lie strictly inside this experiment's horizon,
-    by building the grid the finest rung would use, under the experiment's knot name
-    (:func:`_experiment_labels`, which says which model's when two share a suffix)."""
-    if not knots:
-        return
+def _check_grid(exp_data, label, start, knots):
+    """Refuse an experiment multiple shooting cannot cut, by building, from the times and start
+    the run uses (:class:`~pybnf.shooting.problem.ShootingExperiment`), the grids it would.
+
+    The one-segment grid, which every rung's grid checks first: a measurement at a time that
+    is not finite (a steady state at ``inf``), and a horizon that does not end after its start
+    (an experiment measured only at its start time), are refused at every segment count. Then
+    the grid the finest rung would use with explicit ``ms_knots``, which must lie strictly
+    inside the horizon. Each under the experiment's knot name (:func:`_experiment_labels`,
+    which says which model's when two share a suffix)."""
     times = np.asarray(exp_data.data, dtype=float)[:, exp_data.cols[exp_data.indvar]]
-    SegmentGrid(times, len(knots) + 1, label=str(label), start=start, placement=EXPLICIT,
-                knots=knots)
+    SegmentGrid(times, 1, label=str(label), start=start)
+    if knots:
+        SegmentGrid(times, len(knots) + 1, label=str(label), start=start, placement=EXPLICIT,
+                    knots=knots)
 
 
 def _model_as_written(model):

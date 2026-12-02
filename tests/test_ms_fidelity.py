@@ -1369,3 +1369,96 @@ def test_an_equal_time_knot_on_a_measurement_is_placed_on_it_far_from_zero(t0, s
         grid = SegmentGrid(times, m)
         expected = tuple(float(exact[j * n // m]) for j in range(1, m))
         assert grid.knot_times == expected, (t0, step, m)
+
+
+@pytest.mark.parametrize('bad', [np.inf, -np.inf, np.nan], ids=['inf', '-inf', 'nan'])
+@pytest.mark.parametrize('m', [1, 2, 4])
+def test_a_segment_grid_refuses_a_measurement_whose_time_is_not_finite(bad, m):
+    """A segment ends at a finite time, and the horizon is the last measurement. A datum at
+    ``time = inf`` (a steady state) made the horizon inf: the equal-time knots came out NaN
+    (after a numpy warning) and the rung was refused under a message about knot order, and the
+    one-segment rung reached the simulator with an infinite sample time. Each segment count
+    now refuses it by name, with no numpy warning first."""
+    import re
+    import warnings
+    from pybnf.shooting.grid import SegmentGrid
+    times = np.array([0.0, 0.5, 1.0, 1.5, 2.0, bad])
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        with pytest.raises(PybnfError, match=r"cannot cut experiment 'tc' into segments: it has "
+                                             r"a measurement at time = %s, "
+                                             % re.escape('%g' % bad)):
+            SegmentGrid(times, m, label='tc', start=0.0)
+
+
+def _two_experiment_bngl(path, base_start):
+    """``A() -> 0`` at ``k_deg`` from ``A0``: a time course ``tc`` over [0, 4], then, from the
+    seed again, a run ``base`` from ``t_start = base_start``."""
+    _decay_bngl(path)
+    text = Path(path).read_text()
+    Path(path).write_text(text + (
+        'begin actions\n  generate_network({overwrite=>1})\n'
+        '  simulate({method=>"ode",t_start=>0,t_end=>4,n_steps=>8,suffix=>"tc"})\n'
+        '  resetConcentrations()\n'
+        '  simulate({method=>"ode",t_start=>%r,t_end=>%r,n_steps=>2,suffix=>"base"})\n'
+        'end actions\n' % (base_start, base_start + 2.0)))
+    return str(path)
+
+
+_REFINED_BY_MS = ('job_type = gntr', 'refine = 1', 'refine_method = ms')
+
+
+@_end_to_end
+@pytest.mark.parametrize('lines', [('job_type = ms',), _REFINED_BY_MS],
+                         ids=['job_type-ms', 'refine_method-ms'])
+def test_ms_refuses_a_steady_state_datum_as_the_configuration_loads(tmp_path, lines):
+    """A time course with one datum at ``time = inf``. Multiple shooting cannot integrate to it,
+    and it knows that from the data's time column. Refused as the configuration loads, naming
+    the experiment and the time, so a ``refine_method = ms`` is refused before its search runs;
+    it used to be refused only when the run built its grid. The same data without the steady
+    state load (control)."""
+    H.require_bng2pl()
+    model = _decay_bngl(Path(tmp_path) / 'decay.bngl',
+                        action='simulate({method=>"ode",t_start=>0,t_end=>4,n_steps=>8,'
+                               'suffix=>"tc"})')
+    times = 0.5 * np.arange(9)
+    common = ('edition = 2', 'bngl_backend = bngsim', 'objective = sos',
+              'uniform_var = k_deg 0.1 10') + lines
+    for folder in ('finite', 'steady'):
+        (Path(tmp_path) / folder).mkdir()
+    finite = _exp_file(Path(tmp_path) / 'finite' / 'tc.exp', times, np.exp(-0.7 * times),
+                       'A_tot')
+    _load(tmp_path, *common, 'model = %s : %s' % (model, finite))            # control
+    steady = Path(tmp_path) / 'steady' / 'tc.exp'
+    steady.write_text(Path(finite).read_text() + 'inf\t0\n')
+    with pytest.raises(PybnfError, match=r"cannot cut experiment 'tc' into segments: it has a "
+                                         r"measurement at time = inf, ") as caught:
+        _load(tmp_path, *common, 'model = %s : %s' % (model, steady))
+    assert any('steady state' in hint for hint in caught.value.hints)
+
+
+@_end_to_end
+@pytest.mark.parametrize('base_start', [0.0, 1.0])
+@pytest.mark.parametrize('lines', [('job_type = ms',), _REFINED_BY_MS],
+                         ids=['job_type-ms', 'refine_method-ms'])
+def test_ms_refuses_an_experiment_measured_only_at_its_start_as_it_loads(tmp_path, lines,
+                                                                        base_start):
+    """Beside an ordinary time course, an experiment whose one datum is at the time its run
+    starts (``t_start`` 0, and 1, which the ``.net`` path integrates from since #911). Its
+    horizon is empty at every segment count. Refused as the configuration loads, naming the
+    experiment and its start; it used to be refused only when the run, or the refiner after
+    the search, built the one-segment grid. ``gntr`` loads the same job (control)."""
+    H.require_bng2pl()
+    model = _two_experiment_bngl(Path(tmp_path) / 'decay.bngl', base_start)
+    times = 0.5 * np.arange(9)
+    tc = _exp_file(Path(tmp_path) / 'tc.exp', times, 2.0 * np.exp(-0.7 * times), 'A_tot')
+    base = _exp_file(Path(tmp_path) / 'base.exp', [base_start], [2.0], 'A_tot')
+    common = ('edition = 2', 'bngl_backend = bngsim', 'objective = sos',
+              'uniform_var = k_deg 0.1 10', 'uniform_var = A0 0.5 5',
+              'model = %s : %s, %s' % (model, tc, base))
+    _load(tmp_path, *common, 'job_type = gntr')                                # control
+    with pytest.raises(PybnfError, match=r"experiment 'base' spans \[%g, %g\]: its last "
+                                         r"measurement is not after the time its simulation "
+                                         r"starts" % (base_start, base_start)) as caught:
+        _load(tmp_path, *common, *lines)
+    assert any('measured only at its start time' in hint for hint in caught.value.hints)

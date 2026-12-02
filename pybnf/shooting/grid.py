@@ -157,6 +157,18 @@ class SegmentGrid:
         if KNOT in self.label:
             raise PybnfError("A multiple-shooting experiment label may not contain %r, the "
                              "knot-name separator; got %r." % (KNOT, self.label))
+        unbounded = sorted({'%g' % t for t in self.times if not np.isfinite(t)})
+        if unbounded:
+            # A segment ends at a finite time, and the horizon is the last measurement. A datum
+            # at time = inf (a steady state) would make the horizon inf, and the knots placed
+            # in it NaN, so the rung was refused under a message about knot order.
+            raise PybnfError(
+                'Multiple shooting cannot cut experiment %r into segments: it has a '
+                'measurement at time = %s, and every segment ends at a finite time.'
+                % (self.label, ', '.join(unbounded)),
+                hint='A datum at time = inf is a steady state, which the other fit types '
+                     'score against the last simulated row. Remove the datum, or fit this '
+                     'job with a method other than multiple shooting.')
         self.placement = EXPLICIT if knots else str(placement)
         if self.placement not in PLACEMENTS:
             raise PybnfError('Unknown multiple-shooting knot placement %r; expected one of '
@@ -167,7 +179,12 @@ class SegmentGrid:
         if not self.horizon > self.start:
             raise PybnfError(
                 'A multiple-shooting segment grid needs a positive horizon; experiment %r '
-                'spans [%g, %g].' % (self.label, self.start, self.horizon))
+                'spans [%.15g, %.15g]: its last measurement is not after the time its '
+                'simulation starts, so it has no time course to cut.'
+                % (self.label, self.start, self.horizon),
+                hint='An experiment measured only at its start time reads the initial state '
+                     'alone. Fit this job with a method other than multiple shooting, or '
+                     'leave the experiment out.' if self.horizon == self.start else None)
         if np.any(self.times < self.start) or np.any(self.times > self.horizon):
             raise PybnfError(
                 'Experiment %r has measurement times outside its own [%g, %g] horizon.'

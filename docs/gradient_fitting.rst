@@ -230,7 +230,10 @@ stop before its horizon (``stop_if``, ``steady_state=>1``), and any scored quant
 function of a whole series (an analytic per-series ``scale``, a data ``normalization``, a
 ``cumulative`` column, a ``postprocess`` script, or BPSL constraints). It also refuses
 ``ind_var_rounding = 1``, which scores each datum against the nearest row of the action's own
-output grid while a segment is simulated at the data times themselves. On the bngsim
+output grid while a segment is simulated at the data times themselves, and an experiment it has
+no finite time course to cut in: one with a datum at ``time = inf`` (a steady state, which the
+other fit types score against the last simulated row), or one measured only at the time its run
+starts. On the bngsim
 SBML/Antimony path it refuses a time course with a nonzero ``t_start``, which the ordinary SBML
 path does not yet honour (#884), and a model whose ODE state holds more than its species (a
 parameter or compartment a rate rule drives) or that has events: a knot carries the species
