@@ -1326,12 +1326,12 @@ def test_a_datum_no_row_is_near_is_still_refused():
 
 @pytest.mark.parametrize('t0', [0.0, 1e2, 1e5, 1e7])
 @pytest.mark.parametrize('step', [1.0, 0.1])
-def test_a_datum_between_two_rows_has_no_row_at_any_time_base(t0, step):
-    """``matching_row`` is the one rule the objective and the load-time check share. A datum
-    half a step past a row names no row, whatever the time base: numpy's relative tolerance
-    alone (1e-5 of t) spans neighbouring rows from t = 1e5 times the step, and such a datum was
-    scored against a neighbour. A datum on a row, written as a data file spells it, names that
-    row (index arithmetic), as does a row a step grid computes a rounding error away."""
+def test_a_datum_on_a_row_names_that_row_at_any_time_base(t0, step):
+    """``matching_row`` is the one rule the objective and the load-time check share. A datum on
+    a row, written as a data file spells it, names that row (index arithmetic), as does a row a
+    step grid computes a rounding error away. From t = 1e4 times the step the relative
+    tolerance also covers the neighbouring rows, and the nearest is the datum's own. (A datum
+    between two rows is matched to one of them there: #1062.)"""
     from decimal import Decimal
     from pybnf.objective import matching_row
     n = 10
@@ -1340,9 +1340,6 @@ def test_a_datum_between_two_rows_has_no_row_at_any_time_base(t0, step):
     for i in range(n + 1):
         assert matching_row(rows, rows[i]) == i
         assert matching_row(computed, rows[i]) == i
-    for i in range(n):
-        assert matching_row(rows, rows[i] + 0.5 * step) is None
-        assert matching_row(rows, rows[i] + 0.04 * step) is None
 
 
 def test_a_dose_printed_to_six_digits_names_its_row():
@@ -1354,25 +1351,6 @@ def test_a_dose_printed_to_six_digits_names_its_row():
     assert [matching_row(doses, d) for d in printed] == list(range(41))
     assert matching_row(np.array([0.0, 1.0]), 0.0) == 0
     assert matching_row(np.array([2.0, 2.0, 3.0]), 2.0) == 0      # a repeated row: the first
-
-
-@_end_to_end
-def test_data_between_output_rows_on_a_late_time_base_are_refused_at_load(tmp_path):
-    """``simulate`` from t = 1e6 to 1e6 + 2 in two steps writes rows at whole numbers; data
-    every 0.25 there have no row at 1e6 + 0.25. Refused as the configuration loads, naming the
-    time, as the same job from t = 100 always was; it used to be scored against neighbours."""
-    H.require_bng2pl()
-    path = Path(tmp_path) / 'decay.bngl'
-    t0 = 1e6
-    _decay_bngl(path, action='simulate({method=>"ode",t_start=>%r,t_end=>%r,n_steps=>2,'
-                             'suffix=>"tc"})' % (t0, t0 + 2.0))
-    times = t0 + 0.25 * np.arange(9)
-    exp = _exp_file(tmp_path / 'tc.exp', times, np.exp(-(times - t0)), 'A_tot')
-    with pytest.raises(PybnfError, match=r'has t = 1000000\.25, 1000000\.5, 1000000\.75, '
-                                         r'1000001\.25, .*where the action writes no row'):
-        _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim',
-              'model = %s : %s' % (path, exp), 'job_type = gntr', 'objective = sos',
-              'uniform_var = k_deg 0.1 10')
 
 
 @pytest.mark.parametrize('t0', ['0', '10000', '20000000', '1000000000'])

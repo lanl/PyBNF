@@ -2051,11 +2051,10 @@ class Configuration:
         union of their rows. When those are known as the configuration
         loads (:func:`~pybnf.bngsim_model.grid.kept_output_rows`), every time of the data
         scored against the output must be one of them, matched as the objective matches it
-        (:func:`~pybnf.objective.matching_row`: equal to within numpy's relative tolerance and
-        a thousandth of the row spacing, so a datum a step grid hits to within rounding is
-        matched and one between two rows is not, at any time base). Otherwise every evaluation
-        raises, every job is scored as a failed simulation, and the fit ends "Fitting complete"
-        at an objective of inf.
+        (:func:`~pybnf.objective.matching_row`: equal to within numpy's relative tolerance, so
+        a datum a step grid or a printed file hits to within rounding is matched). Otherwise
+        every evaluation raises, every job is scored as a failed simulation, and the fit ends
+        "Fitting complete" at an objective of inf.
         Nothing is refused with ``ind_var_rounding = 1``, where the objective takes the nearest
         row, or with ``time_error``, which integrates over a dense grid the data need not be on;
         a datum at ``t = inf`` (a steady state) is scored against the last row. Data are matched

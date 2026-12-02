@@ -37,6 +37,11 @@ where the action writes no row").
   (which is 0.1176, by the closed form on the nearest rows), and two fit types report two best
   fits for one configuration, neither with a message.
 
+After the review: a4641f09 closed the finding with a cap of a thousandth of the row spacing on
+the match. The fifteenth review found that the cap refused valid data written to six digits on
+a fine grid, and it was reverted. The finding is filed as #1062, and its three tests are strict
+xfails for the cases that fail.
+
 Controls (pass)
 ---------------
 * ``test_each_dose_is_scored_against_its_own_row`` -- a dose axis with 0 and negative values,
@@ -86,6 +91,18 @@ def _rows(objective, sim, exp, name='time'):
     return [int(objective._sim_row_for(sim, exp, name, i)) for i in range(exp.data.shape[0])]
 
 
+#: The between-rows cases that still fail. A thousandth-of-a-step cap on the row match closed
+#: them for a while on fix/ms-batch, but it also refused valid data written to six digits (the
+#: fifteenth review), and it was reverted. Kept as strict xfails until #1062 decides the rule.
+_ISSUE_1062 = ('#1062: a datum between two rows is matched to one of them once the relative '
+               'tolerance (1e-5 of the time) reaches it')
+
+
+def _known_1062(request, condition=True):
+    if condition:
+        request.applymarker(pytest.mark.xfail(strict=True, reason=_ISSUE_1062))
+
+
 # ---------------------------------------------------------------------------
 # FINDING (predates the branch): a datum between two rows is scored on a late time base
 # ---------------------------------------------------------------------------
@@ -95,12 +112,14 @@ def _rows(objective, sim, exp, name='time'):
     (0.1, (0.04,)),
 ], ids=['rows-every-1-data-every-0.25', 'rows-every-0.1-data-0.04-after'])
 @pytest.mark.parametrize('t0', [0.0, 100.0, 1e4, 1e5, 1e6])
-def test_a_datum_between_two_simulated_rows_is_refused_at_any_time_base(t0, step, offsets):
+def test_a_datum_between_two_simulated_rows_is_refused_at_any_time_base(t0, step, offsets,
+                                                                      request):
     """Simulated rows every ``step`` from ``t0``. A datum on a row reads that row (index
     arithmetic); a datum strictly between two rows, a quarter of a step or more from both, has
     no row and is refused, as ``ind_var_rounding = 0`` is documented to do and as it does from
     ``t0 = 0``. At cb131fe1 the refusal depends on ``t0``: once ``1e-5 * t0`` reaches the
     offset the datum is matched to a neighbouring row and scored."""
+    _known_1062(request, 1e-5 * t0 >= min(min(o, step - o) for o in offsets))
     objective = SumOfSquaresObjective()
     grid = t0 + step * np.arange(4)
     sim = _series(grid, np.arange(4.0))
@@ -152,12 +171,13 @@ def _run(load, monkeypatch, job):
 @pytest.mark.parametrize('job', ['gntr', 'ms'])
 @pytest.mark.parametrize('start', [100, 100000])
 def test_data_finer_than_the_models_output_grid_is_refused_on_a_late_time_base(
-        tmp_path, monkeypatch, job, start):
+        tmp_path, monkeypatch, job, start, request):
     """Six of the nine data are at times the model writes no row at. From ``t_start = 100`` the
     configuration is refused as it loads, naming them. From ``t_start = 100000`` it must be
     refused too: nothing about the model or the data changed but the origin of the clock. At
     cb131fe1 it loads and the fit completes (gntr: k = 1.0686, the nearest-row optimum; ms:
     k = 1.0063)."""
+    _known_1062(request, start >= 100000)
     load, own, nearest_row = _coarse_grid_job(tmp_path, job, start)
     with pytest.raises(PybnfError, match='writes no row|not in the simulation output'):
         alg = _run(load, monkeypatch, job)
@@ -170,11 +190,13 @@ def test_data_finer_than_the_models_output_grid_is_refused_on_a_late_time_base(
 
 @_end_to_end
 def test_ms_and_gntr_report_one_fit_for_one_configuration_on_a_late_time_base(tmp_path,
-                                                                              monkeypatch):
+                                                                              monkeypatch,
+                                                                              request):
     """The same configuration under two fit types. Either both refuse it, or both report the
     same best fit. At cb131fe1 gntr reports the nearest-row optimum (k = 1.0686 at 0.1164) and
     ms the data's own (k = 1.0063 at 0.00045), because ms simulates at the data's times and
     gntr reads the action's rows."""
+    _known_1062(request)
     outcomes = {}
     for job in ('gntr', 'ms'):
         load, own, nearest_row = _coarse_grid_job(tmp_path / job, job, 100000)

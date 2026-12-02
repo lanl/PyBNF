@@ -1809,7 +1809,7 @@ def _from_origin(data, origin):
     relative tolerance, 1e-5, which could not tell a segment's two rows apart once its step was
     below 1e-5 of the time (row 100,000 of a series of step 1) and scored the row on the
     segment's first row, a raw cumulative value. The match now takes the nearest such row
-    within a thousandth of the row spacing (:func:`~pybnf.objective.matching_row`), so this is
+    (:func:`~pybnf.objective.matching_row`), so this is
     no longer needed for that; it is kept because measured from the segment's start the two
     rows are exactly 0 and one step, with no rounding of a large time to depend on."""
     arr = np.array(data.data, dtype=float)
