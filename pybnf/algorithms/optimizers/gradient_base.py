@@ -228,7 +228,37 @@ _FALLBACK_HINT = (
 
 
 
-def _unsupported_scored_output(model, exp_data):
+def scored_suffixes(model, exp_data, constraints):
+    """All output suffixes of ``model`` that contribute to the objective or constraints.
+
+    Includes both quantitative ``exp_data`` suffixes and any suffix read by a constraint
+    (the home ``base_suffix`` of a constraint set bound to ``model`` -- covering
+    constraint-only experiments -- plus any dotted ``suffix.observable`` cross-reference
+    targeting one of ``model``'s producible suffixes, #977). A module function so the checks
+    made before a refine's search (:func:`_unsupported_scored_output`) read the same set the
+    gradient path scores.
+    """
+    name = getattr(model, 'name', None)
+    scored = set((exp_data or {}).get(name) or {})
+    if not constraints:
+        return scored
+    producible = set(model.get_suffixes()) if hasattr(model, 'get_suffixes') else None
+    for cs in constraints:
+        if cs.base_model == name:
+            if producible is None or cs.base_suffix in producible:
+                scored.add(cs.base_suffix)
+        if producible is not None:
+            for c in cs.constraints:
+                for attr in CONSTRAINT_READ_ATTRS:
+                    q = getattr(c, attr, None)
+                    if isinstance(q, str) and '.' in q:
+                        prefix = q.split('.', 1)[0]
+                        if prefix in producible:
+                            scored.add(prefix)
+    return scored
+
+
+def _unsupported_scored_output(model, exp_data, constraints=None):
     """``(output, what)`` for the first scored output of a bngsim ``.net`` or SBML model that a
     run that is not an ODE integration writes, else ``None``.
 
@@ -238,9 +268,11 @@ def _unsupported_scored_output(model, exp_data):
     one, whose output is the one kept. An unscored such action needs no sensitivities and runs
     (#475). The backend's other refusal of a scored action, a continuation scan from the seed,
     depends on whether the scan starts from a carried state, which the whole action list
-    decides; it is left to the backend, which makes it at the first evaluation.
+    decides; it is left to the backend, which makes it at the first evaluation. A scored output
+    is one the objective or a constraint reads (:func:`scored_suffixes`): one read by a
+    constraint alone was refused only at the first evaluation, after a refine's whole search.
     """
-    outputs = set((exp_data or {}).get(getattr(model, 'name', None)) or {})
+    outputs = scored_suffixes(model, exp_data, constraints)
     if not outputs:
         return None
     from ...bngsim_model.classification import _normalize_action_method
@@ -541,7 +573,8 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
                     hint=["Simulate the model through bngsim (an SBML model needs "
                           "'sbml_backend = bngsim'), which provides them.",
                           _FALLBACK_HINT])
-            unsupported = _unsupported_scored_output(model, getattr(config, 'exp_data', None))
+            unsupported = _unsupported_scored_output(model, getattr(config, 'exp_data', None),
+                                                     getattr(config, 'constraints', None))
             if unsupported is not None:
                 # The backend refuses this at the first evaluation, which under refine came
                 # only once the whole search had run.
@@ -632,31 +665,9 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
         return getattr(self, 'fit_type', type(self).__name__)
 
     def _scored_suffixes_for_model(self, model):
-        """All output suffixes of ``model`` that contribute to the objective or constraints.
-
-        Includes both quantitative ``exp_data`` suffixes and any suffix read by a constraint
-        (the home ``base_suffix`` of a constraint set bound to ``model`` -- covering
-        constraint-only experiments -- plus any dotted ``suffix.observable`` cross-reference
-        targeting one of ``model``'s producible suffixes, #977).
-        """
-        scored = set(self.exp_data.get(model.name, {}))
-        constraints = getattr(self.config, 'constraints', None)
-        if not constraints:
-            return scored
-        producible = set(model.get_suffixes()) if hasattr(model, 'get_suffixes') else None
-        for cs in constraints:
-            if cs.base_model == model.name:
-                if producible is None or cs.base_suffix in producible:
-                    scored.add(cs.base_suffix)
-            if producible is not None:
-                for c in cs.constraints:
-                    for attr in CONSTRAINT_READ_ATTRS:
-                        q = getattr(c, attr, None)
-                        if isinstance(q, str) and '.' in q:
-                            prefix = q.split('.', 1)[0]
-                            if prefix in producible:
-                                scored.add(prefix)
-        return scored
+        """All output suffixes of ``model`` that contribute to the objective or constraints
+        (:func:`scored_suffixes`)."""
+        return scored_suffixes(model, self.exp_data, getattr(self.config, 'constraints', None))
 
     # --- gradient-path activation ------------------------------------------ #
     def _setup_gradient_path(self):

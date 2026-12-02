@@ -1166,3 +1166,85 @@ def test_each_of_two_models_sharing_a_suffix_holds_its_own_state_at_its_knot(tmp
         expected += 0.5 * np.sum((a0 * np.exp(-0.4 * times) - a0 * np.exp(-0.7 * times)) ** 2)
     assert stage.equality_at(u).defect_norm < 1e-6
     assert stage.objective_at(u).value == pytest.approx(expected, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Checks made before a refine's search see what the refiner will see
+# ---------------------------------------------------------------------------
+
+_SSA_THEN_ODE = """begin model
+begin parameters
+  A0  100
+  k_deg  0.5
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A()  A0
+end seed species
+begin observables
+  Molecules A_tot A()
+end observables
+begin reaction rules
+  A() -> 0  k_deg
+end reaction rules
+end model
+begin actions
+  generate_network({overwrite=>1})
+  simulate({method=>"ssa",t_start=>0,t_end=>4,n_steps=>4,suffix=>"q"})
+  resetConcentrations()
+  simulate({method=>"ode",t_start=>0,t_end=>4,n_steps=>8,suffix=>"tc"})
+end actions
+"""
+
+
+@_end_to_end
+@pytest.mark.parametrize('read, refused', [('q', True), ('tc', False)])
+def test_an_output_a_constraint_reads_by_name_is_judged_before_a_gradient_fit(
+        tmp_path, monkeypatch, read, refused):
+    """A constraint on the ODE experiment tc that reads another output by name
+    (``q.A_tot < 50 at q.time=2``) makes q a scored output of a gradient fit (#977). q is an
+    ``ssa`` run, which has no forward sensitivities, so a gradient fit is refused, naming q,
+    before it simulates anything; the backend used to refuse it only at the first evaluation,
+    which under a refine came after the whole search. Reading tc itself is the control: tc is
+    an ODE run and the check passes it."""
+    H.require_bng2pl()
+    model = Path(tmp_path) / 'm.bngl'
+    model.write_text(_SSA_THEN_ODE)
+    times = np.linspace(0.0, 4.0, 9)
+    tc = _exp_file(tmp_path / 'tc.exp', times, 100.0 * np.exp(-0.7 * times), 'A_tot')
+    prop = Path(tmp_path) / 'tc.prop'
+    prop.write_text('%s.A_tot < 50 at %s.time=2 weight 1\n' % (read, read))
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim',
+                 'model = %s : %s, %s' % (model, tc, prop), 'objective = sos',
+                 'uniform_var = k_deg 0.1 10', 'job_type = gntr')
+    H.install(monkeypatch)
+    if refused:
+        # Refused as the fit sets its models up, before anything is simulated.
+        with pytest.raises(PybnfError, match=r"cannot differentiate the scored output 'q'.*"
+                                             r"'ssa'"):
+            H.build(conf, 'gntr')
+    else:
+        alg = H.build(conf, 'gntr')
+        type(alg).check_models(alg.model_list, alg.config)
+
+
+@_end_to_end
+def test_ms_knots_outside_one_of_two_models_sharing_a_suffix_name_that_model(tmp_path):
+    """Two models score tc, one over t in [0, 4] and one over [0, 2]; ``ms_knots = 3`` lies
+    outside the second's horizon. The refusal, made as the configuration loads, names the
+    experiment as its knots are named, ``m2.tc``, so it says which model's tc is too short."""
+    H.require_bng2pl()
+    files = []
+    for name, t_end in (('m1', 4), ('m2', 2)):
+        (Path(tmp_path) / name).mkdir()
+        times = np.linspace(0.0, t_end, 2 * t_end + 1)
+        text = Path(_decay_tc(Path(tmp_path) / ('%s.bngl' % name), 1.0)).read_text()
+        Path(tmp_path, '%s.bngl' % name).write_text(
+            text.replace('t_end=>4,n_steps=>8', 't_end=>%d,n_steps=>%d' % (t_end, 2 * t_end)))
+        files.append('model = %s : %s' % (Path(tmp_path) / ('%s.bngl' % name), _exp_file(
+            Path(tmp_path) / name / 'tc.exp', times, np.exp(-0.7 * times), 'A_tot')))
+    with pytest.raises(PybnfError, match=r"m2\.tc"):
+        _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', *files, 'job_type = ms',
+              'objective = sos', 'uniform_var = k_deg 0.1 10', 'ms_knots = 3')

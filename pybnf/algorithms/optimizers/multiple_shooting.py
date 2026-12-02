@@ -984,15 +984,19 @@ class MultipleShootingAlgorithm(GradientOptimizer):
 
         The same gates :meth:`_build_specs` applies to the built models -- the scored action
         is a plain ODE time course that starts from the model's own state, an SBML model's
-        state is its species, explicit knots lie inside each horizon -- asked of the action
-        lines and the SBML wrapper the configuration has already loaded. Under
-        ``refine_method = ms`` the run-time gates are reached only once the search before the
-        refine has finished.
+        state is its species, explicit knots lie inside each horizon, every experiment's knots
+        have a name of their own -- asked of the action lines and the SBML wrapper the
+        configuration has already loaded. Under ``refine_method = ms`` the run-time gates are
+        reached only once the search before the refine has finished.
         """
         from ...pset import BNGLModel
         knots = tuple(float(t) for t in (config.config.get('ms_knots') or ()))
-        for model in (getattr(config, 'models', None) or {}).values():
-            by_suffix = (getattr(config, 'exp_data', None) or {}).get(model.name) or {}
+        models = list((getattr(config, 'models', None) or {}).values())
+        exp = getattr(config, 'exp_data', None) or {}
+        labels = _experiment_labels((model.name, suffix) for model in models
+                                    for suffix in (exp.get(model.name) or {}))
+        for model in models:
+            by_suffix = exp.get(model.name) or {}
             if not by_suffix:
                 continue
             if isinstance(model, BNGLModel):
@@ -1002,14 +1006,14 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                     sim_params, _mutant = cls._resolve_net_action(None, model, suffix)
                     cls._require_simple_net_action(None, sim_params, suffix, who=who)
                     cls._require_fresh_net_start(None, model, sim_params, suffix, who=who)
-                    _check_knots(exp_data, suffix, _net_start_time(model, sim_params, suffix),
-                                 knots)
+                    _check_knots(exp_data, labels[(str(model.name), str(suffix))],
+                                 _net_start_time(model, sim_params, suffix), knots)
             elif _is_sbml_path(model):
                 _require_species_only_state(model, who)
                 for suffix, exp_data in by_suffix.items():
                     action, _mutant = cls._resolve_sbml_action(None, model, suffix)
                     cls._require_simple_time_course(None, model, action, suffix, who=who)
-                    _check_knots(exp_data, suffix, 0.0, knots)
+                    _check_knots(exp_data, labels[(str(model.name), str(suffix))], 0.0, knots)
             else:
                 cls._require_carryable_state(None, model, who=who)
 
@@ -1200,13 +1204,14 @@ def _experiment_labels(keys):
     return labels
 
 
-def _check_knots(exp_data, suffix, start, knots):
+def _check_knots(exp_data, label, start, knots):
     """Refuse explicit ``ms_knots`` that do not lie strictly inside this experiment's horizon,
-    by building the grid the finest rung would use."""
+    by building the grid the finest rung would use, under the experiment's knot name
+    (:func:`_experiment_labels`, which says which model's when two share a suffix)."""
     if not knots:
         return
     times = np.asarray(exp_data.data, dtype=float)[:, exp_data.cols[exp_data.indvar]]
-    SegmentGrid(times, len(knots) + 1, label=str(suffix), start=start, placement=EXPLICIT,
+    SegmentGrid(times, len(knots) + 1, label=str(label), start=start, placement=EXPLICIT,
                 knots=knots)
 
 

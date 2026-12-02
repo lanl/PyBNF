@@ -174,7 +174,8 @@ def test_the_backend_differentiates_a_scored_scan_that_keeps_a_carried_state(tmp
     backend's answer for this job is right, and a gradient fit of it is a valid job."""
     H.require_bng2pl()
     from pybnf.algorithms.core import Result
-    monkeypatch.setattr(gradient_base, '_unsupported_scored_output', lambda model, exp_data: None)
+    monkeypatch.setattr(gradient_base, '_unsupported_scored_output',
+                        lambda model, exp_data, constraints=None: None)
     conf, measured = _scan_conf(tmp_path, 'job_type = gntr')
     alg = H.build(conf, 'gntr')
     alg._setup_gradient_path()
