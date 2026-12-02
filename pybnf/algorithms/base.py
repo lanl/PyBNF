@@ -1151,6 +1151,11 @@ class Algorithm(ABC):
         if emit_suffixes:  # only edition-2 Mechanism-A jobs; else models keep the None default
             for model in final_model_list:
                 model.emit_suffixes = emit_suffixes.get(model.name)
+        nuisance = self.config._nuisance_params() if hasattr(self.config, '_nuisance_params') else set()
+        if nuisance:
+            nuisance_frozen = frozenset(nuisance)
+            for model in final_model_list:
+                model._nuisance_params = nuisance_frozen
         return final_model_list
 
     @abstractmethod

@@ -153,14 +153,13 @@ class BngsimSegmentBackend(SegmentBackend):
             engine, sim = self._context(pset, lane)
             own_seed = self._lane_seeds.get(lane)
             self.n_simulations += 1
+        # Back to a state no run advanced before a knot is written. A knot is a literal start
+        # state, with no derivative with respect to the parameters, and bngsim >= 0.17.3 refuses
+        # a sensitivity run whose start was written over a state an earlier segment advanced: a
+        # save of that state, and a reset back to the save, keep it marked as carried over, so
+        # every knot segment failed. The reset makes the save below a snapshot of the knot alone.
+        engine.reset()
         if initial_state:
-            # Back to a state no run advanced before the knot is written. A knot is a literal
-            # start state, with no derivative with respect to the parameters, and bngsim >= 0.17.3
-            # refuses a sensitivity run whose start was written over a state an earlier segment
-            # advanced: a save of that state, and a reset back to the save, keep it marked as
-            # carried over, so every knot segment failed. The reset makes the save below a
-            # snapshot of the knot alone.
-            engine.reset()
             for name, value in initial_state.items():
                 if not self.model._set_engine_value_if_present(engine, name, float(value)):
                     raise PybnfError(
@@ -170,7 +169,7 @@ class BngsimSegmentBackend(SegmentBackend):
             engine.save_concentrations()
             with self._lock:
                 self._lane_knotted.add(lane)
-        engine.reset()
+            engine.reset()
         # The reset drops every initial-condition declaration, so say again what this start
         # depends on (pybnf._bngsim_seeding). A knot is an auxiliary variable of the
         # transcription, not a function of the model's parameters: nothing is seeded, whatever

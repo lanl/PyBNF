@@ -49,6 +49,7 @@ import numpy as np
 
 from .concurrent_multistart import DONE, ConcurrentMultiStartOptimizer
 from ... import _bngsim_caps
+from ...constraint import CONSTRAINT_READ_ATTRS
 from ...gradient import (
     GradientNotSupported,
     apply_routings,
@@ -630,6 +631,33 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
         """The fit_type code for messages (the leaf's registered name, best-effort)."""
         return getattr(self, 'fit_type', type(self).__name__)
 
+    def _scored_suffixes_for_model(self, model):
+        """All output suffixes of ``model`` that contribute to the objective or constraints.
+
+        Includes both quantitative ``exp_data`` suffixes and any suffix read by a constraint
+        (the home ``base_suffix`` of a constraint set bound to ``model`` -- covering
+        constraint-only experiments -- plus any dotted ``suffix.observable`` cross-reference
+        targeting one of ``model``'s producible suffixes, #977).
+        """
+        scored = set(self.exp_data.get(model.name, {}))
+        constraints = getattr(self.config, 'constraints', None)
+        if not constraints:
+            return scored
+        producible = set(model.get_suffixes()) if hasattr(model, 'get_suffixes') else None
+        for cs in constraints:
+            if cs.base_model == model.name:
+                if producible is None or cs.base_suffix in producible:
+                    scored.add(cs.base_suffix)
+            if producible is not None:
+                for c in cs.constraints:
+                    for attr in CONSTRAINT_READ_ATTRS:
+                        q = getattr(c, attr, None)
+                        if isinstance(q, str) and '.' in q:
+                            prefix = q.split('.', 1)[0]
+                            if prefix in producible:
+                                scored.add(prefix)
+        return scored
+
     # --- gradient-path activation ------------------------------------------ #
     def _setup_gradient_path(self):
         """Enable forward sensitivities on every model and build the per-experiment
@@ -637,14 +665,14 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
         model scatter, so the request rides the pickle to the workers).
 
         For each model: build one :class:`ExperimentRouting` per scored
-        ``(model, suffix)`` (carrying that condition's chain-rule factors for the
-        assembly), then ``apply_routings`` the **union** of their sensitivity
-        requests -- plus the wildtype's. The wildtype alone is not a superset: a
-        condition can route a free parameter to a column no other experiment binds (a
-        per-condition estimated initial condition, ADR-0076), so that column is
-        reached only through the condition and must be unioned in (an extra requested
-        column is harmless; a missing one aborts the assembly). Raises (capability
-        gate) if the bngsim build lacks ``output_sensitivities``."""
+        ``(model, suffix)`` (both quantitative ``exp_data`` suffixes and constraint-read
+        suffixes, including constraint-only experiments, #977), then ``apply_routings`` the
+        **union** of their sensitivity requests -- plus the wildtype's. The wildtype alone is
+        not a superset: a condition can route a free parameter to a column no other experiment
+        binds (a per-condition estimated initial condition, ADR-0076), so that column is
+        reached only through the condition and must be unioned in (an extra requested column
+        is harmless; a missing one aborts the assembly). Raises (capability gate) if the bngsim
+        build lacks ``output_sensitivities``."""
         if self._routings is not None:
             return
         names = [v.name for v in self.variables]
@@ -655,7 +683,8 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
             # carried-state pre-equilibration scan) runs sensitivity-free instead
             # of aborting the whole fit at a differentiability guard (#475). Rides
             # the scatter alongside the sensitivity request.
-            model.set_scored_suffixes(self.exp_data.get(model.name, {}))
+            scored = self._scored_suffixes_for_model(model)
+            model.set_scored_suffixes(scored)
             # Apply the UNION sensitivity request over the wildtype and every scored
             # condition -> sets _sensitivity_request, which survives the scatter and is
             # applied at every simulate(). The wildtype alone is NOT a superset once a
@@ -665,7 +694,7 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
             # include every scored routing (an extra column is harmless; a missing one aborts).
             wildtype = route_for_model(model, names, condition=None)
             model_routings = {}
-            for suffix in self.exp_data.get(model.name, {}):
+            for suffix in sorted(scored):
                 condition = self._condition_for_suffix(model, suffix)
                 model_routings[suffix] = route_for_model(model, names, condition)
             apply_routings(model, [wildtype, *model_routings.values()])

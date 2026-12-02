@@ -1309,10 +1309,13 @@ class BngsimModel(NetModel):
         unrun_engine = model.clone() if mutants_to_run else None
 
         if self.param_set is not None:
+            nuisance = getattr(self, '_nuisance_params', ()) or ()
             for pname in self.param_set.keys():
                 try:
                     model.set_param(pname, self.param_set[pname])
                 except Exception:
+                    if pname in nuisance:
+                        continue
                     # A free parameter that doesn't map to a model parameter is
                     # dropped here -- the optimizer believes it is varying the
                     # parameter while the model never sees it (a confidently

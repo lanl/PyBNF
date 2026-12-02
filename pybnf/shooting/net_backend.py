@@ -143,11 +143,11 @@ class NetSegmentBackend(SegmentBackend):
             prepared, engine, sim = self._context(lane)
             own_seed = self._lane_seeds.get(lane)
             self.n_simulations += 1
+        # Back to a state no run advanced before a knot is written: see the same reset in
+        # pybnf.shooting.bngsim_backend (bngsim >= 0.17.3 refuses a sensitivity run from a knot
+        # written over an advanced state, and a save keeps that mark).
+        engine.reset()
         if initial_state:
-            # Back to a state no run advanced before the knot is written: see the same reset in
-            # pybnf.shooting.bngsim_backend (bngsim >= 0.17.3 refuses a sensitivity run from a
-            # knot written over an advanced state, and a save keeps that mark).
-            engine.reset()
             for name, value in initial_state.items():
                 if name not in self._state_set:
                     raise PybnfError(
@@ -158,7 +158,7 @@ class NetSegmentBackend(SegmentBackend):
             engine.save_concentrations()
             with self._lock:
                 self._lane_knotted.add(lane)
-        engine.reset()
+            engine.reset()
         # The reset drops every initial-condition declaration (pybnf._bngsim_seeding). A knot is
         # an auxiliary variable of the transcription, so nothing is seeded from the parameters;
         # the model's own start is seeded as the lane's preparation read it, which its save
