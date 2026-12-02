@@ -8,6 +8,12 @@ The newest commit (fb078433) reverts a4641f09's row-spacing cap: ``objective.mat
 again the nearest simulated row within numpy's relative tolerance. What this file pins, and how
 each test stands at fb078433:
 
+After the review: 74be99fd refused both cases as the configuration loads. Then, after the
+seventeenth review, ms came to read each datum at the row the objective scores it against
+(``multiple_shooting._at_matched_rows``), which for a datum at ``time = inf`` is the last row,
+as for every other fit type. So ms now fits the steady-state job, and the three tests of that
+case were adapted to assert scipy's fit (each says so). The second case is still refused.
+
 Finding (fails) -- predates the branch, in the class the branch set out to close (#912)
 ---------------------------------------------------------------------------------------
 A time course with a steady-state datum (``time = inf``) is a valid fit for every other fit
@@ -144,44 +150,29 @@ def test_gntr_scores_a_steady_state_datum_against_the_last_row(tmp_path, monkeyp
 
 
 @_end_to_end
-@pytest.mark.parametrize('lines', [('job_type = ms',), _REFINE_BY_MS],
-                         ids=['job_type-ms', 'refine_method-ms'])
-def test_ms_refuses_a_steady_state_datum_as_the_configuration_loads(tmp_path, lines):
-    """Multiple shooting cannot cut a horizon that ends at ``inf``, and it knows that from the
-    data's time column alone. The refusal belongs with the others ``check_loaded_config``
-    makes as the configuration loads, and should name the datum. At fb078433 both
-    configurations load; the refusal comes when the run (or, after the whole search, the
-    refiner) builds its segment grid, and reads "cannot cut experiment 'tc' into 4 segments by
-    equal time: the knots it places are not strictly increasing inside its (0, inf) horizon"."""
-    load, _best = _steady_state_job(tmp_path, *lines)
-    with pytest.raises(PybnfError, match='(?i)inf|steady'):
-        load()
+def test_ms_reads_a_steady_state_datum_at_the_last_row_as_gntr_does(tmp_path, monkeypatch):
+    """Adapted after the seventeenth review. As written, this test asked ms to refuse the
+    ``inf`` datum as the configuration loads, which 74be99fd did. Since then ms reads each
+    datum at the row the objective scores it against (``_at_matched_rows``), and for a
+    steady state that is the last row, as for every other fit type: ms reaches the scipy fit
+    the ``gntr`` control reaches."""
+    load, best = _steady_state_job(tmp_path, 'job_type = ms')
+    _assert_scipys_fit(_run(load, monkeypatch, 'ms'), best)
 
 
 @_end_to_end
-def test_a_refine_by_ms_does_not_run_the_search_before_refusing_a_steady_state_datum(
-        tmp_path, monkeypatch):
-    """``refine_method = ms`` after a ``de`` search. The refiner cannot run this fit, so the
-    search must not be spent before the user hears it. At fb078433 the configuration loads,
-    the algorithm is built, ``de`` runs every generation and enters its results in the
-    trajectory, and only then does the refiner raise."""
-    load, _best = _steady_state_job(tmp_path, *_REFINE_BY_MS)
-    searched = []
-    try:
-        conf = load()
-        H.require_bng2pl()
-        H.install(monkeypatch)
-        alg = H.build(conf, 'de')
-        H.drive(alg)
-        searched.append(float(alg.trajectory.best_score()))
-        H.refine(alg, conf)
-    except PybnfError:
-        pass
-    else:
-        pytest.fail('the refiner ran a fit with a datum at time = inf')
-    assert not searched, (
-        'the de search ran to its end (best score %.6g) before refine_method = ms refused the '
-        'datum at time = inf' % searched[0])
+def test_a_refine_by_ms_reads_a_steady_state_datum_at_the_last_row(tmp_path, monkeypatch):
+    """Adapted after the seventeenth review, as above: a ``de`` search refined by ms ends at the
+    scipy fit, and the refiner does not stop the run after the search."""
+    load, best = _steady_state_job(tmp_path, *_REFINE_BY_MS)
+    conf = load()
+    H.require_bng2pl()
+    H.install(monkeypatch)
+    alg = H.build(conf, 'de')
+    H.drive(alg)
+    refiner = H.refine(alg, conf)
+    assert refiner.trajectory.best_fit()['k_deg'] == pytest.approx(best.x[0], rel=1e-4)
+    assert refiner.trajectory.best_score() == pytest.approx(best.cost, rel=1e-4)
 
 
 @_end_to_end
@@ -190,13 +181,13 @@ def test_a_refine_by_ms_does_not_run_the_search_before_refusing_a_steady_state_d
                                    ('ms_knots = 1.25 2.75',)],
                          ids=['default', 'one-segment', 'two-segments', 'equal-observations',
                               'explicit-knots'])
-def test_ms_never_reports_a_fit_for_a_steady_state_datum(tmp_path, monkeypatch, lines):
-    """Control: whatever the ladder, ms ends with an error for this job; it never completes
-    with a number."""
-    load, _best = _steady_state_job(tmp_path, 'job_type = ms', *lines)
-    with pytest.raises(PybnfError):
-        with np.errstate(invalid='ignore'):
-            _run(load, monkeypatch, 'ms')
+def test_ms_reaches_scipys_fit_with_a_steady_state_datum_whatever_the_ladder(tmp_path,
+                                                                             monkeypatch, lines):
+    """Adapted after the seventeenth review. As written, this control checked that ms ended with
+    an error, and no fit, on every ladder. ms now reads the ``inf`` datum at the last row, and
+    every ladder reaches the scipy fit."""
+    load, best = _steady_state_job(tmp_path, 'job_type = ms', *lines)
+    _assert_scipys_fit(_run(load, monkeypatch, 'ms'), best)
 
 
 # ---------------------------------------------------------------------------

@@ -159,16 +159,14 @@ class SegmentGrid:
                              "knot-name separator; got %r." % (KNOT, self.label))
         unbounded = sorted({'%g' % t for t in self.times if not np.isfinite(t)})
         if unbounded:
-            # A segment ends at a finite time, and the horizon is the last measurement. A datum
-            # at time = inf (a steady state) would make the horizon inf, and the knots placed
-            # in it NaN, so the rung was refused under a message about knot order.
+            # A segment ends at a finite time, and the horizon is the last measurement: an
+            # infinite one made the knots NaN, and the rung was refused under a message about
+            # knot order. The fit puts a steady state (time = inf) at the last row before a
+            # grid is built (multiple_shooting._at_matched_rows), so this is what is left.
             raise PybnfError(
                 'Multiple shooting cannot cut experiment %r into segments: it has a '
                 'measurement at time = %s, and every segment ends at a finite time.'
-                % (self.label, ', '.join(unbounded)),
-                hint='A datum at time = inf is a steady state, which the other fit types '
-                     'score against the last simulated row. Remove the datum, or fit this '
-                     'job with a method other than multiple shooting.')
+                % (self.label, ', '.join(unbounded)))
         self.placement = EXPLICIT if knots else str(placement)
         if self.placement not in PLACEMENTS:
             raise PybnfError('Unknown multiple-shooting knot placement %r; expected one of '
@@ -187,7 +185,7 @@ class SegmentGrid:
                      'leave the experiment out.' if self.horizon == self.start else None)
         if np.any(self.times < self.start) or np.any(self.times > self.horizon):
             raise PybnfError(
-                'Experiment %r has measurement times outside its own [%g, %g] horizon.'
+                'Experiment %r has measurement times outside its own [%.15g, %.15g] horizon.'
                 % (self.label, self.start, self.horizon))
 
         #: Each interior knot's exact fraction of the segment count -- the identity

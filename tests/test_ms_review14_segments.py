@@ -39,8 +39,10 @@ where the action writes no row").
 
 After the review: a4641f09 closed the finding with a cap of a thousandth of the row spacing on
 the match. The fifteenth review found that the cap refused valid data written to six digits on
-a fine grid, and it was reverted. The finding is filed as #1062, and its three tests are strict
-xfails for the cases that fail.
+a fine grid, and it was reverted. The finding is filed as #1062, and its tests are strict
+xfails for the cases that fail. After the seventeenth review ms reads each datum at the row the
+objective scores it against, so ms and gntr report one fit on a late time base (the nearest
+row's), and that test passes; that the nearest row is not the datum's own is still #1062.
 
 Controls (pass)
 ---------------
@@ -190,13 +192,13 @@ def test_data_finer_than_the_models_output_grid_is_refused_on_a_late_time_base(
 
 @_end_to_end
 def test_ms_and_gntr_report_one_fit_for_one_configuration_on_a_late_time_base(tmp_path,
-                                                                              monkeypatch,
-                                                                              request):
+                                                                              monkeypatch):
     """The same configuration under two fit types. Either both refuse it, or both report the
     same best fit. At cb131fe1 gntr reports the nearest-row optimum (k = 1.0686 at 0.1164) and
     ms the data's own (k = 1.0063 at 0.00045), because ms simulates at the data's times and
-    gntr reads the action's rows."""
-    _known_1062(request)
+    gntr reads the action's rows. (After the seventeenth review ms reads each datum at the row
+    the objective scores it against, so both report the nearest-row fit; that the nearest row
+    is not the datum's own is #1062.)"""
     outcomes = {}
     for job in ('gntr', 'ms'):
         load, own, nearest_row = _coarse_grid_job(tmp_path / job, job, 100000)

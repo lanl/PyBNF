@@ -229,11 +229,13 @@ to cut, or a measured phase that already starts from a carried state), a scored 
 stop before its horizon (``stop_if``, ``steady_state=>1``), and any scored quantity that is a
 function of a whole series (an analytic per-series ``scale``, a data ``normalization``, a
 ``cumulative`` column, a ``postprocess`` script, or BPSL constraints). It also refuses
-``ind_var_rounding = 1``, which scores each datum against the nearest row of the action's own
-output grid while a segment is simulated at the data times themselves, and an experiment it has
-no finite time course to cut in: one with a datum at ``time = inf`` (a steady state, which the
-other fit types score against the last simulated row), or one measured only at the time its run
-starts. On the bngsim
+``ind_var_rounding = 1``, whose rule (the nearest row however far) it does not apply, and an
+experiment measured only at the time its run starts, which has no time course to cut. ``ms``
+reads each datum at the time of the simulated row the objective scores it against, by the
+objective's own rule: the nearest row within numpy's relative tolerance, and the last row for a
+steady state at ``time = inf``. So its segments, its knots and its certificate read the rows
+every other fit type reads, however the data file writes a time, and a datum no row matches is
+refused as the configuration loads. On the bngsim
 SBML/Antimony path it refuses a time course with a nonzero ``t_start``, which the ordinary SBML
 path does not yet honour (#884), and a model whose ODE state holds more than its species (a
 parameter or compartment a rate rule drives) or that has events: a knot carries the species

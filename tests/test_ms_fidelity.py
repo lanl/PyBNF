@@ -26,6 +26,8 @@ magnitude; ``t_start:`` dropped from an experiment with data; a column-joint obj
 a gradient fit; and a fraction given for a whole-number key.
 """
 
+import os
+import re
 import types
 from pathlib import Path
 
@@ -1409,32 +1411,123 @@ _REFINED_BY_MS = ('job_type = gntr', 'refine = 1', 'refine_method = ms')
 
 
 @_end_to_end
-@pytest.mark.parametrize('lines', [('job_type = ms',), _REFINED_BY_MS],
-                         ids=['job_type-ms', 'refine_method-ms'])
-def test_ms_refuses_a_steady_state_datum_as_the_configuration_loads(tmp_path, lines):
-    """A time course with one datum at ``time = inf``. Multiple shooting cannot integrate to it,
-    and it knows that from the data's time column. Refused as the configuration loads, naming
-    the experiment and the time, so a ``refine_method = ms`` is refused before its search runs;
-    it used to be refused only when the run built its grid. The same data without the steady
-    state load (control)."""
+def test_ms_reads_a_steady_state_datum_at_the_last_row(tmp_path, monkeypatch):
+    """A time course with one datum at ``time = inf``, 0.2 above the curve at ``t_end``. Every
+    fit type scores a steady state against the last row (ADR-0086), and ms now reads each
+    datum at the row the objective scores it against, so it reaches scipy's fit of the closed
+    form with that datum read at t = 4. It used to be refused, after a numpy warning, under a
+    message about knot order."""
     H.require_bng2pl()
     model = _decay_bngl(Path(tmp_path) / 'decay.bngl',
                         action='simulate({method=>"ode",t_start=>0,t_end=>4,n_steps=>8,'
                                'suffix=>"tc"})')
     times = 0.5 * np.arange(9)
-    common = ('edition = 2', 'bngl_backend = bngsim', 'objective = sos',
-              'uniform_var = k_deg 0.1 10') + lines
-    for folder in ('finite', 'steady'):
-        (Path(tmp_path) / folder).mkdir()
-    finite = _exp_file(Path(tmp_path) / 'finite' / 'tc.exp', times, np.exp(-0.7 * times),
-                       'A_tot')
-    _load(tmp_path, *common, 'model = %s : %s' % (model, finite))            # control
-    steady = Path(tmp_path) / 'steady' / 'tc.exp'
-    steady.write_text(Path(finite).read_text() + 'inf\t0\n')
-    with pytest.raises(PybnfError, match=r"cannot cut experiment 'tc' into segments: it has a "
-                                         r"measurement at time = inf, ") as caught:
-        _load(tmp_path, *common, 'model = %s : %s' % (model, steady))
-    assert any('steady state' in hint for hint in caught.value.hints)
+    values = np.exp(-0.7 * times) + 0.01 * np.random.default_rng(5).standard_normal(9)
+    at_infinity = float(np.exp(-0.7 * 4.0)) + 0.2
+    exp = _exp_file(Path(tmp_path) / 'tc.exp', times, values, 'A_tot')
+    Path(exp).write_text(Path(exp).read_text() + 'inf\t%.15g\n' % at_infinity)
+    read_at, observed = np.append(times, 4.0), np.append(values, at_infinity)
+    best = least_squares(lambda k: np.exp(-k[0] * read_at) - observed, [0.7], xtol=1e-14,
+                         ftol=1e-14, gtol=1e-14)
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'objective = sos',
+                 'uniform_var = k_deg 0.1 10', 'job_type = ms',
+                 'model = %s : %s' % (model, exp))
+    alg = _fit(conf, monkeypatch)
+    assert alg.trajectory.best_fit()['k_deg'] == pytest.approx(best.x[0], rel=1e-5)
+    assert alg.trajectory.best_score() == pytest.approx(best.cost, rel=1e-5)
+
+
+def _typed(times):
+    """A data set whose time column is ``times`` and whose values number the rows."""
+    arr = [np.asarray(times, dtype=float), np.arange(float(len(times)))]
+    return Data.from_columns(np.column_stack(arr), ['time', 'A_tot'])
+
+
+@pytest.mark.parametrize('t0, step, n', [(0.0, 1 / 60, 1440), (1e4, 0.1, 50), (1 / 3, 0.5, 8),
+                                         (1234.5612, 0.5, 8)])
+def test_each_datum_is_put_at_the_row_the_objective_scores_it_against(t0, step, n):
+    """``_at_matched_rows`` on rows ``t0 + k * step``, the data typed as a file writes them:
+    with six significant digits (``'%g'``), and with all of them. Each datum is put exactly at
+    the row index arithmetic names (on a late time base the relative tolerance also covers the
+    row before, and the nearest is the datum's own). The original data are left as they were."""
+    from pybnf.algorithms.optimizers.multiple_shooting import _at_matched_rows
+    rows = np.linspace(t0, t0 + n * step, n + 1)
+    for spelling in ('%g', '%.17g'):
+        typed = np.array([float(spelling % t) for t in rows])
+        data = _typed(typed)
+        seen = []
+        data.bind_to(seen.append)
+        matched = _at_matched_rows(data, rows, None, 'tc')
+        assert np.array_equal(np.asarray(matched.data)[:, 0], rows), spelling
+        assert np.array_equal(np.asarray(matched.data)[:, 1], np.arange(float(n + 1)))
+        assert np.array_equal(np.asarray(data.data)[:, 0], typed)        # untouched
+        assert not seen                                                  # nor notified
+
+
+def test_a_matched_copy_keeps_the_weights_and_the_per_measurement_table():
+    """Bootstrap weights and the per-measurement binding table are per data row, and scoring
+    reads them from the data it is handed; the matched copy carries them, row for row."""
+    from pybnf.algorithms.optimizers.multiple_shooting import _at_matched_rows
+    data = _typed([0.0, 0.5, 1.0])
+    data.weights = np.array([[1.0, 2.0], [1.0, 0.0], [1.0, 3.0]])
+    data.measurement_params = {'A_tot': {'s': ['a', 'b', 'c']}}
+    matched = _at_matched_rows(data, [0.0, 0.5, 1.0], None, 'tc')
+    assert np.array_equal(matched.weights, data.weights)
+    assert matched.measurement_params == data.measurement_params
+
+
+def test_a_steady_state_datum_is_put_at_the_last_row_and_one_with_no_row_is_refused():
+    """The objective's two other cases. A datum at ``t = inf`` is scored against the last row
+    (ADR-0086). A datum no row is close to has nothing to be scored against: refused, naming
+    it and the rows, as the objective would refuse it at its first evaluation."""
+    from pybnf.algorithms.optimizers.multiple_shooting import _at_matched_rows
+    rows = np.array([0.0, 1.0, 2.0])
+    matched = _at_matched_rows(_typed([0.0, np.inf, 2.0]), rows, None, 'tc')
+    assert np.array_equal(np.asarray(matched.data)[:, 0], [0.0, 2.0, 2.0])
+    for bad in (0.25, -1.0, -np.inf, np.nan):
+        with pytest.raises(PybnfError, match=r'suffix "tc": the data has time = %s, where the '
+                                             r'action writes no row' % re.escape('%.15g' % bad)):
+            _at_matched_rows(_typed([0.0, bad, 2.0]), rows, None, 'tc')
+
+
+@_end_to_end
+@pytest.mark.parametrize('action, start', [
+    ('t_start=>0,t_end=>4,n_steps=>8', 0.0),
+    ('t_start=>1/3,t_end=>1/3+4,n_steps=>8', 1 / 3),
+    ('t_start=>0.1*3,t_end=>2+2,n_steps=>7', 0.1 * 3),
+    ('t_start=>1234.5612,t_end=>1238.5612,n_output_steps=>8', 1234.5612),
+    ('t_start=>0,t_end=>4,sample_times=>[0.5,1,2.25,3]', 0.0),
+], ids=['steps', 'third', 'expressions', 'output-steps', 'sample-times'])
+def test_ms_reads_its_rows_where_the_bridge_writes_them(tmp_path, action, start):
+    """The rows ms reads a datum at (``_net_rows``) are the rows the ordinary bngsim ``.net``
+    path writes for the same action, which is what every other fit type scores: compared with
+    the time column of a real simulation, to within a unit in the last place, and the first row
+    is the action's start exactly."""
+    from pybnf.algorithms.optimizers.multiple_shooting import _net_rows, _net_start_time
+    H.require_bng2pl()
+    model_path = _decay_bngl(Path(tmp_path) / 'decay.bngl',
+                             action='simulate({method=>"ode",%s,suffix=>"tc"})' % action)
+    exp = _exp_file(Path(tmp_path) / 'tc.exp', [start], [1.0], 'A_tot')
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'objective = sos',
+                 'uniform_var = k_deg 0.1 10', 'job_type = de',
+                 'model = %s : %s' % (model_path, exp))
+    alg = H.build(conf, 'de')
+    model = alg.model_list[0]
+    sim_params, _mutant = MS._resolve_net_action(None, model, 'tc')
+    assert _net_start_time(model, sim_params, 'tc') == start
+    rows = _net_rows(model, sim_params, start)
+    folder = Path(tmp_path) / 'sim'
+    folder.mkdir()
+    home = os.getcwd()
+    try:
+        written = model.copy_with_param_set(alg.random_pset()).execute(str(folder), 'x', 0)['tc']
+    finally:
+        os.chdir(home)
+    times = np.asarray(written['time'], dtype=float)
+    assert times.shape == rows.shape, (times, rows)
+    assert rows[0] == start
+    assert np.all(np.abs(rows - times) <= np.spacing(np.maximum(np.abs(times), 1.0))), (
+        rows - times)
 
 
 @_end_to_end

@@ -486,3 +486,14 @@ of the answer.
   then between two floors' scores, then between two floors' trajectories -- were each fooled in
   one direction or the other, by integrator error, by a misfit elsewhere, or by an observable the
   states do not show. Representing the 0 removes the question.
+* **A datum is read at the row the objective scores it against.** Multiple shooting simulates a
+  segment at its data's times, and took them as the data file writes them. The objective reads
+  each datum at a simulated row: the nearest within numpy's relative tolerance, and the last for
+  a steady state at `t = inf` (ADR-0086). So how a time was written decided whether multiple
+  shooting could fit a job every other fit type fits: a first datum typed `0.333333` for
+  `t_start=>1/3` lay outside the horizon, one written a rounding error after the start left
+  segment 0 an output step the integrator refused, and a steady state made the horizon infinite.
+  Each datum's time is now replaced, before any grid is built, by the time of the row the
+  objective's rule names among the rows the ordinary path writes for the scored action, read as
+  that path reads them. Segments, knots and the certificate then read the rows every other fit
+  type reads, and a datum no row matches is refused as the configuration loads.

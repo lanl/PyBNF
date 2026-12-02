@@ -265,7 +265,13 @@ def test_a_rung_with_a_datum_on_a_snapped_knot_matches_the_closed_form(tmp_path)
         stage = seed_stage(specs, 4, alg.objective, alg.variables, alg._pset_from_u,
                            np.array([2.0]), pool=alg.pool)
         experiment, = stage.experiments
-        assert experiment.grid.knot_times == (0.3, 0.6, 0.9)
+        # Adapted after the seventeenth review: ms reads each datum at the time of the row the
+        # objective scores it against (multiple_shooting._at_matched_rows), here the row grid's
+        # 0.8999999999999999 for the datum typed 0.9. The knot is on that datum's own time, so
+        # the datum is still the fourth segment's, read at its start.
+        assert experiment.grid.knot_times == tuple(float(experiment.grid.times[i])
+                                                   for i in (3, 6, 9))
+        assert np.allclose(experiment.grid.knot_times, (0.3, 0.6, 0.9), rtol=0, atol=2e-16)
         layout = stage.layout
         seed = layout.initial_point(np.array([2.0]))
         slices = [layout.slice_of(name) for name in experiment.grid.block_names]

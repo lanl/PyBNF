@@ -55,6 +55,7 @@ searched:
   violation out of the reported likelihood.
 """
 
+import copy
 import logging
 from pathlib import Path
 from typing import ClassVar, Literal
@@ -560,8 +561,12 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             self._require_carryable_state(model, who=who)
             self._request_state_sensitivities(model)
             for suffix, exp_data in self.exp_data.get(model.name, {}).items():
-                backend, start = self._make_backend(model, suffix, who=who)
+                backend, start, rows = self._make_backend(model, suffix, who=who)
                 label = labels[(model.name, suffix)]
+                # Each datum at the time of the row the objective scores it against, so the
+                # segments, the knots and the certificate read the rows every other fit type
+                # reads, however the data file writes a time.
+                exp_data = _at_matched_rows(exp_data, rows, model, suffix)
                 routing = self._routings[(model.name, suffix)]
                 if routing.is_point_dependent:
                     raise PybnfError(
@@ -626,7 +631,10 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                  for condition, (read_params, read_ic) in columns.items()})
 
     def _make_backend(self, model, suffix, who='job_type = ms'):
-        """``(segment simulator, start time)`` for one scored ``(model, condition)`` pair.
+        """``(segment simulator, start time, output rows)`` for one scored ``(model, condition)``
+        pair. The rows are the times the ordinary path writes for the scored action
+        (:func:`_net_rows`, :func:`_sbml_rows`), which each datum is read at
+        (:func:`_at_matched_rows`).
 
         Two backends, because the two model paths differ in *what a simulation returns*,
         not in whether they have a state (#577). The SBML/Antimony path reports its species
@@ -646,12 +654,13 @@ class MultipleShootingAlgorithm(GradientOptimizer):
             action, mutant = self._resolve_sbml_action(model, suffix)
             self._require_simple_time_course(model, action, suffix, who=who)
             return (BngsimSegmentBackend(model, action, mutant, suffix, timeout=timeout),
-                    0.0)
+                    0.0, _sbml_rows(action))
         sim_params, mutant = self._resolve_net_action(model, suffix)
         self._require_simple_net_action(sim_params, suffix, who=who)
         self._require_fresh_net_start(model, sim_params, suffix, who=who)
+        start = _net_start_time(model, sim_params, suffix)
         return (NetSegmentBackend(model, sim_params, mutant, suffix, timeout=timeout),
-                _net_start_time(model, sim_params, suffix))
+                start, _net_rows(model, sim_params, start))
 
     def _resolve_sbml_action(self, model, suffix):
         """The ``(action, condition)`` pair whose output is scored under ``suffix``.
@@ -1009,12 +1018,14 @@ class MultipleShootingAlgorithm(GradientOptimizer):
 
         The same gates :meth:`_build_specs` applies to the built models -- the scored action
         is a plain ODE time course that starts from the model's own state, an SBML model's
-        state is its species, each experiment's data span a finite time after its start and
-        explicit knots lie inside that horizon, every experiment's knots have a name of their
-        own -- asked of the action lines and the SBML wrapper the
+        state is its species, each datum has a row of the scored action's output to be read
+        at, each experiment's data span a time after its start and explicit knots lie inside
+        that horizon, every experiment's knots have a name of their own -- asked of the
+        action lines and the SBML wrapper the
         configuration has already loaded. Under ``refine_method = ms`` the run-time gates are
         reached only once the search before the refine has finished.
         """
+        from ...bngsim_model.grid import unread_grid_options
         from ...pset import BNGLModel
         knots = tuple(float(t) for t in (config.config.get('ms_knots') or ()))
         models = list((getattr(config, 'models', None) or {}).values())
@@ -1032,14 +1043,22 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                     sim_params, _mutant = cls._resolve_net_action(None, model, suffix)
                     cls._require_simple_net_action(None, sim_params, suffix, who=who)
                     cls._require_fresh_net_start(None, model, sim_params, suffix, who=who)
-                    _check_grid(exp_data, labels[(str(model.name), str(suffix))],
-                                 _net_start_time(model, sim_params, suffix), knots)
+                    start = _net_start_time(model, sim_params, suffix)
+                    # An action naming an option the bngsim bridge does not read is not run on
+                    # it: bngl_backend = auto sends it to BNG2.pl, which the fit refuses by
+                    # name when it sets its models up, and bngsim refuses it as it loads. Its
+                    # rows are the bridge's to give only once it runs there.
+                    rows = (None if unread_grid_options(sim_params)
+                            else _net_rows(model, sim_params, start))
+                    _check_grid(exp_data, labels[(str(model.name), str(suffix))], start,
+                                knots, rows=rows, model=model, suffix=suffix)
             elif _is_sbml_path(model):
                 _require_species_only_state(model, who)
                 for suffix, exp_data in by_suffix.items():
                     action, _mutant = cls._resolve_sbml_action(None, model, suffix)
                     cls._require_simple_time_course(None, model, action, suffix, who=who)
-                    _check_grid(exp_data, labels[(str(model.name), str(suffix))], 0.0, knots)
+                    _check_grid(exp_data, labels[(str(model.name), str(suffix))], 0.0, knots,
+                                rows=_sbml_rows(action), model=model, suffix=suffix)
             else:
                 cls._require_carryable_state(None, model, who=who)
 
@@ -1238,16 +1257,102 @@ def _experiment_labels(keys):
     return labels
 
 
-def _check_grid(exp_data, label, start, knots):
+def _net_rows(model, sim_params, start):
+    """The times of the rows a scored ``.net`` ``simulate()`` writes, as the bngsim bridge
+    computes them (``_run_prepared_simulate``): the grid
+    :func:`~pybnf.bngsim_model.grid.simulate_output_grid` gives, its values read as BNGL
+    arithmetic as the bridge reads them, from ``start``. Its ``sample_times`` rows, or
+    ``n_steps`` equal steps to ``t_end`` (bngsim's ``n_points = n_steps + 1``).
+    ``continue=>1`` is refused before this is asked."""
+    from ...bngsim_model.expressions import _eval_numeric
+    from ...bngsim_model.grid import describe_action, simulate_output_grid
+    sample_times, t_end, n_steps = simulate_output_grid(
+        sim_params, describe_action(getattr(model, 'name', '?'), sim_params), 'ode',
+        t_start=start, evaluate=lambda value: _eval_numeric(str(value)))
+    if sample_times is not None:
+        return np.asarray(sample_times, dtype=float)
+    return np.linspace(float(start), float(t_end), int(n_steps) + 1)
+
+
+def _sbml_rows(action):
+    """The times of the rows a scored SBML/Antimony ``time_course`` writes, as the bngsim SBML
+    path computes them (``BngsimSbmlModel._run_simulation``): its data-derived points when it
+    has them, else ``stepnumber`` equal steps from 0 to ``time``. A nonzero ``t_start`` is
+    refused on this path before this is asked (#884)."""
+    points = getattr(action, 'explicit_points', None)
+    if points is not None:
+        return np.asarray(points, dtype=float)
+    return np.linspace(0.0, float(action.time), int(action.stepnumber) + 1)
+
+
+def _at_matched_rows(exp_data, rows, model, suffix):
+    """``exp_data`` with each datum's time replaced by the time of the simulated row the
+    objective scores it against.
+
+    The rule is the objective's (``SummationObjective._sim_row_for``): the nearest row within
+    numpy's relative tolerance (:func:`~pybnf.objective.matching_row`), and the last row for a
+    datum at ``t = inf`` (a steady state, ADR-0086). Multiple shooting simulates each segment
+    at its data's times, and used to take them as the file writes them, so how many digits a
+    time was written with decided whether ms could fit a job every other fit type fits: a
+    first datum typed ``0.333333`` for ``t_start=>1/3`` lay outside the horizon, and one a
+    rounding error after the start left segment 0 an output step the integrator refused. A
+    datum no row matches is refused here, naming it, as the objective would refuse it.
+
+    The copy shares everything else (bootstrap weights, the per-measurement table) with
+    ``exp_data``, which is left as it is."""
+    from ...objective import matching_row
+    rows = np.asarray(rows, dtype=float).reshape(-1)
+    arr = np.array(exp_data.data, dtype=float, copy=True)
+    col = exp_data.cols[exp_data.indvar]
+    missing = []
+    for i, time in enumerate(arr[:, col]):
+        if np.isposinf(time):
+            arr[i, col] = rows[-1]
+            continue
+        row = matching_row(rows, time)
+        if row is None:
+            missing.append(float(time))
+        else:
+            arr[i, col] = rows[row]
+    if missing:
+        name, listed = getattr(model, 'name', '?'), ', '.join('%.15g' % t for t in missing)
+        raise PybnfError(
+            'Model %s, simulate action with suffix "%s": the data has %s = %s, where the '
+            'action writes no row' % (name, suffix, exp_data.indvar, listed),
+            'Model %s, simulate action with suffix "%s" writes rows at %s = %s. Its data has '
+            '%s = %s, which no row matches, so no fit type can score it. Give the action an '
+            'output time there, or remove the data.'
+            % (name, suffix, exp_data.indvar, _rows_text(rows), exp_data.indvar, listed))
+    out = copy.copy(exp_data)
+    # The array is set past the property: its setter notifies the original's observers.
+    out._observers = []
+    out._data = arr
+    return out
+
+
+def _rows_text(rows):
+    """``rows`` for a message: all of a short list, the ends of a long one."""
+    rows = [float(t) for t in rows]
+    if len(rows) <= 8:
+        return ', '.join('%.15g' % t for t in rows)
+    return '%s, ..., %s (%i rows)' % (', '.join('%.15g' % t for t in rows[:3]),
+                                      '%.15g' % rows[-1], len(rows))
+
+
+def _check_grid(exp_data, label, start, knots, rows=None, model=None, suffix=None):
     """Refuse an experiment multiple shooting cannot cut, by building, from the times and start
     the run uses (:class:`~pybnf.shooting.problem.ShootingExperiment`), the grids it would.
 
-    The one-segment grid, which every rung's grid checks first: a measurement at a time that
-    is not finite (a steady state at ``inf``), and a horizon that does not end after its start
-    (an experiment measured only at its start time), are refused at every segment count. Then
-    the grid the finest rung would use with explicit ``ms_knots``, which must lie strictly
-    inside the horizon. Each under the experiment's knot name (:func:`_experiment_labels`,
-    which says which model's when two share a suffix)."""
+    With the scored action's ``rows``, each datum is first put at the row it is scored against
+    (:func:`_at_matched_rows`), as :meth:`MultipleShootingAlgorithm._build_specs` puts it,
+    which refuses a datum no row matches. Then the one-segment grid, which every rung's grid
+    checks first: a time that is not finite, and a horizon that does not end after its start
+    (an experiment measured only at its start time), are refused at every segment count.
+    Then the grid the finest rung would use with explicit ``ms_knots``, which must lie
+    strictly inside the horizon. Each under the experiment's knot name
+    (:func:`_experiment_labels`, which says which model's when two share a suffix)."""
+    if rows is not None:
+        exp_data = _at_matched_rows(exp_data, rows, model, suffix)
     times = np.asarray(exp_data.data, dtype=float)[:, exp_data.cols[exp_data.indvar]]
     SegmentGrid(times, 1, label=str(label), start=start)
     if knots:

@@ -64,8 +64,10 @@ cannot see the rows.
 * ``test_ms_and_gntr_give_one_verdict_when_the_rows_are_known_only_at_run_time``. **Fails**.
 
 After the review: the cap was reverted, so finding 1's tests pass. Findings 2 and 3 predate
-the branch and are filed, with round 14's between-rows case, as #1062; their tests are strict
-xfails for the cases that fail.
+the branch and are filed, with round 14's between-rows case, as #1062; finding 2's tests are
+strict xfails for the cases that fail. After the seventeenth review ms reads each datum at the
+row the objective scores it against, evaluating ``t_end=>1+1`` as the bridge does, so it
+refuses finding 3's data as it loads, and finding 3's test passes.
 
 Controls (pass)
 ---------------
@@ -102,10 +104,10 @@ from . import recovery_harness as H
 from .test_ms_review13_segments import _end_to_end, _load
 
 
-#: Findings 2 and 3 are filed as #1062 (with round 14's between-rows case) and kept as strict
-#: xfails for the cases that fail.
+#: Finding 2 is filed as #1062 (with round 14's between-rows case) and kept as strict xfails for
+#: the cases that fail.
 _ISSUE_1062 = ('#1062: a time between two rows is matched to one of them once the relative '
-               'tolerance (1e-5 of the time) reaches it; ms never reads the rows')
+               'tolerance (1e-5 of the time) reaches it')
 
 
 def _known_1062(request, condition=True):
@@ -430,13 +432,13 @@ def test_both_fit_types_refuse_data_without_rows_when_the_rows_are_known_at_load
 
 @_end_to_end
 def test_ms_and_gntr_give_one_verdict_when_the_rows_are_known_only_at_run_time(tmp_path,
-                                                                               monkeypatch,
-                                                                               request):
+                                                                               monkeypatch):
     """With ``t_end=>1+1`` the same model and data load. Either both fit types refuse the
     data that have no row, or both report one fit. At a4641f09 (and on main) gntr ends with
     "time=0.25 ... is not in the simulation output" and ms completes with the data's own
-    optimum (k = 1.00625 at 0.00045, scipy's), having never read the action's rows."""
-    _known_1062(request)
+    optimum (k = 1.00625 at 0.00045, scipy's), having never read the action's rows. (After the
+    seventeenth review ms reads each datum at its matched row, evaluating ``t_end=>1+1`` as
+    the bridge does, so it refuses the data with no row as it loads.)"""
     verdicts = {}
     for job in ('gntr', 'ms'):
         load, own = _coarse_job(tmp_path / job, job, '1+1')
