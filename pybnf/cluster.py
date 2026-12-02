@@ -256,6 +256,10 @@ class Cluster:
         self._ssh_output_file = None
         self._ssh_expected_workers = None
         self._ssh_out_dir = None
+        # The LocalCluster a local run starts, and so owns (#1063). It has to be closed by
+        # PyBNF: closing a Client closes a cluster only when the Client started that cluster
+        # itself, and this one is handed to the Client ready-made. None on every other path.
+        self._local_cluster = None
 
         # Where the client should look for the scheduler. This is the user's
         # ``scheduler_file`` when they are attaching to a cluster of their own, and the
@@ -353,9 +357,25 @@ class Cluster:
                             % lc_kwargs['n_workers'])
             else:
                 logger.info('Creating a local client with one single-threaded worker per available core')
-            lc = LocalCluster(**lc_kwargs)
-            self.client = Client(lc)
-            self.client.run(init_logging, log_prefix, debug, log_level_name)
+            self._local_cluster = LocalCluster(**lc_kwargs)
+            # The workers are running from here on. If the client cannot be made or cannot
+            # reach them, stop them before propagating, as the srun and dask ssh paths do.
+            client = None
+            try:
+                client = Client(self._local_cluster)
+                client.run(init_logging, log_prefix, debug, log_level_name)
+            except Exception:
+                # The bring-up error is what the user needs to see, so a failure to close the
+                # client while cleaning up after it is logged rather than raised in its place.
+                if client is not None:
+                    try:
+                        client.close()
+                    except Exception:
+                        logger.exception('Could not close the dask client after the local '
+                                         'cluster failed to start')
+                self.stop_own_processes()
+                raise
+            self.client = client
             self.local = True
 
         # Required because with distributed v1.22.0, logger breaks after calling Client()
@@ -1311,14 +1331,21 @@ class Cluster:
         """
         Terminates the processes PyBNF started for this run, after the fitting run completes
 
-        The worker launcher goes first and the scheduler second: terminating srun signals
-        the workers, which are the processes that would otherwise be left talking to a
-        scheduler that is already gone. Nothing here touches a cluster PyBNF did not start
-        -- ``scheduler_file`` and ``scheduler_node`` runs have no processes of their own.
+        The client is closed first, and then the processes it was talking to. Of those, the
+        worker launcher goes first and the scheduler second: terminating srun signals the
+        workers, which are the processes that would otherwise be left talking to a scheduler
+        that is already gone. A local run's LocalCluster is closed here too, because closing
+        the client does not close it (#1063). Nothing here touches a cluster PyBNF did not
+        start -- ``scheduler_file`` and ``scheduler_node`` runs have no processes of their own.
+
+        The processes are stopped even if closing the client fails, and that failure is then
+        raised.
         """
         logger.info('Closing client')
-        self.client.close()
-        self.stop_own_processes()
+        try:
+            self.client.close()
+        finally:
+            self.stop_own_processes()
 
     def stop_own_processes(self):
         """
@@ -1327,6 +1354,13 @@ class Cluster:
         Separate from :meth:`teardown` because bring-up can fail before there is a client to
         close, and the processes started up to that point still have to be stopped.
         """
+        if self._local_cluster is not None:
+            # A local run's scheduler and workers (#1063). Closing the LocalCluster waits for
+            # its worker processes to exit. Cleared first, so a second call never closes it
+            # again.
+            local_cluster, self._local_cluster = self._local_cluster, None
+            logger.info('Closing the local dask cluster')
+            local_cluster.close()
         if self._dask_proc:
             self.stop_process(self._dask_proc, 'worker launcher subprocess')
             self._dask_proc = None

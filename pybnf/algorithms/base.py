@@ -1770,7 +1770,7 @@ class Algorithm(ABC):
         worker count comes from dask; anything that goes wrong reading it is logged and
         never stops a fit.
         """
-        # A local run drives a LocalCluster that the Client owns, so client.cluster is set.
+        # A local run hands its Client the LocalCluster it drives, so client.cluster is set.
         # A cluster run connects to a scheduler by file or address and has no such object.
         if getattr(client, 'cluster', None) is not None:
             return

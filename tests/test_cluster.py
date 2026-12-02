@@ -917,10 +917,11 @@ class _ProcStub:
 
 
 class _ClientStub:
-    def __init__(self, workers=('tcp://n1:1',)):
+    def __init__(self, workers=('tcp://n1:1',), events=None):
         self.run_calls = []
         self.closed = False
         self._workers = dict.fromkeys(workers, {})
+        self.events = events     # shared with a _LocalClusterStub to record close order
 
     def run(self, *args, **kwargs):
         self.run_calls.append((args, kwargs))
@@ -930,6 +931,21 @@ class _ClientStub:
 
     def close(self):
         self.closed = True
+        if self.events is not None:
+            self.events.append('client closed')
+
+
+class _LocalClusterStub:
+    """Stands in for a ``LocalCluster``. ``events`` is shared with a client stub when a
+    test needs the order the two were closed in (#1063)."""
+
+    def __init__(self, events=None):
+        self.close_calls = 0
+        self.events = events if events is not None else []
+
+    def close(self):
+        self.close_calls += 1
+        self.events.append('cluster closed')
 
 
 class _Recorder:
@@ -950,20 +966,43 @@ class _Recorder:
         self.srun_setup_calls = []   # (scheduler_file, out_dir, node_names, parallel_count)
         self.srun_worker_procs = None  # the srun worker procs fake_setup_srun handed back
         self.srun_wait_calls = []    # (client, worker_procs, expected, worker_logs)
+        self.client_raises = None        # set by _patch_init (#1063)
+        self.client_run_raises = None
+        self.client_close_raises = None
+        self.events = []                 # 'client closed' / 'cluster closed', in order
 
     def Client(self, *args, **kwargs):
         self.client_calls.append((args, kwargs))
-        self.last_client = _ClientStub()
+        if self.client_raises:
+            raise self.client_raises
+        self.last_client = _ClientStub(events=self.events)
+        if self.client_run_raises:
+            def run(*a, **k):
+                self.last_client.run_calls.append((a, k))
+                raise self.client_run_raises
+            self.last_client.run = run
+        if self.client_close_raises:
+            def close():
+                self.last_client.closed = True
+                self.events.append('client closed')
+                raise self.client_close_raises
+            self.last_client.close = close
         return self.last_client
 
     def LocalCluster(self, *args, **kwargs):
         self.lc_calls.append((args, kwargs))
-        self.last_lc = object()
+        self.last_lc = _LocalClusterStub(events=self.events)
         return self.last_lc
 
 
-def _patch_init(monkeypatch, read_returns=(None, None), srun_raises=None, ssh_raises=None):
+def _patch_init(monkeypatch, read_returns=(None, None), srun_raises=None, ssh_raises=None,
+                client_raises=None, client_run_raises=None, client_close_raises=None):
     rec = _Recorder()
+    # What the local branch's Client does wrong, if anything: fail to be made, fail to
+    # broadcast init_logging to the workers, or fail to close during the cleanup (#1063).
+    rec.client_raises = client_raises
+    rec.client_run_raises = client_run_raises
+    rec.client_close_raises = client_close_raises
     monkeypatch.setattr(cluster, 'Client', rec.Client)
     monkeypatch.setattr(cluster, 'LocalCluster', rec.LocalCluster)
     monkeypatch.setattr(cluster, 'init_logging',
@@ -1166,6 +1205,70 @@ class TestInitClientDispatch:
         assert lc_kwargs['threads_per_worker'] == 1
 
 
+class TestLocalClusterOwnership:
+    """A local run starts its LocalCluster, so PyBNF has to close it: closing the Client
+    does not close a cluster object the Client was handed (#1063)."""
+
+    @pytest.mark.parametrize('parallel_count', [None, 3])
+    def test_a_local_run_keeps_the_cluster_it_started(self, monkeypatch, parallel_count):
+        """Oracle: the object the patched LocalCluster factory returned."""
+        rec = _patch_init(monkeypatch)
+        c = _build(_cfg(parallel_count=parallel_count))
+
+        assert c._local_cluster is rec.last_lc
+        assert rec.last_lc.close_calls == 0          # still in use until teardown
+
+    @pytest.mark.parametrize('cfg_kwargs, read_returns', [
+        ({'scheduler_file': '/s.json'}, (None, None)),
+        ({'scheduler_node': 'h', 'worker_nodes': ['w1']}, (None, None)),
+        ({}, ('sched9', 'sched9 c1')),                         # dask ssh to detected nodes
+        ({'cluster_type': 'slurm-srun'}, ('n1', 'n1')),        # srun launcher
+    ])
+    def test_no_other_path_starts_or_keeps_a_local_cluster(self, monkeypatch, tmp_path,
+                                                           cfg_kwargs, read_returns):
+        """The ssh, srun and scheduler_file paths connect to a scheduler elsewhere; there is
+        no LocalCluster for teardown to close."""
+        monkeypatch.chdir(tmp_path)
+        rec = _patch_init(monkeypatch, read_returns=read_returns)
+        c = _build(_cfg(output_dir=str(tmp_path), **cfg_kwargs))
+
+        assert rec.lc_calls == []
+        assert c._local_cluster is None
+
+    def test_a_client_that_cannot_be_made_closes_the_cluster(self, monkeypatch):
+        """The workers are running as soon as the LocalCluster exists. If the Client cannot
+        be made, the constructor never returns a Cluster, so nothing else could tear the
+        workers down: the constructor closes the cluster itself and re-raises the error."""
+        rec = _patch_init(monkeypatch, client_raises=OSError('no scheduler'))
+        with pytest.raises(OSError, match='no scheduler'):
+            _build(_cfg(parallel_count=2))
+
+        assert rec.last_lc.close_calls == 1
+
+    def test_a_failed_logging_broadcast_closes_the_client_and_then_the_cluster(
+            self, monkeypatch):
+        """init_logging is broadcast to the workers through the client. If that fails, the
+        client is closed and then the cluster, and the broadcast's error is the one raised."""
+        rec = _patch_init(monkeypatch, client_run_raises=ValueError('bad log level'))
+        with pytest.raises(ValueError, match='bad log level'):
+            _build(_cfg(parallel_count=2))
+
+        assert len(rec.last_client.run_calls) == 1
+        assert rec.events == ['client closed', 'cluster closed']
+
+    def test_a_client_that_fails_to_close_does_not_hide_the_bring_up_error(
+            self, monkeypatch, caplog):
+        """Cleaning up after a failed bring-up must not replace the error that ended it, and
+        must still close the cluster."""
+        rec = _patch_init(monkeypatch, client_run_raises=ValueError('bad log level'),
+                          client_close_raises=RuntimeError('close timed out'))
+        with caplog.at_level('ERROR'), pytest.raises(ValueError, match='bad log level'):
+            _build(_cfg(parallel_count=2))
+
+        assert rec.events == ['client closed', 'cluster closed']
+        assert any('Could not close the dask client' in r.message for r in caplog.records)
+
+
 class TestLocalClusterKwargs:
     """The single place the local thread/worker policy is decided (#526)."""
 
@@ -1209,7 +1312,8 @@ class TestLocalClusterKwargs:
 # --------------------------------------------------------------------------- #
 # teardown — close the client, terminate the launcher proc only if it exists
 # --------------------------------------------------------------------------- #
-def _torn_down(client=None, dask_proc=None, scheduler_proc=None, scheduler_file=None):
+def _torn_down(client=None, dask_proc=None, scheduler_proc=None, scheduler_file=None,
+               local_cluster=None):
     """A Cluster built by hand, carrying only the attributes teardown reads."""
     c = object.__new__(cluster.Cluster)
     c.client = client if client is not None else _ClientStub()
@@ -1217,10 +1321,53 @@ def _torn_down(client=None, dask_proc=None, scheduler_proc=None, scheduler_file=
     c._scheduler_proc = scheduler_proc
     c._own_scheduler_file = scheduler_file
     c._ssh_output_file = None
+    c._local_cluster = local_cluster
     return c
 
 
 class TestTeardown:
+
+    def test_a_local_run_closes_its_client_and_then_its_cluster(self, monkeypatch):
+        """#1063: closing the client does not close a LocalCluster it was handed, so teardown
+        closes the cluster itself, after the client, and then holds no reference to it."""
+        rec = _patch_init(monkeypatch)
+        c = _build(_cfg(parallel_count=2))
+
+        c.teardown()
+
+        assert rec.events == ['client closed', 'cluster closed']
+        assert c._local_cluster is None
+
+    def test_a_client_that_fails_to_close_still_gets_its_cluster_closed(self):
+        """The workers are stopped even when closing the client raises, and the client's
+        error is still raised (main() logs it)."""
+        events = []
+        client = _ClientStub(events=events)
+
+        def failing_close():
+            events.append('client closed')
+            raise RuntimeError('close timed out')
+
+        client.close = failing_close
+        lc = _LocalClusterStub(events)
+        c = _torn_down(client=client, local_cluster=lc)
+
+        with pytest.raises(RuntimeError, match='close timed out'):
+            c.teardown()
+
+        assert events == ['client closed', 'cluster closed']
+
+    def test_stop_own_processes_closes_a_local_cluster_once(self):
+        """stop_own_processes runs from a failed bring-up and from teardown; the second call
+        must not close the cluster again."""
+        lc = _LocalClusterStub()
+        c = _torn_down(local_cluster=lc)
+
+        c.stop_own_processes()
+        c.stop_own_processes()
+
+        assert lc.close_calls == 1
+        assert c._local_cluster is None
 
     def test_closes_client_and_terminates_proc(self):
         """With a live dask ssh proc, teardown closes the client and terminates
