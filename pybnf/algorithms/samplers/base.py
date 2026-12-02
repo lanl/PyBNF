@@ -336,28 +336,50 @@ class BayesianAlgorithm(Algorithm):
 
         check_run_budget makes a run that cannot record a draw impossible to start, and
         check_convergence keeps an R-hat stop from coming first, but a run can still stop
-        early for another reason, such as the wall-time budget (wall_time_fit). Finishing such
-        a run with "Fitting complete" and an empty samples.txt is the end state #921 is about,
-        so ``pybnf.main`` ends it with this error instead, after the run's files and its
-        method_chain.json are written.
+        early for another reason: the wall-time budget (wall_time_fit) or min_objective.
+        Finishing such a run with "Fitting complete" and no draw is the end state #921 is
+        about, so ``pybnf.main`` ends it with this error instead, after the run's files and its
+        method_chain.json are written. A samples.txt that is missing altogether counts as no
+        draw. None for a sampler that keeps no samples file (a reset for a replicate).
         """
-        if self.samples_file is None or not os.path.exists(self.samples_file):
+        if self.samples_file is None:
             return None
-        with open(self.samples_file) as f:
-            if any(line.strip() and not line.startswith('#') for line in f):
-                return None
         # samples.txt's own window: the first record of the draws (am's second record,
         # combined_params.txt, opens later and is not what this file reports).
         label, after = self.recording_windows(self.config.config)[0][:2]
+        window = 'at each multiple of sample_every (%d) after %s (%d)' % (self.sample_every,
+                                                                           label, after)
+        if os.path.exists(self.samples_file):
+            with open(self.samples_file) as f:
+                if any(line.strip() and not line.startswith('#') for line in f):
+                    return None
+            what = ('before any iteration recorded a draw into samples.txt, which takes one %s'
+                    % window)
+        else:
+            what = ('and its samples.txt (%s) is missing; that file takes a draw %s'
+                    % (self.samples_file, window))
+        min_objective = self.config.config.get('min_objective', float('-inf'))
+        best = self.trajectory.best_score() if len(self.trajectory) else None
+        out = Path(self.config.config['output_dir'])
+        resumable = (out / 'alg_backup.bp').exists() or (out / 'alg_finished.bp').exists()
+        resume = ['Resume it with -r N to continue sampling.'] if resumable else []
+        if self.stop_reason:
+            cause = self.stop_reason
+            hints = resume + ['Give the run more time (wall_time_fit), or lower burn_in or '
+                              'sample_every.']
+        elif best is not None and best < min_objective:
+            cause = 'min_objective (%g) was reached, at objective %g' % (min_objective, best)
+            hints = ['min_objective stops a sampler at the first parameter set that scores '
+                     'below it, here before any draw was recorded. Remove min_objective.']
+        else:
+            cause = 'the sampler stopped'
+            hints = resume + ['Lower burn_in or sample_every.']
         return PybnfError(
             'the run ended with no recorded draw',
             f"The run stopped at iteration {min(self.iteration)} of {self.max_iterations} "
-            f"({self.stop_reason or 'the sampler stopped'}) before any iteration recorded a "
-            f"draw into samples.txt, which happens at each multiple of sample_every "
-            f"({self.sample_every}) after {label} ({after}). Its samples.txt, histograms and "
-            f"credible intervals are empty.",
-            "Resume it with -r N to continue sampling, give the run more time (wall_time_fit), "
-            "or lower burn_in or sample_every.")
+            f"({cause}) {what}. The run has no posterior samples, histograms or credible "
+            f"intervals.",
+            hints)
 
     def _has_recorded_a_draw(self, iteration):
         """Whether iterations up to ``iteration`` put a draw into every record."""

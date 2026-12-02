@@ -777,6 +777,12 @@ def main():
             # finish, and would only add _end copies of what this one wrote.
             empty = alg.empty_result_error()
             if empty is not None:
+                if config.config['refine'] == 1:
+                    # Recorded, as every other skipped refine is: the record says which
+                    # requested phases did not run, and why.
+                    _record_phase(alg, 'refine', config.config['refine_method'],
+                                  method_chain.SKIPPED,
+                                  reason='the fit ended with no recorded draw')
                 alg = None
                 raise empty
         else:

@@ -1990,6 +1990,10 @@ Algorithm Options
   reading its results as a completed search. ``Results/method_chain.json`` records which
   methods actually ran, and why any requested phase did not.
 
+  The exception is a sampler stopped before it recorded any draw: it has no posterior to
+  report, so after writing its files the run ends with an error rather than "Fitting
+  complete". Resume it with ``-r N`` if it left a backup, or give it more time.
+
   Not available for ``job_type = hmc`` (which samples in process, with no simulation loop
   for the budget to stop) -- naming it there is an error rather than a silent no-op.
   ``job_type = lwf`` checks the budget before each data row instead, so it may overrun by one row
@@ -3083,7 +3087,9 @@ For DREAM
   parameter-rich or strongly correlated posteriors mix. Composes with the ``de`` and ``whitened``
   proposals and with the snooker update; ``proposal = kalman`` requires ``n_try = 1``. Default: ``1``
   If set to a positive value, the algorithm stops automatically once all parameters have
-  :math:`\hat{R}` below this threshold (checked after burn-in). Set to 0 to disable. A common
+  :math:`\hat{R}` below this threshold. It is checked only once the run has recorded a draw
+  (for ``am``, once a draw has also reached ``combined_params.txt``), so a stop never leaves
+  ``samples.txt`` empty. Set to 0 to disable. A common
   threshold is 1.05. Default: 0 (disabled)
 
 ``diagnostics_every = int``
