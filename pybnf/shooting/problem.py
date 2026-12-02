@@ -147,6 +147,13 @@ class ShootingExperiment:
         self.horizon = horizon
         self.placement = str(placement)
         self.knots = tuple(float(t) for t in (knots or ()))
+        #: The knot offsets (:data:`KNOT_OFFSET` of each state's scale) every rung of one
+        #: ladder uses, fixed by its first rung's seeding. A ladder carries a knot from rung to
+        #: rung as its coordinate, so two rungs that decoded it with offsets of their own read
+        #: one coordinate as two states: a 0 carried to a rung whose scale had risen held
+        #: -5e-23, and a Hill law of it was NaN. ``None`` until a ladder seeds its first rung;
+        #: :func:`~pybnf.shooting.driver.run_multiple_shooting` clears it for each start.
+        self.knot_offsets = None
 
     def grid(self, n_segments):
         """This experiment's knots at one segment count."""
@@ -229,16 +236,18 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
     """
 
     def __init__(self, experiments, objective, variables, pset_from_u, blocks, scales,
-                 name=None, pool=None):
+                 name=None, pool=None, offsets=None):
         self.experiments = list(experiments)
         self._pool = pool or SERIAL
         self.objective = objective
         self.variables = list(variables)
         self._pset_from_u = pset_from_u
         self._scales = dict(scales)
-        #: Each experiment's per-state knot offsets (:data:`KNOT_OFFSET` of its scale).
-        self._offsets = {key: KNOT_OFFSET * np.asarray(value, dtype=float)
-                         for key, value in self._scales.items()}
+        #: Each experiment's per-state knot offsets: the ladder's (``offsets``, from
+        #: :attr:`ShootingExperiment.knot_offsets`), else :data:`KNOT_OFFSET` of this stage's
+        #: scales for a stage built on its own.
+        self._offsets = {key: np.asarray((offsets or {}).get(key, KNOT_OFFSET * np.asarray(
+            value, dtype=float)), dtype=float) for key, value in self._scales.items()}
         self._name = name or ('m=%i' % (self.experiments[0].grid.n_segments
                                         if self.experiments else 1))
 
@@ -628,12 +637,14 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
     reported = np.asarray(reported, dtype=float).reshape(-1)
     pset = pset_from_u(reported)
     name = name or ('m=%i' % n_segments)
-    staged, blocks, scales = [], [], {}
+    staged, blocks, scales, offsets = [], [], {}, {}
     for spec in specs:
         experiment = SegmentedExperiment(spec, spec.grid(n_segments))
         seeds, magnitude = _seed_knots(experiment, pset)
         scales[experiment.key] = magnitude
-        offset = KNOT_OFFSET * magnitude
+        if spec.knot_offsets is None:
+            spec.knot_offsets = KNOT_OFFSET * magnitude
+        offset = offsets[experiment.key] = spec.knot_offsets
         centre = np.log10(magnitude)
         lower, upper = centre - aux_decades, centre + aux_decades
         for block_name, knot_time, seed in zip(experiment.grid.block_names,
@@ -655,22 +666,23 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
                                         block_upper, initial))
         staged.append(experiment)
     return MultipleShootingProblem(staged, objective, variables, pset_from_u, blocks, scales,
-                                   name=name, pool=pool)
+                                   name=name, pool=pool, offsets=offsets)
 
 
 def _seed_knots(experiment, pset):
     """``(per-knot seed states, per-state magnitude)`` from one unsegmented simulation.
 
-    The magnitude is the larger of the state's declared value and the largest value the
-    seeding trajectory actually reaches. Declared values alone understate a species that
-    starts empty and grows -- which on an oscillator is most of them -- and a constraint
-    scale that understates its state hands the penalty term a condition number for free,
-    which is the corner ADR-0109's scaling exists to close. A species declared at 0 is
-    measured by what it reaches, not by the median of the other declarations
-    (:attr:`~pybnf.shooting.backend.SegmentBackend.nominal_state`), which made a product at
-    4e-3 beside a substrate at 1e6 read a hundredfold defect as feasible. That stand-in is
-    used only when the seeding run fails, and the knots then fall back to it too. Every
-    magnitude is floored at :data:`STATE_FLOOR` of the experiment's largest.
+    The magnitude is the largest value the seeding trajectory reaches, which starts from the
+    state's own value at this point under this experiment's condition. Declared values
+    understate a species that starts empty and grows -- which on an oscillator is most of
+    them -- and a constraint scale that understates its state hands the penalty term a
+    condition number for free, which is the corner ADR-0109's scaling exists to close. They
+    also overstate one a condition lowers. A species declared at 0 used to take the median of
+    the other declarations (:attr:`~pybnf.shooting.backend.SegmentBackend.nominal_state`),
+    which made a product at 4e-3 beside a substrate at 1e6 read a hundredfold defect as
+    feasible. That stand-in is used only when the seeding run fails, and the knots then fall
+    back to it too. Every magnitude is floored at :data:`STATE_FLOOR` of the experiment's
+    largest.
     """
     grid = experiment.grid
     nominal = np.asarray(experiment.backend.nominal_state, dtype=float)
@@ -687,8 +699,11 @@ def _seed_knots(experiment, pset):
     if not np.all(np.isfinite(trajectory)):
         return fallback
     times = np.asarray(data.data, dtype=float)[:, data.cols[data.indvar]]
-    declared = np.abs(np.asarray(experiment.backend.declared_state, dtype=float))
-    magnitude = np.maximum(declared, np.max(trajectory, axis=0))
+    # The seeding run starts from each state's own value under this experiment's condition at
+    # this point, so its trajectory alone is the scale; a declared value is the model as
+    # written, and taking the larger of the two scaled a state a condition lowers by the wild
+    # type's value (a knot holding twice its state read as continuous).
+    magnitude = np.max(trajectory, axis=0)
     seeds = []
     for knot_time in grid.knot_times:
         row = int(np.argmin(np.abs(times - knot_time)))

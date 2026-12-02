@@ -95,7 +95,6 @@ class BngsimSegmentBackend(SegmentBackend):
                 "bngsim SBML/Antimony backend (an SBML model needs 'sbml_backend = bngsim')."
                 % getattr(model, 'name', '?'))
         self._states = tuple(model.species_names)
-        self._declared = _declared_values(model, self._states)
         self._nominal = _nominal_state(model, self._states)
         self.n_simulations = 0
         self._point = None          # identity of the PSet the prepared lanes hold
@@ -120,10 +119,6 @@ class BngsimSegmentBackend(SegmentBackend):
     @property
     def nominal_state(self):
         return self._nominal
-
-    @property
-    def declared_state(self):
-        return self._declared
 
     def open_lanes(self, pset, n_lanes):
         """Build up to ``n_lanes`` engine+simulator pairs at ``pset``; return how many.

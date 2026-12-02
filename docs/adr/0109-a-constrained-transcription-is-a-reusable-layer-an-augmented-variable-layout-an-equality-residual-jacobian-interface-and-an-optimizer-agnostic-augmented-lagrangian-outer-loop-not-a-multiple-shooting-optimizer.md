@@ -461,7 +461,9 @@ of the answer.
   value keeps its relative precision, the chain factor `ln(10) 10**u` is unchanged, and with the
   offset and the floor under each state's scale relative to the experiment's states, the
   transcription is the same in any units; an absolute 1e-12 was larger than every state of a
-  model in femtomolar units. The 0 is exact at the seed; the search may move it within its box. A plain
+  model in femtomolar units. The 0 is exact at the seed; the search may move it within its box.
+  The offsets are fixed for a whole ladder, at its first rung: the ladder carries a knot as its
+  coordinate, and a rung that decoded it with offsets of its own read a carried 0 as `±5e-23`. A plain
   log10 had to write a 0 as a small floor, which changed the fit wherever the model amplified it
   (an unseeded autocatalyst regrows from it; a ratio of two floored species reads 0.5 where it
   is 0). Three successive tests of whether a floor mattered -- against the single-shoot score,

@@ -101,6 +101,10 @@ def run_multiple_shooting(specs, objective, variables, pset_from_u, reported_sta
     start held ``-147.0`` while an earlier iterate certified at ``-196.3``.
     """
     rungs, _dropped = feasible_ladder(specs, ladder)
+    for spec in specs:
+        # Each start's ladder fixes its own knot offsets at its first rung (see
+        # ShootingExperiment.knot_offsets).
+        spec.knot_offsets = None
     if inner_solver is None:
         inner_solver = GaussNewtonSolver(stop_check=stop_check)
     stages = coarsening_stages(specs, rungs, objective, variables, pset_from_u,

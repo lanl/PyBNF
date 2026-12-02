@@ -145,13 +145,6 @@ class SegmentBackend(ABC):
         del pset, n_lanes
         return 1
 
-    @property
-    def declared_state(self):
-        """Each carried state's declared value, a zero kept as zero: what a state's scale is
-        measured from when the seeding run says what the state reaches. Defaults to
-        :attr:`nominal_state`."""
-        return self.nominal_state
-
     def integration_tolerances(self):
         """``(atol, rtol)`` a segment is integrated at: the largest values in force, so a
         state's numerical error at a knot is about ``atol + rtol * |state|`` at most. bngsim's
