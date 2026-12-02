@@ -560,9 +560,9 @@ def test_a_resume_that_more_iterations_cannot_cure_does_not_suggest_them(tmp_pat
     assert 'Start a fresh run with a corrected config file.' in info.value.message
 
 
-@pytest.mark.parametrize('beta, hint', [('0.25', 'use job_type = mh'),
-                                        ('0.5 1', 'use job_type = pt')])
+@pytest.mark.parametrize('beta, hint', [('0.25', 'use job_type = pt, which tempers by beta'),
+                                        ('0.5 1', 'use job_type = pt for a ladder of betas')])
 def test_the_beta_hint_does_not_send_a_ladder_to_mh(tmp_path, monkeypatch, beta, hint):
-    """mh honours one beta but pools the draws of several, so a list is pointed at pt."""
+    """mh pools the draws of several betas, and is deprecated, so both point at pt (review 6)."""
     error = _refusal(tmp_path, monkeypatch, _lines('dream', 'beta = %s' % beta))
     assert hint in error.message

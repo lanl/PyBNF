@@ -4449,7 +4449,9 @@ class Configuration:
         configuration loads, for the reason :meth:`check_trajectory_output_job_type` gives: a
         configuration is also loaded to read a finished run back (``inference_data.from_pybnf``
         reloads the run's archived ``.conf``). A resumed run is refused only for what would
-        make the rest of it wrong or empty (beta, the run budget); the checks of how it started
+        make the rest of it wrong or empty (beta, the run budget), or for a run-budget setting
+        that is malformed in itself (a negative burn_in or adaptive, sample_every below 1), which
+        no resume can mend and a fresh run fixes; the checks of how it started
         (bootstrap is refused at its own phase, starting_params, a start point beside
         continue_run) do not apply, because that start has happened and was allowed when it
         was made. A no-op for every job_type that is not a sampler, whose configuration may
@@ -4516,26 +4518,33 @@ class Configuration:
                 "Delete the 'start_point' line(s) and 'initial_value:' field(s) (every sampler "
                 "parameter has a prior, so the field is optional), or remove 'continue_run = 1'.")
 
-    def check_bootstrap_supported(self):
+    def check_bootstrap_supported(self, resumed=False):
         """Refuse ``bootstrap`` with a sampler (#935, #862).
 
         Called for a fresh run by :meth:`check_sampler_run_settings`, and by ``pybnf.main``
         before the bootstrap phase of every run, so a run resumed with ``-r`` finishes its fit
-        and then stops before a replicate can empty its samples.txt.
+        and then stops before a replicate can empty its samples.txt. A resumed run's settings
+        are the pickled ones, so with ``resumed`` the message says so rather than blaming the
+        config file.
         """
         fit_type = self.config['fit_type']
         entry = FIT_TYPE_REGISTRY.get(fit_type)
         if entry is None or entry.family != 'sampler':
             return
         if (self.config.get('bootstrap') or 0) > 0:
+            setting = f"'bootstrap = {self.config['bootstrap']}'"
             raise PybnfError(
                 f"bootstrap is not supported for job_type = {fit_type}",
-                f"This config file sets 'bootstrap = {self.config['bootstrap']}' with the sampler "
-                f"job_type = {fit_type}. No sampler restarts cleanly for a bootstrap replicate: "
-                f"depending on the sampler, the run either stopped with an error after the "
-                f"whole main run, or reported a random draw from the prior as each replicate's "
-                f"fit. A sampler's posterior samples already describe the parameter "
-                f"uncertainty.",
+                (f"The run being resumed was started with {setting}. Its fit is complete and "
+                 f"written, and no bootstrap replicate is run: " if resumed else
+                 f"This config file sets {setting} with the sampler job_type = {fit_type}. ")
+                + "No sampler restarts cleanly for a bootstrap replicate: depending on the "
+                  "sampler, the run either stopped with an error after the whole main run, or "
+                  "reported a random draw from the prior as each replicate's fit. A sampler's "
+                  "posterior samples already describe the parameter uncertainty.",
+                ["Use the credible intervals this run wrote. A resumed run keeps the settings it "
+                 "was started with; the config file is not read for them.",
+                 "To bootstrap, fit with an optimizer job_type."] if resumed else
                 "Remove the 'bootstrap' line and use the credible intervals the sampler writes, "
                 "or bootstrap a fit with an optimizer job_type.")
 
@@ -4570,10 +4579,10 @@ class Configuration:
                 + (f", and a list of {len(beta)} betas set population_size to {len(beta)}."
                    if len(beta) > 1 else "."),
                 resume_hint if resumed else
-                "Remove the 'beta' line, or use job_type = mh to sample the tempered "
-                "posterior." if len(beta) == 1 else
+                "Remove the 'beta' line, or use job_type = pt, which tempers by beta (mh does "
+                "too, but is deprecated)." if len(beta) == 1 else
                 "Remove the 'beta' line, or use job_type = pt for a ladder of betas (mh, given "
-                "several, pools every chain's draws whatever its beta).")
+                "several, pools every chain's draws whatever its beta, and is deprecated).")
 
     def _check_starting_params_values(self, fit_type):
         """Check a sampler's ``starting_params`` against the parameters it lands on (#1013).

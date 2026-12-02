@@ -1992,7 +1992,8 @@ Algorithm Options
 
   The exception is a sampler stopped before it recorded any draw: it has no posterior to
   report, so after writing its files the run ends with an error rather than "Fitting
-  complete". Resume it with ``-r N`` if it left a backup, or give it more time.
+  complete". Resume it with ``-r N`` if it left a backup (a resume keeps the run's settings,
+  ``wall_time_fit`` included, and gets that budget again), or start a fresh run with more time.
 
   Not available for ``job_type = hmc`` (which samples in process, with no simulation loop
   for the budget to stop) -- naming it there is an error rather than a silent no-op.

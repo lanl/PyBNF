@@ -331,7 +331,7 @@ class BayesianAlgorithm(Algorithm):
                     f"{empty}.",
                     f"Raise max_iterations, or lower {lower} or sample_every."))
 
-    def empty_result_error(self):
+    def empty_result_error(self, resumed=False):
         """The error for a run that ended with no draw in samples.txt (#921), else None.
 
         check_run_budget makes a run that cannot record a draw impossible to start, and
@@ -363,17 +363,24 @@ class BayesianAlgorithm(Algorithm):
         out = Path(self.config.config['output_dir'])
         resumable = (out / 'alg_backup.bp').exists() or (out / 'alg_finished.bp').exists()
         resume = ['Resume it with -r N to continue sampling.'] if resumable else []
+        # A resumed run kept its pickled settings, so advice to edit them must say that only a
+        # fresh run reads them.
+        fresh = 'start a fresh run with ' if resumed else ''
         if self.stop_reason:
             cause = self.stop_reason
-            hints = resume + ['Give the run more time (wall_time_fit), or lower burn_in or '
-                              'sample_every.']
+            hints = resume + [('To change the budget or the window, ' + fresh if resumed else
+                               'Give the run ') + 'more time (wall_time_fit), or a lower burn_in '
+                              'or sample_every.']
         elif best is not None and best < min_objective:
             cause = 'min_objective (%g) was reached, at objective %g' % (min_objective, best)
             hints = ['min_objective stops a sampler at the first parameter set that scores '
-                     'below it, here before any draw was recorded. Remove min_objective.']
+                     'below it, here before any draw was recorded. '
+                     + ('A resumed run keeps it, so start a fresh run without min_objective.'
+                        if resumed else 'Remove min_objective.')]
         else:
             cause = 'the sampler stopped'
-            hints = resume + ['Lower burn_in or sample_every.']
+            hints = resume + [('To change the window, ' + fresh if resumed else 'Use ')
+                              + 'a lower burn_in or sample_every.']
         return PybnfError(
             'the run ended with no recorded draw',
             f"The run stopped at iteration {min(self.iteration)} of {self.max_iterations} "

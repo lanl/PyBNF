@@ -775,7 +775,7 @@ def main():
             # it will, method_chain.json included, so it ends with an error rather than
             # "Fitting complete". alg is dropped first: cleanup() is for a run that did not
             # finish, and would only add _end copies of what this one wrote.
-            empty = alg.empty_result_error()
+            empty = alg.empty_result_error(resumed=bool(continue_file))
             if empty is not None:
                 if config.config['refine'] == 1:
                     # Recorded, as every other skipped refine is: the record says which
@@ -801,7 +801,13 @@ def main():
         # here (not only when a fresh run starts) also stops a run resumed with -r before a
         # replicate can empty its samples.txt (#935, #862).
         if config.config['bootstrap'] > 0:
-            config.check_bootstrap_supported()
+            try:
+                config.check_bootstrap_supported(resumed=bool(continue_file))
+            except PybnfError:
+                # The fit (and any refine) is complete and written; cleanup() is for a run that
+                # did not finish, and would only add _end copies of it.
+                alg = None
+                raise
             _run_bootstrapping(config, alg, cluster, debug)
 
         success = True
