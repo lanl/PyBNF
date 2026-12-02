@@ -85,7 +85,8 @@ SSH_WORKER_TIMEOUT = 120.
 READINESS_POLL_INTERVAL = 0.25
 
 # How long teardown waits for a process PyBNF started (the worker launcher, the scheduler) to
-# exit after being asked to stop, before killing it outright (#398). This replaces a fixed
+# exit after being asked to stop, before killing it outright (#398), and for a local run's
+# LocalCluster to close (#1063). This replaces a fixed
 # 10 s sleep that followed every cluster teardown: teardown now returns as soon as the
 # processes are really gone, and still bounds the wait for one that will not stop.
 TEARDOWN_TIMEOUT = 30.
@@ -360,20 +361,27 @@ class Cluster:
             self._local_cluster = LocalCluster(**lc_kwargs)
             # The workers are running from here on. If the client cannot be made or cannot
             # reach them, stop them before propagating, as the srun and dask ssh paths do.
+            # BaseException, not Exception: a Ctrl-C here (in a notebook, say) leaves main()
+            # with no cluster to tear down, so this is the only place the workers can be
+            # stopped (#1063 review).
             client = None
             try:
                 client = Client(self._local_cluster)
                 client.run(init_logging, log_prefix, debug, log_level_name)
-            except Exception:
-                # The bring-up error is what the user needs to see, so a failure to close the
-                # client while cleaning up after it is logged rather than raised in its place.
+            except BaseException:
+                # The bring-up error is what the user needs to see, so a failure to clean up
+                # after it is logged rather than raised in its place.
                 if client is not None:
                     try:
                         client.close()
                     except Exception:
                         logger.exception('Could not close the dask client after the local '
                                          'cluster failed to start')
-                self.stop_own_processes()
+                try:
+                    self.stop_own_processes()
+                except Exception:
+                    logger.exception('Could not close the local dask cluster after it failed '
+                                     'to start')
                 raise
             self.client = client
             self.local = True
@@ -1356,11 +1364,12 @@ class Cluster:
         """
         if self._local_cluster is not None:
             # A local run's scheduler and workers (#1063). Closing the LocalCluster waits for
-            # its worker processes to exit. Cleared first, so a second call never closes it
-            # again.
+            # its worker processes to exit, for at most TEARDOWN_TIMEOUT seconds, as with the
+            # processes below. Cleared first, so a second call never closes it again, even
+            # after a close that raised.
             local_cluster, self._local_cluster = self._local_cluster, None
             logger.info('Closing the local dask cluster')
-            local_cluster.close()
+            local_cluster.close(timeout=TEARDOWN_TIMEOUT)
         if self._dask_proc:
             self.stop_process(self._dask_proc, 'worker launcher subprocess')
             self._dask_proc = None

@@ -941,10 +941,12 @@ class _LocalClusterStub:
 
     def __init__(self, events=None):
         self.close_calls = 0
+        self.close_timeouts = []
         self.events = events if events is not None else []
 
-    def close(self):
+    def close(self, timeout=None):
         self.close_calls += 1
+        self.close_timeouts.append(timeout)
         self.events.append('cluster closed')
 
 
@@ -1268,6 +1270,32 @@ class TestLocalClusterOwnership:
         assert rec.events == ['client closed', 'cluster closed']
         assert any('Could not close the dask client' in r.message for r in caplog.records)
 
+    # The next two were written by the independent reviewer (#1063 review, round 1).
+
+    def test_ctrl_c_during_local_bring_up_closes_the_cluster_stubbed(self, monkeypatch):
+        rec = _patch_init(monkeypatch, client_raises=KeyboardInterrupt())
+        with pytest.raises(KeyboardInterrupt):
+            _build(_cfg(parallel_count=2))
+        assert rec.last_lc.close_calls == 1
+
+    def test_a_cluster_that_fails_to_close_does_not_hide_the_bring_up_error(
+            self, monkeypatch, caplog):
+        """The sibling of the client-close test above: same promise, for the cluster's
+        close."""
+        rec = _patch_init(monkeypatch, client_run_raises=ValueError('bad log level'))
+
+        def failing_close(self, timeout=None):
+            self.close_calls += 1
+            raise TimeoutError('cluster close timed out')
+
+        monkeypatch.setattr(_LocalClusterStub, 'close', failing_close)
+        with caplog.at_level('ERROR'), pytest.raises(ValueError, match='bad log level'):
+            _build(_cfg(parallel_count=2))
+
+        assert rec.last_lc.close_calls == 1
+        assert any('Could not close the local dask cluster' in r.message
+                   for r in caplog.records)
+
 
 class TestLocalClusterKwargs:
     """The single place the local thread/worker policy is decided (#526)."""
@@ -1368,6 +1396,30 @@ class TestTeardown:
 
         assert lc.close_calls == 1
         assert c._local_cluster is None
+
+    def test_closing_a_local_cluster_is_bounded_like_every_other_teardown_wait(self):
+        """A cluster that will not close cannot hold the run open forever: the close is
+        given the same TEARDOWN_TIMEOUT as the processes teardown stops (#398)."""
+        lc = _LocalClusterStub()
+        _torn_down(local_cluster=lc).teardown()
+
+        assert lc.close_timeouts == [cluster.TEARDOWN_TIMEOUT]
+
+    def test_a_cluster_whose_close_raised_is_not_closed_again(self):
+        """Written by the independent reviewer (#1063 review, round 1): what 'Cleared
+        first, so a second call never closes it again' is for."""
+        lc = _LocalClusterStub()
+
+        def failing_close(timeout=None):
+            lc.close_calls += 1
+            raise TimeoutError('cluster close timed out')
+
+        lc.close = failing_close
+        c = _torn_down(local_cluster=lc)
+        with pytest.raises(TimeoutError):
+            c.stop_own_processes()
+        c.stop_own_processes()
+        assert lc.close_calls == 1
 
     def test_closes_client_and_terminates_proc(self):
         """With a live dask ssh proc, teardown closes the client and terminates

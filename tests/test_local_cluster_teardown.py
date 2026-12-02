@@ -12,7 +12,10 @@ it started -- those are its workers -- and the test then asks psutil whether eac
 alive once ``main()`` has returned.
 
 The fit is a model-free analytical objective, so the test needs neither bngsim nor BNG2.pl and
-runs on every CI leg, including the bngsim-less one.
+runs on every CI leg, including the bngsim-less one. psutil is not declared by PyBNF: it comes
+with ``distributed``, a hard dependency, which requires it.
+
+The tests after the first were written by the independent reviewer (#1063 review, round 1).
 """
 
 import psutil
@@ -73,6 +76,29 @@ def started_clusters(monkeypatch):
     return started
 
 
+def _assert_stopped(started_clusters, index, expected_workers=WORKERS):
+    """The index-th LocalCluster PyBNF started had ``expected_workers`` worker processes, and
+    the operating system says every one of them has exited.
+
+    The worker count is checked first: without it, a wrapper that saw no new process would
+    pass vacuously. Workers a failing test finds alive are killed, so they do not leak into the
+    rest of the session."""
+    assert len(started_clusters) == index + 1
+    lc, workers = started_clusters[index]
+    assert len(workers) == expected_workers, [' '.join(p.cmdline()) for p in workers]
+    gone, alive = psutil.wait_procs(workers, timeout=EXIT_SLACK)
+    status = lc.status.name          # read before the clean-up below can close it
+    try:
+        assert alive == [], '%d dask worker(s) still alive: %s' % (
+            len(alive), [p.pid for p in alive])
+        assert status == 'closed'
+    finally:
+        for p in alive:
+            p.kill()
+        if status != 'closed':
+            lc.close()
+
+
 def test_no_dask_worker_outlives_either_of_two_in_process_main_runs(tmp_path, monkeypatch,
                                                                     started_clusters):
     for run in range(2):
@@ -82,13 +108,67 @@ def test_no_dask_worker_outlives_either_of_two_in_process_main_runs(tmp_path, mo
 
         assert L.run_main(monkeypatch, folder, folder / 'fit.conf') == 0
 
-        # One LocalCluster per run, and the processes recorded for it really are its workers:
-        # without this, a wrapper that saw no new process would pass the test vacuously.
-        assert len(started_clusters) == run + 1
-        lc, workers = started_clusters[run]
-        assert len(workers) == WORKERS, [' '.join(p.cmdline()) for p in workers]
+        _assert_stopped(started_clusters, run)
 
-        gone, alive = psutil.wait_procs(workers, timeout=EXIT_SLACK)
-        assert alive == [], 'run %d left %d dask worker(s) alive: %s' % (
-            run, len(alive), [p.pid for p in alive])
-        assert lc.status.name == 'closed'
+
+def test_no_dask_worker_outlives_a_run_whose_fit_raises_part_way(tmp_path, monkeypatch, capsys,
+                                                                 started_clusters):
+    """The error path: main()'s ``finally`` is the only thing that tears the cluster down when
+    the algorithm raises after the workers have returned results. The run must report the
+    algorithm's own error and exit 1, and still leave no worker behind."""
+    from pybnf.algorithms import base
+
+    real = base.Algorithm.add_to_trajectory
+    seen = []
+
+    def raising(self, res):
+        seen.append(res)
+        if len(seen) == 3:           # workers have computed and returned results by now
+            raise RuntimeError('the fit broke part way')
+        return real(self, res)
+
+    monkeypatch.setattr(base.Algorithm, 'add_to_trajectory', raising)
+    (tmp_path / 'fit.conf').write_text(CONF)
+
+    assert L.run_main(monkeypatch, tmp_path, tmp_path / 'fit.conf') == 1
+
+    assert len(seen) == 3
+    assert 'the fit broke part way' in capsys.readouterr().out
+    _assert_stopped(started_clusters, 0)
+
+
+def test_no_dask_worker_outlives_a_local_bring_up_that_real_workers_fail(
+        tmp_path, monkeypatch, capsys, started_clusters):
+    """Bring-up failure against real dask rather than stubs: the logging broadcast raises on
+    the workers, so ``Cluster()`` never returns and main() has no cluster to tear down. The
+    constructor has to stop the workers itself, and the user has to see the worker's error."""
+    def failing_init_logging(*args):         # nested, so it is pickled to the workers by value
+        raise ValueError('worker could not open the log file')
+
+    monkeypatch.setattr(cluster, 'init_logging', failing_init_logging)
+    (tmp_path / 'fit.conf').write_text(CONF)
+
+    assert L.run_main(monkeypatch, tmp_path, tmp_path / 'fit.conf') == 1
+
+    assert 'worker could not open the log file' in capsys.readouterr().out
+    _assert_stopped(started_clusters, 0)
+
+
+def test_ctrl_c_during_local_bring_up_leaves_no_worker(tmp_path, monkeypatch, capsys,
+                                                       started_clusters):
+    """Ctrl-C while the client broadcasts init_logging, the slow part of bring-up. main()
+    catches the interrupt and returns with no cluster to tear down, so the constructor has to
+    stop the workers on the way out."""
+    real_client = cluster.Client
+
+    class InterruptedClient(real_client):
+        def run(self, *args, **kwargs):
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(cluster, 'Client', InterruptedClient)
+    (tmp_path / 'fit.conf').write_text(CONF)
+
+    assert L.run_main(monkeypatch, tmp_path, tmp_path / 'fit.conf') == 1
+
+    assert 'Fitting aborted.' in capsys.readouterr().out      # main() handled it and returned
+    _assert_stopped(started_clusters, 0)
