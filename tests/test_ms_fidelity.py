@@ -1098,3 +1098,71 @@ def test_a_fit_whose_sensitivities_fail_everywhere_ends_with_the_simulators_reas
         assert 'job_type = ms certified no fit' in message
         assert 'Start 1:' in message and 'could not be evaluated' in message
         assert len(alg.trajectory) == 0
+
+
+# ---------------------------------------------------------------------------
+# Two models that score an experiment under the same suffix
+# ---------------------------------------------------------------------------
+
+def test_an_experiment_suffix_two_models_share_is_qualified_by_its_model():
+    """The suffix alone names an experiment's knots unless two models share it; then both
+    are qualified by their model. A qualified name that still reads as another experiment's
+    is refused, naming the experiments."""
+    from pybnf.algorithms.optimizers.multiple_shooting import _experiment_labels
+    assert _experiment_labels([('m1', 'tc'), ('m1', 'dose'), ('m2', 'tc')]) == {
+        ('m1', 'tc'): 'm1.tc', ('m1', 'dose'): 'dose', ('m2', 'tc'): 'm2.tc'}
+    with pytest.raises(PybnfError, match=r"experiment 'tc' of model 'm1' and experiment "
+                                         r"'m1\.tc' of model 'x' all read as 'm1\.tc'"):
+        _experiment_labels([('m1', 'tc'), ('m2', 'tc'), ('x', 'm1.tc')])
+    with pytest.raises(PybnfError, match="already contains '@'"):
+        _experiment_labels([('m@1', 'tc'), ('m2', 'tc')])
+
+
+def _decay_tc(path, a0):
+    """``A() -> 0`` at ``k_deg`` from ``A0``, scored by a ``simulate`` action of suffix tc."""
+    Path(path).write_text(
+        'begin model\nbegin parameters\n  A0  %r\n  k_deg  0.5\nend parameters\n'
+        'begin molecule types\n  A()\nend molecule types\n'
+        'begin seed species\n  A()  A0\nend seed species\n'
+        'begin observables\n  Molecules A_tot A()\nend observables\n'
+        'begin reaction rules\n  A() -> 0  k_deg\nend reaction rules\nend model\n'
+        'begin actions\n  generate_network({overwrite=>1})\n'
+        '  simulate({method=>"ode",t_start=>0,t_end=>4,n_steps=>8,suffix=>"tc"})\n'
+        'end actions\n' % a0)
+    return str(path)
+
+
+@_end_to_end
+def test_each_of_two_models_sharing_a_suffix_holds_its_own_state_at_its_knot(tmp_path):
+    """Two decays sharing ``k_deg`` and the suffix tc, from ``A0 = 1`` and ``A0 = 1000``. At
+    ``k_deg = 0.4`` the two-segment rung's knot (t = 2) of each must hold that model's own
+    ``A0 e^(-0.8)``, not the other's, under its own name, and the rung's score at its seed is
+    the closed form of both series."""
+    H.require_bng2pl()
+    from pybnf.shooting import seed_stage
+    times = np.linspace(0.0, 4.0, 9)
+    files = {}
+    for name, a0 in (('m1', 1.0), ('m2', 1000.0)):
+        (Path(tmp_path) / name).mkdir()
+        files[name] = (_decay_tc(Path(tmp_path) / ('%s.bngl' % name), a0),
+                       _exp_file(Path(tmp_path) / name / 'tc.exp', times,
+                                 a0 * np.exp(-0.7 * times), 'A_tot'), a0)
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim',
+                 *['model = %s : %s' % files[name][:2] for name in ('m1', 'm2')],
+                 'job_type = ms', 'objective = sos', 'uniform_var = k_deg 0.1 10')
+    alg = H.build(conf, 'ms')
+    alg._setup_gradient_path()
+    specs = alg._build_specs()
+    stage = seed_stage(specs, 2, alg.objective, alg.variables, alg._pset_from_u, [0.4])
+    u = stage.layout.initial_point([0.4])
+    assert sorted(stage.layout.block_names) == ['m1.tc@1/2', 'm2.tc@1/2']
+    expected = 0.0
+    for experiment in stage.experiments:
+        a0 = files[experiment.key[0]][2]
+        assert experiment.grid.block_names == ('%s.tc@1/2' % experiment.key[0],)
+        assert experiment.grid.knot_times == (2.0,)
+        held = stage._knot_state(u, experiment, 1)['A()']
+        assert held == pytest.approx(a0 * np.exp(-0.8), rel=1e-6)
+        expected += 0.5 * np.sum((a0 * np.exp(-0.4 * times) - a0 * np.exp(-0.7 * times)) ** 2)
+    assert stage.equality_at(u).defect_norm < 1e-6
+    assert stage.objective_at(u).value == pytest.approx(expected, rel=1e-6)

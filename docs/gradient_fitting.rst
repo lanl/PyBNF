@@ -204,7 +204,8 @@ no start certifies any fit ends with an error that gives the simulator's last fa
 
 Beside it, ``Results/continuity_defects.txt`` records how nearly the transcription that produced
 that fit joined up: the scaled defect norm and RMS, and the largest individual defects named by
-**knot and state** (``myexp@1/2::Z_state``). The numbers are scaled by each state's own magnitude,
+**knot and state** (``myexp@1/2::Z_state``; when two models score an experiment under the same
+name, it is qualified by its model, ``model1.myexp@1/2::Z_state``). The numbers are scaled by each state's own magnitude,
 so one of them means the same thing across states spanning orders of magnitude and across models.
 A converged run usually finishes on the unsegmented rung, which has no knots at all; the file says
 so rather than being absent.

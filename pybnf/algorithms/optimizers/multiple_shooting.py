@@ -527,18 +527,16 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         """
         self._require_series_are_cuttable()
         who = _who(self.config)
+        labels = _experiment_labels(
+            (model.name, suffix) for model in self.model_list
+            for suffix in self.exp_data.get(model.name, {}))
         specs = []
         for model in self.model_list:
             self._require_carryable_state(model, who=who)
             self._request_state_sensitivities(model)
             for suffix, exp_data in self.exp_data.get(model.name, {}).items():
                 backend, start = self._make_backend(model, suffix, who=who)
-                label = str(suffix)
-                if KNOT in label:
-                    raise PybnfError(
-                        "Multiple shooting names each knot '<experiment>%s<fraction>', and "
-                        "experiment suffix '%s' already contains %r."
-                        % (KNOT, label, KNOT))
+                label = labels[(model.name, suffix)]
                 routing = self._routings[(model.name, suffix)]
                 if routing.is_point_dependent:
                     raise PybnfError(
@@ -1164,6 +1162,42 @@ def _require_species_only_state(model, who):
         "model '%s' cannot be restarted that way: %s. The segmented rungs would fit a model "
         "nobody wrote." % (who, getattr(model, 'name', '?'), '; and '.join(parts)),
         hint='Fit with %s, which integrates the whole time course.' % _alternative(who))
+
+
+def _experiment_labels(keys):
+    """``{(model name, suffix): label}``: the name each experiment's knots are given
+    (``'<label>@<fraction>'``).
+
+    The suffix alone, as the results name an experiment, unless two models score an
+    experiment under the same suffix: both are then qualified by their model
+    (``'<model>.<suffix>'``). Named by the suffix alone, two models' knots collided in one
+    layout and the run ended on an internal error that ``job_type = gntr`` does not meet.
+    """
+    keys = list(keys)
+    owners = {}
+    for model_name, suffix in keys:
+        owners.setdefault(str(suffix), []).append(str(model_name))
+    labels = {}
+    for model_name, suffix in keys:
+        suffix = str(suffix)
+        label = suffix if len(owners[suffix]) == 1 else '%s.%s' % (model_name, suffix)
+        if KNOT in label:
+            raise PybnfError(
+                "Multiple shooting names each knot '<experiment>%s<fraction>', and "
+                "experiment '%s' already contains %r." % (KNOT, label, KNOT))
+        labels[(str(model_name), suffix)] = label
+    named = {}
+    for key, label in labels.items():
+        named.setdefault(label, []).append(key)
+    clashes = {label: found for label, found in named.items() if len(found) > 1}
+    if clashes:
+        raise PybnfError(
+            'Multiple shooting names each experiment\'s knots after it, and %s.'
+            % '; '.join("%s all read as '%s'" % (
+                ' and '.join("experiment '%s' of model '%s'" % (s, m) for m, s in found),
+                label) for label, found in sorted(clashes.items())),
+            hint='Rename a model or an experiment so the names differ.')
+    return labels
 
 
 def _check_knots(exp_data, suffix, start, knots):
