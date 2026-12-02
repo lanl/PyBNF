@@ -384,13 +384,18 @@ class TestCarryOver:
         assert np.allclose(fine.internal_of(moved, 'a'), [1.0])
         assert np.allclose(fine.internal_of(moved, 'c'), [3.0])
 
-    def test_carried_values_are_clipped_into_the_target_box(self):
+    def test_a_carried_value_outside_the_target_box_keeps_the_targets_seed(self):
+        """A value clipped onto a bound is one no trajectory reached, and it starts the inner
+        solve on that bound; the target's own seed for that coordinate stands instead. A value
+        inside the box is carried as it is."""
         source = AugmentedLayout(['p'], [-1.0], [1.0],
-                                 [VariableBlock('a', ['x'], [0.0], [100.0], [1.0])])
+                                 [VariableBlock('a', ['x', 'y'], [0.0, 0.0], [100.0, 100.0],
+                                                [1.0, 1.0])])
         target = AugmentedLayout(['p'], [-1.0], [1.0],
-                                 [VariableBlock('a', ['x'], [0.0], [10.0], [1.0])])
-        moved = source.carry_over(source.pack([0.0], {'a': [50.0]}), target)
-        assert np.allclose(target.internal_of(moved, 'a'), [10.0])
+                                 [VariableBlock('a', ['x', 'y'], [0.0, 0.0], [10.0, 10.0],
+                                                [3.0, 4.0])])
+        moved = source.carry_over(source.pack([0.0], {'a': [50.0, 7.0]}), target)
+        assert np.allclose(target.internal_of(moved, 'a'), [3.0, 7.0])
 
     def test_a_block_that_changed_width_refuses(self):
         source = self.fine()

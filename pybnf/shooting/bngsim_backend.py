@@ -95,6 +95,7 @@ class BngsimSegmentBackend(SegmentBackend):
                 "bngsim SBML/Antimony backend (an SBML model needs 'sbml_backend = bngsim')."
                 % getattr(model, 'name', '?'))
         self._states = tuple(model.species_names)
+        self._declared = _declared_values(model, self._states)
         self._nominal = _nominal_state(model, self._states)
         self.n_simulations = 0
         self._point = None          # identity of the PSet the prepared lanes hold
@@ -119,6 +120,10 @@ class BngsimSegmentBackend(SegmentBackend):
     @property
     def nominal_state(self):
         return self._nominal
+
+    @property
+    def declared_state(self):
+        return self._declared
 
     def open_lanes(self, pset, n_lanes):
         """Build up to ``n_lanes`` engine+simulator pairs at ``pset``; return how many.
@@ -286,6 +291,16 @@ class BngsimSegmentBackend(SegmentBackend):
             self.suffix, len(self._states), len(self._lanes))
 
 
+def _declared_values(model, states):
+    """Each species' declared value in PyBNF value units, a zero kept as zero."""
+    values = getattr(model, '_nominal_species_values', None) or {}
+    factors = getattr(model, '_species_unit_factor', None) or {}
+    declared = np.array([float(values.get(name, 0.0)) / float(factors.get(name, 1.0) or 1.0)
+                         for name in states], dtype=float)
+    declared[~np.isfinite(declared)] = 0.0
+    return declared
+
+
 def _nominal_state(model, states):
     """Each species' declared magnitude, in PyBNF value units.
 
@@ -297,11 +312,7 @@ def _nominal_state(model, states):
     tolerance and for the same reason: the alternative is a scale of zero, which the layer
     refuses outright.
     """
-    values = getattr(model, '_nominal_species_values', None) or {}
-    factors = getattr(model, '_species_unit_factor', None) or {}
-    declared = np.array([float(values.get(name, 0.0)) / float(factors.get(name, 1.0) or 1.0)
-                         for name in states], dtype=float)
-    declared[~np.isfinite(declared)] = 0.0
+    declared = _declared_values(model, states)
     positive = declared[declared > 0.0]
     fallback = float(np.median(positive)) if positive.size else 1.0
     return np.where(declared > 0.0, declared, fallback)

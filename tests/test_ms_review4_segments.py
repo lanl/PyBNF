@@ -352,9 +352,10 @@ def test_a_floor_the_model_cannot_amplify_does_not_cost_the_rung(tmp_path, monke
     # log10(state + KNOT_OFFSET), so A and B, exactly 0, sit at log10(KNOT_OFFSET) and decode
     # to an exact 0; there is no floor check left to skip the rung.
     stage, u = _seed(alg, specs, n_segments, [k3])
-    floored = [10.0 ** stage.layout.internal_of(u, block.name)[:2]
-               for block in stage.layout.blocks]
-    assert np.allclose(floored, shooting_problem.KNOT_OFFSET)       # A and B, at every knot
+    experiment = stage.experiments[0]
+    for segment in range(1, experiment.grid.n_segments):
+        knot = stage._knot_state(u, experiment, segment)
+        assert knot['A()'] == 0.0 and knot['B()'] == 0.0              # exactly, at every knot
     assert stage.objective_at(u).value == pytest.approx(closed, rel=slack)
 
     # The branch's check skips it.

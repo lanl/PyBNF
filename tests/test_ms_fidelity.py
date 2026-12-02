@@ -832,3 +832,70 @@ def test_an_output_key_reads_a_continue_flag_as_the_run_reads_it(text, on):
     from pybnf.output_keys import _truthy
     assert _truthy(text) is on
     assert action_flag(text, 'continue', 'here') is on
+
+
+# ---------------------------------------------------------------------------
+# Found by the seventh independent review
+# ---------------------------------------------------------------------------
+
+_PRODUCT = """begin model
+begin parameters
+  A0  1e6
+  kp  1e-9
+  kc  0.3
+end parameters
+begin molecule types
+  A()
+  C()
+end molecule types
+begin seed species
+  A()  A0
+end seed species
+begin observables
+  Molecules Ctot C()
+end observables
+begin reaction rules
+  A() -> A() + C()  kp
+  C() -> 0  kc
+end reaction rules
+end model
+begin actions
+  generate_network({overwrite=>1})
+  simulate({method=>"ode",t_end=>10,n_steps=>10,suffix=>"tc"})
+end actions
+"""
+
+
+@pytest.mark.bngsim
+@needs_sensitivities[0]
+@needs_sensitivities[1]
+def test_a_species_declared_at_zero_is_scaled_by_what_it_reaches(tmp_path):
+    """C is declared at 0 and reaches kp A0 / kc (1 - e^(-kc t)), at most 2.9e-3 by t = 10,
+    beside A at 1e6. It used to inherit the median of the positive declarations, 1e6, as its
+    continuity scale, so a knot holding 100 times C read as a scaled defect of 2.5e-7: feasible.
+    Its scale is now what the seeding run says it reaches (the closed form), and the same knot
+    reads as a defect of order one."""
+    H.require_bng2pl()
+    path = Path(tmp_path) / 'product.bngl'
+    path.write_text(_PRODUCT)
+    times = np.arange(0.0, 10.5, 1.0)
+    reach = 1e-9 * 1e6 / 0.3 * (1.0 - np.exp(-0.3 * times))
+    exp = _exp_file(tmp_path / 'tc.exp', times, reach, 'Ctot')
+    conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim',
+                 'model = %s : %s' % (path, exp), 'job_type = ms', 'objective = sos',
+                 'uniform_var = kc 0.05 3')
+    alg = H.build(conf, 'ms')
+    alg._setup_gradient_path()
+    specs = alg._build_specs()
+    from pybnf.shooting import seed_stage
+    stage = seed_stage(specs, 2, alg.objective, alg.variables, alg._pset_from_u, [0.3])
+    u = stage.layout.initial_point([0.3])
+    experiment = stage.experiments[0]
+    scale = dict(zip(experiment.state_names, stage._scales[experiment.key]))
+    assert scale['C()'] == pytest.approx(np.max(reach), rel=1e-4)
+    assert scale['A()'] == pytest.approx(1e6, rel=1e-9)
+    block = experiment.grid.block_names[0]
+    index = stage.layout.names.index('%s::C()' % block)
+    tampered = u.copy()
+    tampered[index] = np.log10(100.0 * 10.0 ** u[index])
+    assert stage.equality_at(tampered).defect_norm > 1.0

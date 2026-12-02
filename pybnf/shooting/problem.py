@@ -78,20 +78,24 @@ from .backend import SegmentSimulationFailed
 from .grid import EQUAL_TIME, SegmentGrid, max_segments
 from .parallel import SERIAL, SegmentTask
 
-#: Floor under a state magnitude, so a species that is identically zero over the whole
-#: horizon still gets a strictly positive constraint scale and a finite auxiliary box. The
-#: layer requires strictly positive scales precisely so this decision is made once, here,
-#: rather than being discovered as a divide-by-zero inside the penalty term.
+#: Floor under a state magnitude, as a fraction of the experiment's largest, so a species that
+#: is identically zero over the whole horizon still gets a strictly positive constraint scale
+#: and a finite auxiliary box. The layer requires strictly positive scales precisely so this
+#: decision is made once, here, rather than being discovered as a divide-by-zero inside the
+#: penalty term. A fraction, not a number: an absolute 1e-12 was larger than every state of a
+#: model in femtomolar units, which then neither scaled nor converged its segmented rungs.
 STATE_FLOOR = 1e-12
 
-#: What a knot coordinate is offset by: a knot ``u`` holds the state ``10**u - KNOT_OFFSET``.
-#: A plain log10 cannot hold an exact 0, and writing one as a small positive floor changed the
-#: fit wherever the model amplifies it (an unseeded autocatalyst regrows from it, a ratio of
-#: two floored species reads 0.5 where it is 0); every test of whether a floor mattered was
-#: fooled in one direction or the other. With the offset a 0 is exact
-#: (``10**log10(1e-12) - 1e-12 == 0.0``), any positive value keeps its full relative precision
-#: down to about 1e-16, and the chain factor ``d state / d u = ln(10) * 10**u`` is unchanged.
-KNOT_OFFSET = STATE_FLOOR
+#: What a knot coordinate is offset by, as a fraction of its state's scale: a knot ``u`` holds
+#: the state ``10**u - KNOT_OFFSET * scale``. A plain log10 cannot hold an exact 0, and writing
+#: one as a small positive floor changed the fit wherever the model amplifies it (an unseeded
+#: autocatalyst regrows from it, a ratio of two floored species reads 0.5 where it is 0);
+#: every test of whether a floor mattered was fooled in one direction or the other. With the
+#: offset a 0 is exact at the seed (``10**log10(c) - c == 0.0``), any value above about 1e-16
+#: of the offset keeps its relative precision, and the chain factor ``d state / d u =
+#: ln(10) * 10**u`` is unchanged. Relative to the scale so the transcription is the same in
+#: any units.
+KNOT_OFFSET = 1e-12
 
 #: Half-width, in decades, of an auxiliary state's box around its own magnitude. Wide
 #: enough that the box is not a constraint on the search (the #563 prototype used a fixed
@@ -232,6 +236,9 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
         self.variables = list(variables)
         self._pset_from_u = pset_from_u
         self._scales = dict(scales)
+        #: Each experiment's per-state knot offsets (:data:`KNOT_OFFSET` of its scale).
+        self._offsets = {key: KNOT_OFFSET * np.asarray(value, dtype=float)
+                         for key, value in self._scales.items()}
         self._name = name or ('m=%i' % (self.experiments[0].grid.n_segments
                                         if self.experiments else 1))
 
@@ -294,7 +301,7 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
         if segment == 0:
             return None
         block = experiment.grid.block_names[segment - 1]
-        values = 10.0 ** self._layout.internal_of(u, block) - KNOT_OFFSET
+        values = _knot_value(self._layout.internal_of(u, block), self._offsets[experiment.key])
         return dict(zip(experiment.state_names, values))
 
     def _traces(self, u):
@@ -372,9 +379,9 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
         state as a genuine free parameter is what lets the assembly treat it as one: it
         supplies the ``ln(10) * 10**u`` chain factor from the same
         :mod:`pybnf.priors.scale` code the reported parameters use, rather than from a
-        second implementation of log10. Its value is ``10**u``, the state plus
-        :data:`KNOT_OFFSET`: the offset does not change the chain factor, which is all the
-        assembly reads from it.
+        second implementation of log10. Its value is ``10**u``, the state plus its offset
+        (:data:`KNOT_OFFSET` of its scale): the offset does not change the chain factor, which
+        is all the assembly reads from it.
         """
         params = [pset.get_param(v.name) for v in self.variables]
         for block in self._layout.blocks:
@@ -512,7 +519,8 @@ class MultipleShootingProblem(TranscriptionProblem, EqualitySystem):
                 rows = self._constraint_rows[block_name]
                 next_slice = self._layout.slice_of(block_name)
                 z_next = 10.0 ** u[next_slice]           # d(state)/du / ln(10), not the state
-                residual[rows] = trace.end_state - (z_next - KNOT_OFFSET)
+                residual[rows] = trace.end_state - _knot_value(u[next_slice],
+                                                               self._offsets[experiment.key])
 
                 # d(end state)/d(reported parameters), folded from this segment's routing
                 # exactly as the objective's columns are, then taken into sampling space.
@@ -623,9 +631,9 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
     staged, blocks, scales = [], [], {}
     for spec in specs:
         experiment = SegmentedExperiment(spec, spec.grid(n_segments))
-        nominal = np.maximum(np.asarray(spec.backend.nominal_state, dtype=float), STATE_FLOOR)
-        seeds, magnitude = _seed_knots(experiment, pset, nominal)
+        seeds, magnitude = _seed_knots(experiment, pset)
         scales[experiment.key] = magnitude
+        offset = KNOT_OFFSET * magnitude
         centre = np.log10(magnitude)
         lower, upper = centre - aux_decades, centre + aux_decades
         for block_name, knot_time, seed in zip(experiment.grid.block_names,
@@ -635,7 +643,7 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
             # of a 0 changed the fit wherever the model amplified it, and one that did not know
             # the model's units moved a decay that had reached 5e-13 up to 1e-12. A value just
             # below 0, within the solver's noise (_require_positive_knot), is that noise: 0.
-            initial = np.log10(np.maximum(seed, 0.0) + KNOT_OFFSET)
+            initial = _knot_coordinate(seed, offset)
             # A knot's own value is always inside its box. A state that has fallen more than
             # aux_decades below its peak by the knot used to be clipped up to the box's floor,
             # so the rung started from a state the trajectory does not reach, and the scaled
@@ -650,33 +658,53 @@ def seed_stage(specs, n_segments, objective, variables, pset_from_u, reported,
                                    name=name, pool=pool)
 
 
-def _seed_knots(experiment, pset, nominal):
+def _seed_knots(experiment, pset):
     """``(per-knot seed states, per-state magnitude)`` from one unsegmented simulation.
 
-    The magnitude is the larger of the model's declared nominal and the largest value the
-    seeding trajectory actually reaches, per state. Declared nominals alone understate a
-    species that starts empty and grows -- which on an oscillator is most of them -- and a
-    constraint scale that understates its state hands the penalty term a condition number
-    for free, which is the corner ADR-0109's scaling exists to close.
+    The magnitude is the larger of the state's declared value and the largest value the
+    seeding trajectory actually reaches. Declared values alone understate a species that
+    starts empty and grows -- which on an oscillator is most of them -- and a constraint
+    scale that understates its state hands the penalty term a condition number for free,
+    which is the corner ADR-0109's scaling exists to close. A species declared at 0 is
+    measured by what it reaches, not by the median of the other declarations
+    (:attr:`~pybnf.shooting.backend.SegmentBackend.nominal_state`), which made a product at
+    4e-3 beside a substrate at 1e6 read a hundredfold defect as feasible. That stand-in is
+    used only when the seeding run fails, and the knots then fall back to it too. Every
+    magnitude is floored at :data:`STATE_FLOOR` of the experiment's largest.
     """
     grid = experiment.grid
+    nominal = np.asarray(experiment.backend.nominal_state, dtype=float)
+    fallback = ([], _floored(nominal)) if grid.n_knots == 0 else (
+        [nominal.copy() for _ in range(grid.n_knots)], _floored(nominal))
     if grid.n_knots == 0:
-        return [], nominal
+        return fallback
     try:
         data = experiment.backend.simulate(pset, grid.seed_times(), None)
     except SegmentSimulationFailed:
-        return [nominal.copy() for _ in range(grid.n_knots)], nominal
+        return fallback
     columns = [data.cols[name] for name in experiment.state_names]
     trajectory = np.abs(np.asarray(data.data, dtype=float)[:, columns])
     if not np.all(np.isfinite(trajectory)):
-        return [nominal.copy() for _ in range(grid.n_knots)], nominal
+        return fallback
     times = np.asarray(data.data, dtype=float)[:, data.cols[data.indvar]]
-    magnitude = np.maximum(nominal, np.max(trajectory, axis=0))
+    declared = np.abs(np.asarray(experiment.backend.declared_state, dtype=float))
+    magnitude = np.maximum(declared, np.max(trajectory, axis=0))
     seeds = []
     for knot_time in grid.knot_times:
         row = int(np.argmin(np.abs(times - knot_time)))
         seeds.append(np.asarray(data.data, dtype=float)[row, columns])
-    return seeds, np.maximum(magnitude, STATE_FLOOR)
+    return seeds, _floored(magnitude)
+
+
+def _floored(magnitude):
+    """``magnitude`` with every entry at least :data:`STATE_FLOOR` of the largest: strictly
+    positive, and in the model's own units. An experiment whose every state is 0 is given a
+    unit scale, as the backends' own stand-in for a zero declaration does."""
+    magnitude = np.abs(np.asarray(magnitude, dtype=float))
+    largest = float(np.max(magnitude)) if magnitude.size else 0.0
+    if not np.isfinite(largest) or largest <= 0.0:
+        largest = 1.0
+    return np.maximum(magnitude, STATE_FLOOR * largest)
 
 
 #: How far below zero, in units of a state's numerical error, a knot value may sit and still be
@@ -703,7 +731,7 @@ def _require_positive_knot(experiment, knot_time, seed, magnitude, stage):
     atol, rtol = experiment.backend.integration_tolerances()
     negative = [(name, value) for name, value, scale
                 in zip(experiment.state_names, seed, magnitude)
-                if value < -NEGATIVE_KNOT_NOISE * (atol + rtol * max(scale, STATE_FLOOR))]
+                if value < -NEGATIVE_KNOT_NOISE * (atol + rtol * scale)]
     if not negative:
         return
     raise StageSkipped(stage, (
@@ -716,6 +744,22 @@ def _require_positive_knot(experiment, knot_time, seed, magnitude, stage):
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
+
+def _knot_coordinate(state, offset):
+    """The knot coordinate that holds ``state`` (a value just below 0, the solver's noise
+    around it, is held as 0): ``log10(state + offset)``."""
+    return np.log10(np.maximum(np.asarray(state, dtype=float), 0.0) + offset)
+
+
+def _knot_value(u, offset):
+    """The state a knot coordinate holds: ``10**u - offset``, written as
+    ``offset * expm1((u - log10(offset)) ln 10)`` so that the coordinate of a 0 decodes to
+    exactly 0 for any offset (``10**log10(1e-18) - 1e-18`` is 1.9e-34, from which an
+    autocatalyst regrows), and a value near 0 keeps its precision. Its derivative is
+    ``ln(10) 10**u`` either way."""
+    offset = np.asarray(offset, dtype=float)
+    return offset * np.expm1((np.asarray(u, dtype=float) - np.log10(offset)) * np.log(10.0))
+
 
 def _regroup(flat, shape):
     """A flat per-segment list back into one list per experiment."""

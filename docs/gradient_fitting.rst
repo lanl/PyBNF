@@ -230,7 +230,9 @@ parameter or compartment a rate rule drives) or that has events: a knot carries 
 alone. These refusals, the action checks among them, come as the configuration loads, or, where
 they depend on the backend a model is set up on, when the search sets its models up, so under
 ``refine_method = ms`` they come before the search rather than after it. A knot is stored as
-``log10(state + 1e-12)``, so it holds 0 and every positive value exactly, but not a negative one.
+``log10(state + c)``, with ``c`` 1e-12 of that state's scale, so at the seed it holds 0 and every
+positive value exactly, in any units, but not a negative one (the search may then move a 0 within
+its box, down to ``-0.9 c``).
 A rung seeded with a state negative at a knot (beyond the integrator's own noise) is skipped, with
 the reason printed under the start's stage trace, and the ladder goes on: whether a state is
 negative depends on the point a rung is seeded from, and the last rung has no knots. Like every other fit type, ``ms`` stops once a certified fit scores below

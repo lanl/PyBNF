@@ -108,6 +108,10 @@ class NetSegmentBackend(SegmentBackend):
     def nominal_state(self):
         return self._nominal
 
+    @property
+    def declared_state(self):
+        return self._declared
+
     def open_lanes(self, pset, n_lanes):
         """Build up to ``n_lanes`` model-copy + engine + simulator triples at ``pset``.
 
@@ -346,6 +350,7 @@ class NetSegmentBackend(SegmentBackend):
         declared = np.array([float(engine.get_concentration(name)) for name in self._states],
                             dtype=float)
         declared[~np.isfinite(declared)] = 0.0
+        self._declared = declared
         positive = declared[declared > 0.0]
         fallback = float(np.median(positive)) if positive.size else 1.0
         return np.where(declared > 0.0, declared, fallback)

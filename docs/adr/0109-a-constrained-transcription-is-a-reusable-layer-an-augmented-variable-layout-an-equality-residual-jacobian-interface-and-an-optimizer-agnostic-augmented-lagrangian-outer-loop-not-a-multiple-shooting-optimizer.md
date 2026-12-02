@@ -454,9 +454,14 @@ of the answer.
   whose seed puts a negative state at a knot (below the integrator's own noise): a property of
   the point the rung is seeded from, which ended a whole multi-start fit when it was an error,
   though the fit's answer was positive throughout.
-* **A knot holds an exact 0.** A knot coordinate `u` is the state `10**u - 1e-12` (multiple
-  shooting's `KNOT_OFFSET`), not `10**u`, so 0 is exact and every positive value keeps its
-  relative precision down to about 1e-16; the chain factor `ln(10) 10**u` is unchanged. A plain
+* **A knot holds an exact 0.** A knot coordinate `u` is the state `10**u - c`, not `10**u`,
+  with `c` 1e-12 of the state's scale (multiple shooting's `KNOT_OFFSET`), decoded as
+  `c expm1((u - log10 c) ln 10)` so the seed of a 0 decodes to exactly 0 for any `c`
+  (`10**log10(1e-18) - 1e-18` is 1.9e-34, from which an autocatalyst regrows). Every positive
+  value keeps its relative precision, the chain factor `ln(10) 10**u` is unchanged, and with the
+  offset and the floor under each state's scale relative to the experiment's states, the
+  transcription is the same in any units; an absolute 1e-12 was larger than every state of a
+  model in femtomolar units. The 0 is exact at the seed; the search may move it within its box. A plain
   log10 had to write a 0 as a small floor, which changed the fit wherever the model amplified it
   (an unseeded autocatalyst regrows from it; a ratio of two floored species reads 0.5 where it
   is 0). Three successive tests of whether a floor mattered -- against the single-shoot score,
