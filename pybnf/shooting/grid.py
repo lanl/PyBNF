@@ -224,8 +224,13 @@ class SegmentGrid:
         convention makes the datum the later segment's, read at its start."""
         if self.times.size == 0:
             return float(time)
+        # Never less than a few units in the last place of the horizon's times: far from
+        # t = 0 (from about 2e7 on a span of 2.4) KNOT_SNAP of the span is below one, and the
+        # rounding of start + f * span was no longer absorbed.
+        tolerance = max(KNOT_SNAP * (self.horizon - self.start),
+                        4.0 * float(np.spacing(max(abs(self.start), abs(self.horizon)))))
         nearest = int(np.argmin(np.abs(self.times - time)))
-        if abs(float(self.times[nearest]) - time) <= KNOT_SNAP * (self.horizon - self.start):
+        if abs(float(self.times[nearest]) - time) <= tolerance:
             return float(self.times[nearest])
         return float(time)
 

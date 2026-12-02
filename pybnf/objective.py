@@ -174,6 +174,40 @@ class ObjectiveCalculator:
         return self.objective.evaluate_multiple(sim_data_dict, self.exp_data_dict, pset, self.constraints, show_warnings)
 
 
+#: How near its row a datum must be, as a fraction of the gap between that row and the nearest
+#: distinct row beside it. The row match's tolerance is numpy's default relative one, 1e-5 of the
+#: value, which absorbs a time a step grid or a printed file reaches to within rounding; on a
+#: late axis (t = 1e5 sampled every 1) it is wider than the gap between rows, and a datum with
+#: no row of its own (t = 100000.5) was scored against a neighbour instead of being refused.
+ROW_MATCH_SPACING = 1e-3
+
+
+def matching_row(values, target):
+    """The index of the row of ``values`` (a simulated independent variable) that ``target``
+    names, or ``None`` when no row does.
+
+    A row names ``target`` when it equals it to within numpy's default relative tolerance
+    (``np.isclose(..., atol=0)``) and to within :data:`ROW_MATCH_SPACING` of the gap between
+    that row and the nearest distinct row beside it; of several such rows, the nearest (the
+    first of equally near ones). Shared by the objective (:meth:`SummationObjective._sim_row_for`)
+    and the load-time check that every datum has a row
+    (:meth:`~pybnf.config.Configuration._refuse_data_without_rows`), so the two cannot disagree.
+    """
+    values = np.asarray(values, dtype=float)
+    close = np.flatnonzero(np.isclose(values, target, atol=0.))
+    if close.size == 0:
+        return None
+    row = int(close[np.argmin(np.abs(values[close] - target))])
+    offset = abs(float(values[row]) - float(target))
+    if offset == 0.0:
+        return row
+    gaps = np.abs(values - values[row])
+    gaps = gaps[np.isfinite(gaps) & (gaps > 0.0)]
+    if gaps.size and offset > ROW_MATCH_SPACING * float(np.min(gaps)):
+        return None
+    return row
+
+
 def _refuse_unmatched_columns(exp_cols, compare_cols, available, exempt=(), indvar=None):
     """Raise :class:`DataMismatchError` naming every experimental data column the fit does not
     score, unless it is accounted for.
@@ -644,16 +678,13 @@ class SummationObjective(ObjectiveFunction):
         if np.isposinf(target):
             return sim_data.data.shape[0] - 1
         if self.rounding == 0:
-            # The row of sim_data whose independent variable is almost equal to the datum's,
-            # and of several such, the nearest. The tolerance is numpy's default rtol, relative
-            # to the value, so on a late time base (t ~ 1e4 sampled every 0.1) the row before a
-            # datum's own is also "close"; taking the first close row scored every datum against
-            # the row before it, and every fit type reported a wrong best fit with no message.
-            times = np.asarray(sim_data[indvar], dtype=float)
-            close = np.flatnonzero(np.isclose(times, target, atol=0.))
-            if close.size == 0:
+            # The row of sim_data that names the datum's independent variable (matching_row): on
+            # a late time base (t ~ 1e4 sampled every 0.1) numpy's relative tolerance also holds
+            # for the row before a datum's own, and taking the first such row scored every datum
+            # against the row before it, so every fit type reported a wrong best fit.
+            sim_row = matching_row(sim_data[indvar], target)
+            if sim_row is None:
                 raise PybnfError(f'Experimental data includes {indvar}={target}, but that {indvar} is not in the simulation output. ')
-            sim_row = int(close[np.argmin(np.abs(times[close] - target))])
         elif self.rounding == 1:
             # Take the closest row to the exp data
             sim_row = np.argmin(abs(sim_data[indvar] - target))
