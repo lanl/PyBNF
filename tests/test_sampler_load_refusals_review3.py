@@ -18,9 +18,9 @@ fix (or the test dropped, if the maintainers decide the behaviour is intended).
 
 Author edits after review round 3, each marked "Author edit" where it is made: the xfail markers
 of findings 1, 2, 3 and 5 are removed with their fixes; finding 4 (continue_run and
-MLE_params.txt) is left to lanl/PyBNF#1044, so its two xfails stay and now name that issue; and
-a sampler run that ends with no recorded draw now raises at its end (after writing its files),
-so the random-window oracle counts the files of such a run after that error.
+MLE_params.txt) is left to lanl/PyBNF#1044, so its two xfails stay and now name that issue.
+(An edit to the random-window oracle for an end-of-run error was undone in round 4, when that
+error moved from the algorithm's run into pybnf.main.)
 """
 
 import hashlib
@@ -151,12 +151,7 @@ def test_the_start_check_accepts_exactly_the_runs_that_fill_every_record(tmp_pat
             continue
         with monkeypatch.context() as m:
             _unchecked(m, alg)
-            try:
-                H.drive(alg)
-            except printing.PybnfError as error:
-                # Author edit (review round 3): a run that ends with no recorded draw raises at
-                # its end, after its files are written; count them all the same.
-                assert error.log_message == 'the run ended with no recorded draw', error.message
+            H.drive(alg)
         filled = bool(_sample_rows(folder)) and (job_type != 'am' or bool(_combined_rows(folder)))
         if ok != filled:
             wrong.append((lines[8:], 'accepted' if ok else 'refused',

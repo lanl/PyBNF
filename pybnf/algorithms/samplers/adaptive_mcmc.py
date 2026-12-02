@@ -226,8 +226,10 @@ class Adaptive_MCMC(BayesianAlgorithm):
     @staticmethod
     def _check_adaptive_budget(conf, max_iterations):
         if conf['adaptive'] + conf['burn_in'] >= max_iterations - 1:
-            raise PybnfError('The max iterations must be at least 2 more then the sum of the '
-                             'adaptive and burn-in iterations.')
+            error = PybnfError('The max iterations must be at least 2 more then the sum of the '
+                               'adaptive and burn-in iterations.')
+            error.more_iterations_help = True
+            raise error
 
     def __init__(self, config):  # expdata, objective, priorfile, gamma=0.1):
         super().__init__(config)

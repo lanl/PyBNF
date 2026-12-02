@@ -2716,6 +2716,13 @@ class Algorithm(ABC):
             return psets_attr[0]
         return psets[0] if psets else None
 
+    def empty_result_error(self):
+        """A PybnfError if the run that just finished produced none of the result the user
+        asked for, else None. ``pybnf.main`` raises it after recording the phase, so the run's
+        files and its method_chain.json are written first. None here; the samplers override it
+        (#921)."""
+        return None
+
     def _seeded_start_source(self):
         """The config key that set every coordinate of this fit's start, or None.
 

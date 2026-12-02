@@ -512,10 +512,10 @@ def test_a_run_stopped_before_its_first_draw_ends_with_an_error(tmp_path, monkey
     H.install(monkeypatch)
     alg = _create_algorithm(_load(tmp_path, monkeypatch, _lines('dream')))
     alg.budget = FitBudget(10.0, elapsed=11.0)                    # spent before the run starts
-    with pytest.raises(printing.PybnfError) as info:
-        H.drive(alg)
-    assert info.value.log_message == 'the run ended with no recorded draw'
-    assert 'after burn_in (20)' in info.value.message
+    H.drive(alg)                                                  # pybnf.main raises it after
+    error = alg.empty_result_error()                              # recording the fit phase
+    assert error.log_message == 'the run ended with no recorded draw'
+    assert 'after burn_in (20)' in error.message
     assert (tmp_path / 'out' / 'Results' / 'stop_reason.txt').exists()
     rows = [line for line in open(tmp_path / 'out' / 'Results' / 'samples.txt')
             if not line.startswith('#')]
@@ -532,3 +532,37 @@ def test_a_run_that_records_draws_ends_normally(tmp_path, monkeypatch):
     rows = [line for line in open(tmp_path / 'out' / 'Results' / 'samples.txt')
             if not line.startswith('#')]
     assert len(rows) == 4 * 20
+    assert alg.empty_result_error() is None
+
+
+# =============================================================================================
+# Review round 4
+# =============================================================================================
+
+def test_a_resumed_run_with_a_list_of_ones_is_not_refused(tmp_path, monkeypatch):
+    """beta = 1 1 1 set population_size when the run started, which a fresh run refuses; the
+    rest of the run samples the beta = 1 posterior, so a resume of it is not refused."""
+    lines = _lines('dream', 'beta = 1 1 1')
+    _refusal(tmp_path, monkeypatch, lines)
+    conf = _configuration(tmp_path, monkeypatch, lines)
+    conf.check_sampler_run_settings(resumed=True, max_iterations=40)
+
+
+def test_a_resume_that_more_iterations_cannot_cure_does_not_suggest_them(tmp_path, monkeypatch):
+    """burn_in = -5 is not fixed by -r N, so the refusal of a resumed run says to start afresh."""
+    conf = _configuration(tmp_path, monkeypatch, _lines('dream', 'max_iterations = 40',
+                                                        'burn_in = -5', 'sample_every = 1',
+                                                        window=False))
+    with pytest.raises(printing.PybnfError) as info:
+        conf.check_sampler_run_settings(resumed=True, max_iterations=40)
+    assert info.value.log_message == 'cannot resume: burn_in must be 0 or more, got -5'
+    assert '-r N' not in info.value.message
+    assert 'Start a fresh run with a corrected config file.' in info.value.message
+
+
+@pytest.mark.parametrize('beta, hint', [('0.25', 'use job_type = mh'),
+                                        ('0.5 1', 'use job_type = pt')])
+def test_the_beta_hint_does_not_send_a_ladder_to_mh(tmp_path, monkeypatch, beta, hint):
+    """mh honours one beta but pools the draws of several, so a list is pointed at pt."""
+    error = _refusal(tmp_path, monkeypatch, _lines('dream', 'beta = %s' % beta))
+    assert hint in error.message

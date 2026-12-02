@@ -225,10 +225,6 @@ def _load_resumed_algorithm(continue_file, cmdline_args):
     logger.debug('Loaded algorithm is the %s algorithm' % ('refinement' if alg.refine else 'configured'))
     config = alg.config
 
-    logger.debug('Checking for Simulations directory')
-    if not os.path.exists(alg.sim_dir):
-        os.makedirs(alg.sim_dir)
-
     if alg.bootstrap_number is not None:
         print0('Resuming a bootstrapping run')
         logger.info('Resuming a bootstrapping run')
@@ -708,6 +704,8 @@ def main():
                 config.check_sampler_run_settings(resumed=True,
                                                   max_iterations=resumed.max_iterations)
             alg = resumed
+            # Made only once the resume is accepted, so a refused one leaves the run as it was.
+            os.makedirs(alg.sim_dir, exist_ok=True)
             _apply_cluster_flags(config, cmdline_args)
         else:
             # Fresh run: refuse what this job type cannot write, and sampler settings that
@@ -773,6 +771,14 @@ def main():
             _record_phase(alg, 'fit', config.config['fit_type'], fit_status, reason=fit_reason,
                           simulations=alg.completed_simulations,
                           best_objective=alg.trajectory.best_score() if len(alg.trajectory) else None)
+            # A sampler run that stopped before its first recorded draw (#921) has written all
+            # it will, method_chain.json included, so it ends with an error rather than
+            # "Fitting complete". alg is dropped first: cleanup() is for a run that did not
+            # finish, and would only add _end copies of what this one wrote.
+            empty = alg.empty_result_error()
+            if empty is not None:
+                alg = None
+                raise empty
         else:
             # Run model checking. No method chain: a check is one evaluation of the
             # parameters as given, not a chain of search phases, and ModelCheck holds no

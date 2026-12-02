@@ -4496,7 +4496,9 @@ class Configuration:
                 error.message.split('\n  -> ')[0],
                 ["A resumed run keeps the settings it was started with; the config file is not "
                  "read for them, so editing it does not change them.",
-                 "Resume with -r N to add N iterations, or start a fresh run."]) from None
+                 "Resume with -r N to add N iterations, or start a fresh run."
+                 if getattr(error, 'more_iterations_help', False) else
+                 "Start a fresh run with a corrected config file."]) from None
         if resumed:
             return
 
@@ -4554,6 +4556,10 @@ class Configuration:
                 resume_hint if resumed else
                 "Remove the 'beta_range' line, or use job_type = pt for a tempered ladder.")
         beta = [float(b) for b in self.config.get('beta') or [1.0]]
+        if resumed and all(b == 1.0 for b in beta):
+            # A list of ones set population_size when the run started; the rest of the run
+            # samples the beta = 1 posterior it asked for, so there is nothing wrong to stop.
+            return
         if beta != [1.0]:
             values = ' '.join('%g' % b for b in beta)
             raise PybnfError(
@@ -4565,7 +4571,9 @@ class Configuration:
                    if len(beta) > 1 else "."),
                 resume_hint if resumed else
                 "Remove the 'beta' line, or use job_type = mh to sample the tempered "
-                "posterior.")
+                "posterior." if len(beta) == 1 else
+                "Remove the 'beta' line, or use job_type = pt for a ladder of betas (mh, given "
+                "several, pools every chain's draws whatever its beta).")
 
     def _check_starting_params_values(self, fit_type):
         """Check a sampler's ``starting_params`` against the parameters it lands on (#1013).
