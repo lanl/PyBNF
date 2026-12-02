@@ -258,14 +258,29 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
         if on_stage is not None:
             on_stage(result)
 
+        if outer.stop_reason == 'stopped':
+            # The budget, or the run's own stop: the best certified iterate so far is the
+            # answer.
+            stop_reason = 'stopped'
+            break
+        if outer.stop_reason == 'inner_failed':
+            # This stage could not be evaluated where it stopped. The stages after it are other
+            # transcriptions of the same fit (a segment ladder's last has no knots at all), so
+            # the ladder goes on, as past a skipped stage: from the best point this stage
+            # certified, else the point it started from, with nothing carried from the point
+            # that failed. Ending here used to report a start point as the fit when only the
+            # segmented stages could not be evaluated.
+            if outer.best is not None:
+                reported = np.asarray(outer.best.reported, dtype=float).reshape(-1)
+            previous_problem = None
+            point = None
+            continue
+
         point = outer.final_point
         previous_problem = problem
         reported = layout.reported_of(point)
 
-        if outer.stop_reason in ('stopped', 'inner_failed'):
-            # The ladder cannot continue from a point the inner solve never reached; the
-            # best certified iterate so far is still the answer.
-            stop_reason = outer.stop_reason
-            break
-
+    if stop_reason == 'completed' and results and results[-1].outer.stop_reason == 'inner_failed':
+        # The last stage that ran could not be evaluated where it stopped.
+        stop_reason = 'inner_failed'
     return HomotopyResult(results, shared_best.record, stop_reason, certified, skipped=skipped)

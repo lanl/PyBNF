@@ -454,6 +454,17 @@ of the answer.
   whose seed puts a negative state at a knot (below the integrator's own noise): a property of
   the point the rung is seeded from, which ended a whole multi-start fit when it was an error,
   though the fit's answer was positive throughout.
+* **A stage that cannot be evaluated does not end the ladder.** A stage whose outer loop ends
+  `inner_failed` (its augmented model was not finite where it stopped) is followed by the next
+  stage, built afresh from the best point the failed stage certified (else the point it started
+  from), with nothing carried from the point that failed; the ladder ends `inner_failed` only
+  when its last stage did. Ending at the first such stage reported a start point as the fit
+  whenever only the segmented stages could not be evaluated: on an ordinary decimal time grid,
+  every multiple-shooting rung whose equal-time knot fell a rounding error below a measurement
+  (`0.75 * 1.2 = 0.8999999999999999`, beside a datum at 0.9), which the integrator refused at
+  every point. Such a knot is now placed on the measurement (within 1e-9 of the horizon), and a
+  multiple-shooting run in which no start evaluated its fit at any point is refused, whatever
+  its start points' certificates say.
 * **A knot holds an exact 0.** A knot coordinate `u` is the state `10**u - c`, not `10**u`,
   with `c` 1e-12 of the state's scale (multiple shooting's `KNOT_OFFSET`), decoded as
   `c expm1((u - log10 c) ln 10)` so the seed of a 0 decodes to exactly 0 for any `c`

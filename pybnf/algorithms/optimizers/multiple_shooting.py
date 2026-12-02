@@ -422,6 +422,18 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                 # A rung that cannot transcribe the fit at the point it was seeded from is
                 # skipped, not the run ended; the ladder's last rung has no knots.
                 print1('  %s skipped: %s.' % (stage, reason))
+            failures = '; '.join(sorted({spec.backend.last_failure for spec in specs
+                                         if spec.backend.last_failure}))
+            for position, stage in enumerate(result.stages):
+                if stage.outer.stop_reason != 'inner_failed':
+                    continue
+                # Not silent: the ladder went on past it (or, for the last rung, ended there).
+                print1('  %s could not be evaluated where it stopped%s%s.' % (
+                    stage.name,
+                    '; the next rung started afresh' if position < len(result.stages) - 1
+                    else '',
+                    (' (the last segment simulation that failed reported: %s)' % failures)
+                    if failures else ''))
             if not result.certified:
                 # The ladder always ends unsegmented, so this should not happen; say so
                 # loudly rather than let an unreconstructed score read as a fit result.
@@ -430,17 +442,20 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                        'ordinary fit\'s.')
 
     def _refuse_no_certified_fit(self, specs):
-        """End the run with the reason when every start ran and none certified a fit.
+        """End the run with the reason when every start ran and none evaluated a fit.
 
         A failed segment is scored as a failed point, so a model that fails at every point
         (its forward sensitivities cannot be computed where it is evaluated, say) left the run
         with no fit, "Fitting complete", an exit status of 0, and nothing that named why;
-        ``job_type = gntr`` on the same model ends with the simulator's message. A run the
-        wall-time budget stopped is not refused here: it reports the budget.
+        ``job_type = gntr`` on the same model ends with the simulator's message. A start whose
+        every rung failed to evaluate may still hold a certified score, of the point it
+        started from (its certificate needs no sensitivities); that point is not a fit, and
+        reporting it as one was the same failure with a number attached. A run the wall-time
+        budget stopped is not refused here: it reports the budget.
         """
         if not self.homotopies or self._budget_spent():
             return
-        if any(result.best is not None for result in self.homotopies):
+        if any(result.best is not None and _evaluated(result) for result in self.homotopies):
             return
         failures = []
         for spec in specs:
@@ -1166,6 +1181,14 @@ def _require_species_only_state(model, who):
         "model '%s' cannot be restarted that way: %s. The segmented rungs would fit a model "
         "nobody wrote." % (who, getattr(model, 'name', '?'), '; and '.join(parts)),
         hint='Fit with %s, which integrates the whole time course.' % _alternative(who))
+
+
+def _evaluated(result):
+    """Whether any rung of a start's ladder evaluated the fit at some point: an iterate whose
+    augmented model was finite. An iterate recorded where it was not carries an infinite
+    optimality (:meth:`~pybnf.transcription.outer.AugmentedLagrangian._certify_unusable`)."""
+    return any(np.isfinite(iterate.optimality)
+               for stage in result.stages for iterate in stage.outer.iterates)
 
 
 def _experiment_labels(keys):

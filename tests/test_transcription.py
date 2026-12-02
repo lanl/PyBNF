@@ -1599,3 +1599,88 @@ class TestSkippedStages:
         assert result.skipped == ((0, 'm=2', 'a knot cannot hold that state'),)
         assert result.trace().startswith('m=2: skipped   m=1: ')
         assert seen[0][0] == seen[1][0] == 0.4       # the next stage starts from the same point
+
+
+class _Unevaluable(ShootingProblem):
+    """A segmented stage whose augmented model is non-finite at every point while its
+    certificate (the closed-form single shoot) is fine: what a rung whose every segment the
+    integrator refuses looks like to the layer."""
+
+    def objective_at(self, u):
+        n = self._layout.size
+        return ObjectiveModel(np.nan, np.full(n, np.nan))
+
+
+def _guarded_solver(subproblem, u0, tolerance):
+    """The least-squares inner solver, returning its start where nothing can be evaluated (as
+    the simulator-backed Gauss-Newton solver does) rather than letting scipy raise."""
+    if not subproblem.at(np.asarray(u0, dtype=float)).is_finite():
+        return InnerOutcome(np.asarray(u0, dtype=float), converged=False, n_evaluations=1,
+                            message='not evaluable')
+    return least_squares_inner_solver(subproblem, u0, tolerance)
+
+
+class TestUnevaluableStages:
+
+    def test_the_ladder_goes_on_past_a_stage_it_could_not_evaluate(self):
+        """A segmented stage that cannot be evaluated anywhere used to end the ladder, and the
+        only certified score -- the start point's -- was reported as the fit. The stages after
+        it are other transcriptions of the same fit, so the ladder goes on from the point that
+        stage certified (its start) and the unsegmented stage reaches the single-shoot optimum
+        scipy finds on its own."""
+        times, observations = shooting_data(n=21)
+        seen = []
+
+        def stage(m, cls):
+            def build(reported):
+                seen.append((m, float(reported[0])))
+                return cls(m, times, observations, theta_seed=float(reported[0]))
+            return build
+
+        result = run_homotopy([stage(4, _Unevaluable), stage(2, ShootingProblem),
+                               stage(1, ShootingProblem)], _guarded_solver, [0.4],
+                              max_outer=20)
+        assert [(s.name, s.outer.stop_reason) for s in result.stages][0] == ('m=4',
+                                                                             'inner_failed')
+        assert [s.name for s in result.stages] == ['m=4', 'm=2', 'm=1']
+        assert seen[1] == (2, 0.4)          # afresh, from the point the failed stage certified
+        assert result.stop_reason == 'completed'
+        assert result.reported[0] == pytest.approx(single_shoot_optimum(times, observations),
+                                                   rel=1e-6)
+
+    def test_a_ladder_whose_last_stage_could_not_be_evaluated_says_so(self):
+        times, observations = shooting_data(n=21)
+        result = run_homotopy(
+            [lambda r: ShootingProblem(2, times, observations, theta_seed=float(r[0])),
+             lambda r: _Unevaluable(1, times, observations, theta_seed=float(r[0]))],
+            _guarded_solver, [0.4], max_outer=20)
+        assert [s.outer.stop_reason for s in result.stages][-1] == 'inner_failed'
+        assert result.stop_reason == 'inner_failed'
+        assert 'could not be evaluated' in result.summary()
+
+    def test_ms_refuses_a_run_whose_only_scores_are_of_points_it_never_evaluated(self):
+        """Every stage of the start failed to evaluate, and the start point's certificate is
+        all it holds: that is not a fit, and the run is refused, naming the start. A start that
+        evaluated its fit is the control."""
+        import types
+        from pybnf.algorithms.optimizers.multiple_shooting import \
+            MultipleShootingAlgorithm as MS
+        from pybnf.printing import PybnfError
+        times, observations = shooting_data(n=21)
+
+        def ladder(cls):
+            return run_homotopy(
+                [lambda r: cls(2, times, observations, theta_seed=float(r[0])),
+                 lambda r: cls(1, times, observations, theta_seed=float(r[0]))],
+                _guarded_solver, [0.4], max_outer=20)
+
+        def run(*results):
+            alg = types.SimpleNamespace(homotopies=list(results), _budget_spent=lambda: False,
+                                        config=types.SimpleNamespace(config={'fit_type': 'ms'}))
+            return MS._refuse_no_certified_fit(alg, [])
+
+        failed = ladder(_Unevaluable)
+        assert failed.best is not None            # the start point did certify
+        with pytest.raises(PybnfError, match='certified no fit'):
+            run(failed)
+        assert run(ladder(ShootingProblem), failed) is None

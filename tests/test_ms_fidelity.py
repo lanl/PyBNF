@@ -1248,3 +1248,39 @@ def test_ms_knots_outside_one_of_two_models_sharing_a_suffix_name_that_model(tmp
     with pytest.raises(PybnfError, match=r"m2\.tc"):
         _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', *files, 'job_type = ms',
               'objective = sos', 'uniform_var = k_deg 0.1 10', 'ms_knots = 3')
+
+
+# ---------------------------------------------------------------------------
+# A knot is never a rounding error from a measurement
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('placement', ['equal_time', 'explicit'])
+def test_no_segment_starts_a_rounding_error_before_its_first_output(placement):
+    """Decimal time grids as a data file spells them (``float('0.9')``), 13 step sizes by 4 to
+    40 intervals, cut into 2 to 9 segments. ``0.75 * 1.2`` is ``0.8999999999999999``: an
+    equal-time knot one unit in the last place below the datum at 0.9, so the segment starting
+    there had to integrate to a first output a rounding error away, which CVODE refuses at
+    every point, and the whole rung could not be evaluated. Every knot must now be a
+    measurement time or clearly apart from every one, and no segment's output grid may hold
+    two times closer than a millionth of the horizon. Explicit knots written the same way
+    (``float('0.9')`` beside a datum computed as ``3 * 0.3``) must be placed alike."""
+    from pybnf.shooting.grid import SegmentGrid
+    for step in (0.1, 0.2, 0.3, 0.05, 0.15, 0.25, 0.7, 1.1, 0.01, 0.03, 0.06, 0.07, 0.6):
+        for n in range(4, 41):
+            if placement == 'equal_time':
+                times = np.array([float('%.12g' % (i * step)) for i in range(n + 1)])
+            else:
+                times = np.array([i * step for i in range(n + 1)])    # unrounded products
+            span = times[-1] - times[0]
+            for m in range(2, 10):
+                if placement == 'equal_time':
+                    grid = SegmentGrid(times, m)
+                else:
+                    knots = [float('%.12g' % (times[0] + span * j / m)) for j in range(1, m)]
+                    grid = SegmentGrid(times, m, placement='explicit', knots=knots)
+                for knot in grid.knot_times:
+                    gap = np.min(np.abs(times - knot))
+                    assert gap == 0.0 or gap > 1e-6 * span, (step, n, m, knot, gap)
+                for segment in range(m):
+                    pts, _rows = grid.sample_times(segment)
+                    assert np.min(np.diff(pts)) > 1e-6 * span, (step, n, m, segment, pts)

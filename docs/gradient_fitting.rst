@@ -198,9 +198,12 @@ searched, bounded and differentiated, but never reported as fit results.
 discarded, the parameters are re-simulated with ordinary single shooting, and that score is what is
 reported and ranked. A run that leaves continuity unconverged therefore scores as what it actually
 is, and the number in ``sorted_params_final.txt`` is directly comparable with any other fit's. A
-segment that fails to integrate is scored as a failed point and the search backs off; a run in which
-no start certifies any fit ends with an error that gives the simulator's last failure, as
-``job_type = gntr`` does for a model whose sensitivities cannot be computed.
+segment that fails to integrate is scored as a failed point and the search backs off. A rung that
+cannot be evaluated where it stops is reported under the start's stage trace, and the next rung
+starts afresh from the best point it certified; a run in which no start evaluated its fit at any
+point ends with an error that gives the simulator's last failure, as ``job_type = gntr`` does for a
+model whose sensitivities cannot be computed. An equal-time or explicit knot within a billionth of
+the horizon of a measurement time is placed on that measurement.
 
 Beside it, ``Results/continuity_defects.txt`` records how nearly the transcription that produced
 that fit joined up: the scaled defect norm and RMS, and the largest individual defects named by
