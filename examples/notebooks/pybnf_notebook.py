@@ -113,13 +113,16 @@ def build_algorithm(conf_text, output_dir):
     subclass selected by ``job_type`` and its :class:`~pybnf.config.Configuration`.
     """
     output_dir = Path(output_dir)
-    shutil.rmtree(output_dir, ignore_errors=True)
-    output_dir.parent.mkdir(parents=True, exist_ok=True)
-
     raw = parse.ploop(conf_text.splitlines(keepends=True))
     raw['output_dir'] = str(output_dir)
     raw.setdefault('verbosity', 0)
     conf = config.Configuration(raw)
+    # The checks `pybnf -c` makes before a fresh run touches its output directory: settings
+    # the job_type would ignore or cannot honour are refused here, not when a conf loads.
+    conf.check_fresh_run()
+
+    shutil.rmtree(output_dir, ignore_errors=True)
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
     # `job_type` (edition-2) is normalized to the internal `fit_type` registry key.
     alg = FIT_TYPE_REGISTRY[conf.config['fit_type']].cls(conf)
     return alg, conf

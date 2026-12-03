@@ -4441,6 +4441,18 @@ class Configuration:
             "NAME rather than by declaration order: one 'start_point = <parameter> <value>' "
             "line per parameter you want to pin.")
 
+    def check_fresh_run(self):
+        """Every check a fresh run makes before it touches its output directory.
+
+        The refusals of settings a job_type would ignore or cannot honour are made when a run
+        starts, not when a configuration loads (see :meth:`check_trajectory_output_job_type`),
+        so every driver that starts a fit must make them: ``pybnf.main``, and the notebook
+        helper ``examples/notebooks/pybnf_notebook.py``, which builds and runs a fit in-process
+        (review 8 of #860 / #1013). One method, so a driver cannot call some and miss others.
+        """
+        self.check_trajectory_output_job_type()
+        self.check_sampler_run_settings()
+
     def check_sampler_run_settings(self, resumed=False, max_iterations=None):
         """Refuse sampler settings that cannot give the run the user asked for.
 
@@ -4552,6 +4564,12 @@ class Configuration:
         """Refuse beta / beta_range on a sampler that does not temper (#860). A resumed run's
         settings are the pickled ones, so its message says so rather than blaming the file."""
         readers = ' and '.join(sorted(readers))
+        if resumed and all(float(b) == 1.0 for b in (self.config.get('beta_range')
+                                                     or self.config.get('beta') or [1.0])):
+            # Betas that are all 1, from a list or from beta_range = 1 1, set population_size
+            # when the run started; the rest of the run samples the beta = 1 posterior it asked
+            # for, so there is nothing wrong to stop (review 4; beta_range, review 8).
+            return
         source = 'The run being resumed was started with' if resumed else 'This config file sets'
         resume_hint = ("A resumed run keeps the settings it was started with, and the config "
                        "file is not read for them, so it cannot be continued with beta "
@@ -4565,10 +4583,6 @@ class Configuration:
                 resume_hint if resumed else
                 "Remove the 'beta_range' line, or use job_type = pt for a tempered ladder.")
         beta = [float(b) for b in self.config.get('beta') or [1.0]]
-        if resumed and all(b == 1.0 for b in beta):
-            # A list of ones set population_size when the run started; the rest of the run
-            # samples the beta = 1 posterior it asked for, so there is nothing wrong to stop.
-            return
         if beta != [1.0]:
             values = ' '.join('%g' % b for b in beta)
             raise PybnfError(

@@ -593,3 +593,31 @@ def test_a_resumed_run_refused_at_its_bootstrap_keeps_its_finished_files(tmp_pat
     assert [(p['phase'], p['status']) for p in phases] == [('fit', 'completed'),
                                                           ('bootstrap', 'skipped')]
     assert phases[1]['reason'] == 'bootstrap is not supported for a sampler'
+
+
+# =============================================================================================
+# Review round 8
+# =============================================================================================
+
+def test_a_resumed_run_with_beta_range_of_ones_is_not_refused(tmp_path, monkeypatch):
+    """beta_range = 1 1 gives every chain beta = 1, the posterior a non-tempering sampler
+    samples, exactly as beta = 1 1 1 does; a fresh run still refuses the key."""
+    lines = _lines('dream', 'beta_range = 1 1')
+    error = _refusal(tmp_path, monkeypatch, lines)
+    assert error.log_message == "'beta_range' is not read by job_type = dream"
+    conf = _configuration(tmp_path, monkeypatch, lines)
+    conf.check_sampler_run_settings(resumed=True, max_iterations=40)
+    with pytest.raises(printing.PybnfError, match="'beta_range' is not read"):
+        _configuration(tmp_path, monkeypatch, _lines('dream', 'beta_range = 0.5 1')
+                       ).check_sampler_run_settings(resumed=True, max_iterations=40)
+
+
+def test_check_fresh_run_makes_every_start_check(tmp_path, monkeypatch):
+    """The one method both pybnf.main and the notebook helper call: it refuses the sampler
+    settings and the trajectory outputs alike."""
+    with pytest.raises(printing.PybnfError, match="'beta' is not read"):
+        _configuration(tmp_path, monkeypatch, _lines('dream', 'beta = 0.25')).check_fresh_run()
+    with pytest.raises(printing.PybnfError, match='output_trajectory'):
+        _configuration(tmp_path, monkeypatch, _HEAD + [
+            'job_type = de', 'max_iterations = 5', 'output_trajectory = g1']).check_fresh_run()
+    _configuration(tmp_path, monkeypatch, _lines('dream')).check_fresh_run()

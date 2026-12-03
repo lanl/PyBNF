@@ -713,8 +713,7 @@ def main():
             # Fresh run: refuse what this job type cannot write, and sampler settings that
             # cannot give the run asked for (#860, #921, #935, #1013), before touching the
             # output directory, then prepare the output directory tree and build the algorithm.
-            config.check_trajectory_output_job_type()
-            config.check_sampler_run_settings()
+            config.check_fresh_run()
             _prepare_run_directories(config, cmdline_args)
             pending = None
             _apply_cluster_flags(config, cmdline_args)
@@ -779,12 +778,19 @@ def main():
             # finish, and would only add _end copies of what this one wrote.
             empty = alg.empty_result_error(resumed=bool(continue_file))
             if empty is not None:
+                # Recorded, as every other skipped phase is: the record says which requested
+                # phases did not run, and why. (A sampler's bootstrap is refused when a run
+                # starts, so it is reached here only from a backup made before #935.)
                 if config.config['refine'] == 1:
-                    # Recorded, as every other skipped refine is: the record says which
-                    # requested phases did not run, and why.
                     _record_phase(alg, 'refine', config.config['refine_method'],
                                   method_chain.SKIPPED,
                                   reason='the fit ended with no recorded draw')
+                if config.config['bootstrap'] > 0:
+                    _record_phase(alg, 'bootstrap', config.config['fit_type'],
+                                  method_chain.SKIPPED,
+                                  reason='the fit ended with no recorded draw',
+                                  extra={'replicates_requested': config.config['bootstrap'],
+                                         'replicates_completed': 0})
                 alg = None
                 raise empty
         else:
