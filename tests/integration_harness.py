@@ -69,7 +69,7 @@ class FakeClient:
     """Runs every submitted callable inline and returns a finished future.
 
     ``cluster`` is set because this double stands in for a LOCAL run, and a real local
-    ``Client`` owns the ``LocalCluster`` it drives. ``_report_parallelism`` reads exactly
+    ``Client`` holds the ``LocalCluster`` it drives. ``_report_parallelism`` reads exactly
     that attribute to tell a local run from a cluster one (#621), so a double without it
     claims to be a cluster run and then fails the ``scheduler_info()`` call that claim
     leads to.
