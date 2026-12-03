@@ -16,7 +16,7 @@ runs on every CI leg, including the bngsim-less one. psutil is not declared by P
 with ``distributed``, a hard dependency, which requires it.
 
 The tests after the first were written by the independent reviewer (#1063 review, rounds 1
-and 2).
+to 3).
 """
 
 import psutil
@@ -205,3 +205,22 @@ def test_ctrl_c_part_way_through_the_fit_leaves_no_worker(tmp_path, monkeypatch,
     assert 'Fitting aborted.' in out
     assert 'unknown error' not in out          # the teardown did not turn it into a crash
     _assert_stopped(started_clusters, 0)
+
+
+# Written by the independent reviewer (#1063 review, round 3).
+
+def test_a_fit_and_its_refinement_share_one_cluster_and_it_is_stopped_after_both(
+        tmp_path, monkeypatch, capsys, started_clusters):
+    """``refine = 1``, an ordinary configuration: the refiner is a second algorithm that runs
+    on the cluster the fit used. The cluster therefore has to outlive the fit -- closing it
+    when the first algorithm finished would leave the refiner without workers -- and be
+    stopped once, after the refinement. Oracles: main()'s exit code and console output for
+    the refinement having run, and the process table for the workers."""
+    (tmp_path / 'fit.conf').write_text(CONF + 'refine = 1\n')
+
+    assert L.run_main(monkeypatch, tmp_path, tmp_path / 'fit.conf') == 0
+
+    out = capsys.readouterr().out
+    assert 'Refining the best fit by the Simplex algorithm' in out
+    assert 'Fitting complete' in out           # the refinement ran to its end on live workers
+    _assert_stopped(started_clusters, 0)       # one cluster for both phases, and it is gone
