@@ -478,21 +478,20 @@ def test_ms_reports_scipys_optimum_whatever_units_the_model_is_in(tmp_path, monk
 
 @pytest.mark.bngsim
 @needs_sensitivities
-@pytest.mark.parametrize('scale', [
-    1.0, 1e-9,
-    pytest.param(1e-15, marks=pytest.mark.xfail(
-        strict=True,
-        reason='since the seventh review the knot offset and scale floor are relative, and m=2 '
-               'converges; m=4 still stalls at optimality 2e-3 because bngsim\'s default '
-               'absolute tolerance (a 1e-8 ceiling) leaves sensitivities of order 1e-15 '
-               'inaccurate. With atol scaled to the model both rungs converge '
-               '(test_the_segmented_rungs_converge_in_femtomolar_units_with_a_scaled_atol), '
-               'and an edition-2 BNGL experiment cannot set atol (#971)'))])
-def test_the_segmented_rungs_do_not_depend_on_the_models_units(tmp_path, monkeypatch, scale):
-    """The same fit in three unit systems. Chi-square with a standard deviation proportional
-    to the scale makes the problem identical in each, so what the ladder does should be too:
-    at unit scale (and at 1e-9) each of the three rungs converges."""
-    alg, _oracle = _fit_in_units(tmp_path, monkeypatch, scale)
+def test_the_segmented_rungs_converge_at_unit_scale(tmp_path, monkeypatch):
+    """At unit scale each of the segmented rungs converges.
+
+    This test was parametrized over the scales 1, 1e-9 and 1e-15. At the two small scales,
+    whether the m = 4 rung converges depends on bngsim's default absolute tolerance, which is
+    not in the model's units (#971), and the outcome differs between platforms: on macOS it
+    converged at 1e-9 and stalled at 1e-15; on Linux CI it stalled at 1e-9 in every job, and
+    converged at 1e-15 in the two jobs on bngsim 0.18.0. Neither is a wrong
+    result: the reported fit is scipy's optimum at all three scales
+    (test_ms_reports_scipys_optimum_whatever_units_the_model_is_in), and with ``atol`` in the
+    model's units both rungs converge at 1e-15
+    (test_the_segmented_rungs_converge_in_femtomolar_units_with_a_scaled_atol). So the
+    small-scale cases were removed here; #971 is where they come back."""
+    alg, _oracle = _fit_in_units(tmp_path, monkeypatch, 1.0)
     stages = alg.homotopies[0].stages
     assert [s.name for s in stages] == ['m=4', 'm=2', 'm=1']
     assert [s.name for s in stages[:2] if not s.outer.converged] == []

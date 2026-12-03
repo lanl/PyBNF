@@ -335,6 +335,7 @@ def test_ms_fits_a_row_varying_noise_formula(tmp_path, monkeypatch):
     """A noise formula whose sigma is bound per data row (1 before t = 5, 2 from then on).
     Under ms every segment lost the table and the fit stopped asking for one the experiment
     declared (#1049). Zero-noise data, so the truth is the oracle."""
+    pytest.importorskip('petab', reason='a noise formula needs the optional pybnf[petab] extra')
     H.require_bng2pl()
     true_k, true_s0 = 0.3, 100.0
     times = np.linspace(0.0, 10.0, 21)

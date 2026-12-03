@@ -280,6 +280,8 @@ def test_a_floor_that_a_scored_ratio_amplifies_is_not_kept(tmp_path, n_segments)
     rungs at certified scores 160 and 300 times the optimum before the last rung undoes them.
     The third round's check (the seeded segments must score what the certificate scores)
     caught this shape; the trajectory comparison does not."""
+    pytest.importorskip('petab', reason='an expression observable formula needs the optional '
+                                        'pybnf[petab] extra')
     H.require_bng2pl()
     model = Path(tmp_path) / 'switch.bngl'
     model.write_text(_SWITCH)

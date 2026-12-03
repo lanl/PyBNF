@@ -36,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.optimize import least_squares, minimize
+from scipy.optimize import least_squares
 
 from pybnf import config
 from pybnf._bngsim_caps import BNGSIM_HAS_OUTPUT_SENS
@@ -211,10 +211,16 @@ def test_ms_fits_two_conditions_replicates_a_missing_value_and_a_fitted_sigma(
     replicates put two rows at every time of ``low``.
 
     The oracle is scipy on the closed form: the negative log-likelihood
-    ``0.5 sum(r^2)/s^2 + n ln s`` over the 38 residuals, minimized over (k1, k2, s) by
-    Nelder-Mead (no gradients, nothing shared with PyBNF). The fit has to land on its
-    minimizer, and the objective it reports has to be that function at the reported point
-    (PyBNF leaves the constant ``0.5 n ln(2 pi)`` out; it is left out here too)."""
+    ``0.5 sum(r^2)/s^2 + n ln s`` over the 38 residuals. Its minimum over ``s`` is
+    ``s^2 = sum(r^2)/n`` at any (k1, k2), so its minimizer is scipy ``least_squares`` on the
+    residuals with that ``s`` (nothing shared with PyBNF). The fit has to land on it, and the
+    objective it reports has to be that function at the reported point (PyBNF leaves the
+    constant ``0.5 n ln(2 pi)`` out; it is left out here too).
+
+    The reviewer minimized over (k1, k2, s) with Nelder-Mead at ``xatol = 1e-12`` and asserted
+    that it succeeded. On CI (Linux, scipy 1.18.1) it ran out of evaluations before meeting
+    those tolerances, so the test failed before reaching PyBNF; the author replaced it with
+    the profiled form above, which has the same minimizer."""
     H.require_bng2pl()
     H.install(monkeypatch)
     model = Path(tmp_path) / 'ab.bngl'
@@ -229,18 +235,22 @@ def test_ms_fits_two_conditions_replicates_a_missing_value_and_a_fitted_sigma(
              for name, t, y in (('low_a.exp', t_low, low_a), ('low_b.exp', t_low, low_b),
                                 ('hi.exp', t_hi, hi))]
 
-    def nll(point):
-        k1, k2, sigma = point
-        residuals = np.concatenate([
+    def residuals(k):
+        k1, k2 = k
+        found = np.concatenate([
             _b_of_t(t_low, k1, k2) - low_a, _b_of_t(t_low, k1, k2) - low_b,
             (_b_of_t(t_hi, k1, k2, 3.0) - hi)[~np.isnan(hi)]])
-        assert len(residuals) == 38
-        return 0.5 * np.sum(residuals ** 2) / sigma ** 2 + len(residuals) * np.log(sigma)
+        assert len(found) == 38
+        return found
 
-    oracle = minimize(nll, [0.6, 0.25, 0.05], method='Nelder-Mead',
-                      options={'xatol': 1e-12, 'fatol': 1e-14, 'maxiter': 20000,
-                               'maxfev': 20000})
-    assert oracle.success
+    def nll(point):
+        k1, k2, sigma = point
+        r = residuals((k1, k2))
+        return 0.5 * np.sum(r ** 2) / sigma ** 2 + len(r) * np.log(sigma)
+
+    fit = least_squares(residuals, [0.6, 0.25], xtol=1e-15, ftol=1e-15, gtol=1e-15)
+    assert fit.success
+    optimum = [fit.x[0], fit.x[1], np.sqrt(np.sum(fit.fun ** 2) / len(fit.fun))]
 
     conf = _load(tmp_path, 'edition = 2', 'bngl_backend = bngsim', 'model: %s' % model,
                  'job_type = ms', 'noise_model = gaussian, sigma = fit sig',
@@ -255,8 +265,8 @@ def test_ms_fits_two_conditions_replicates_a_missing_value_and_a_fitted_sigma(
     H.drive(alg)
 
     best = H.best_params(alg, ['k1', 'k2', 'sig'])
-    assert [best['k1'], best['k2'], best['sig']] == pytest.approx(list(oracle.x), rel=1e-4)
-    assert alg.trajectory.best_score() == pytest.approx(oracle.fun, rel=1e-6)
+    assert [best['k1'], best['k2'], best['sig']] == pytest.approx(optimum, rel=1e-4)
+    assert alg.trajectory.best_score() == pytest.approx(nll(optimum), rel=1e-6)
     assert alg.trajectory.best_score() == pytest.approx(
         nll([best['k1'], best['k2'], best['sig']]), rel=1e-6)
 
