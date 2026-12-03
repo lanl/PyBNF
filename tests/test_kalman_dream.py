@@ -181,7 +181,9 @@ def test_kalman_gain_jitters_singular_innovation_cov():
 def _kalman_alg(tmp_path, **overrides):
     """A constructed (undriven) kalman DreamAlgorithm over the linear-Gaussian oracle,
     with a fresh empty current_pset list ready for hand-set state."""
-    kw = dict(population_size=3, burn_in=50, max_iterations=60, rhat_threshold=0)
+    # max_iterations = 200 leaves a recorded draw (iteration 200, sample_every = 100) for every
+    # burn_in these tests use, up to 100 (#921 refuses a run that can record none).
+    kw = dict(population_size=3, burn_in=50, max_iterations=200, rhat_threshold=0)
     kw.update(overrides)
     conf = H.make_linear_gaussian_config(tmp_path, _A, _D, _SIGMA, proposal='kalman', **kw)
     alg = DreamAlgorithm(conf)

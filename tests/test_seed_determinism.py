@@ -143,7 +143,7 @@ def _make_ss(seed):
 
 def _make_dream(seed):
     return _make_algo(seed, algorithms.DreamAlgorithm, {
-        'population_size': 6, 'max_iterations': 20, 'step_size': 0.2,
+        'population_size': 6, 'max_iterations': 200, 'step_size': 0.2,  # max_iterations > burn_in (#921)
         'output_hist_every': 100, 'sample_every': 2, 'burn_in': 100,
         'credible_intervals': [68, 95], 'num_bins': 10,
         'fit_type': 'dream', 'output_dir': _output_dir('dream')})
@@ -168,7 +168,7 @@ def _make_pt(seed):
 
 def _make_p_dream(seed):
     return _make_algo(seed, algorithms.PDreamAlgorithm, {
-        'population_size': 6, 'max_iterations': 20, 'step_size': 0.2,
+        'population_size': 6, 'max_iterations': 200, 'step_size': 0.2,  # max_iterations > burn_in (#921)
         'output_hist_every': 100, 'sample_every': 2, 'burn_in': 100,
         'credible_intervals': [68, 95], 'num_bins': 10,
         'fit_type': 'p_dream', 'output_dir': _output_dir('p_dream')})

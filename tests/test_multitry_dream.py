@@ -93,8 +93,8 @@ def test_n_try_must_be_positive_int(tmp_path):
     from pybnf.printing import PybnfError
     tgt, exp = H.write_target(tmp_path, H.gaussian_spec([0.0], [1.0]))
     conf = H.make_config(tmp_path, 'dream', tgt, exp, 1, n_try=0,
-                         population_size=5, max_iterations=10)
-    with pytest.raises(PybnfError):
+                         population_size=5, max_iterations=10, burn_in=1, sample_every=1)
+    with pytest.raises(PybnfError, match="n_try"):
         DreamAlgorithm(conf)
 
 

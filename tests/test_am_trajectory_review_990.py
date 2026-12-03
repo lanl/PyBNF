@@ -187,7 +187,7 @@ def _edition_1_two_files(tmp_path, monkeypatch, lines):
     (tmp_path / 'am.conf').write_text('\n'.join([
         'model = sir1.bngl : a.exp, b.exp', 'fit_type = am', 'output_dir = out',
         'uniform_var = beta__FREE 0.3 1.2', 'uniform_var = gamma__FREE 0.1 0.5',
-        'population_size = 1', 'max_iterations = 40', 'burn_in = 10', 'adaptive = 10',
+        'population_size = 1', 'max_iterations = 40', 'sample_every = 1', 'burn_in = 10', 'adaptive = 10',
         *lines]) + '\n')
     monkeypatch.chdir(tmp_path)
     return load_config(str(tmp_path / 'am.conf'))
@@ -263,7 +263,7 @@ def test_an_archived_dream_run_whose_conf_named_a_trajectory_reads_back_in_log_s
         'model = sir1.bngl : a.exp, b.exp', 'fit_type = dream', 'output_dir = out',
         'objfunc = neg_bin', 'neg_bin_r = 20', 'loguniform_var = beta__FREE 0.3 1.2',
         'uniform_var = gamma__FREE 0.1 0.5', 'output_trajectory = cases',
-        'population_size = 4', 'max_iterations = 30', 'burn_in = 5']) + '\n')
+        'population_size = 4', 'max_iterations = 30', 'burn_in = 5', 'sample_every = 1']) + '\n')
     draws = np.array([[0.31, 0.24], [0.46, 0.33], [0.72, 0.41], [0.91, 0.29]])
     (results / 'samples.txt').write_text(
         '# Name\tLn_probability\tbeta__FREE\tgamma__FREE\n' + ''.join(

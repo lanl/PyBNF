@@ -2716,6 +2716,23 @@ class Algorithm(ABC):
             return psets_attr[0]
         return psets[0] if psets else None
 
+    def empty_result_error(self, resumed=False):
+        """A PybnfError if the run that just finished produced none of the result the user
+        asked for, else None. ``pybnf.main`` raises it after recording the phase, so the run's
+        files and its method_chain.json are written first; ``resumed`` says the run was
+        resumed with -r and so kept its pickled settings. None here; the samplers override it
+        (#921)."""
+        return None
+
+    def _seeded_start_source(self):
+        """The config key that set every coordinate of this fit's start, or None.
+
+        For the start_point.txt ``source`` column. Only the samplers have such a key
+        (``starting_params``, ``continue_run``); they override this. Everything else
+        returns None, and each coordinate's source is worked out on its own.
+        """
+        return None
+
     def _emit_start_point(self, psets, resumed=False):
         """Write ``Results/start_point.txt`` -- where this fit actually began (#583, ADR-0117).
 
@@ -2754,11 +2771,18 @@ class Algorithm(ABC):
             # that exists so a reader can tell a displaced start from a correct one.
             resolves_start = (getattr(self, 'start_pset', None) is not None
                               or bool(getattr(self, 'start_psets', None)))
+            # A sampler seeded by starting_params or continue_run sets every coordinate of
+            # every chain from that key, after the start point is resolved, so it outranks
+            # every other source (#1014). The config refuses either key together with a
+            # declared start point, so the two never compete for a row.
+            seeded = self._seeded_start_source()
             rows = []
             for v in self.variables:
                 spk = getattr(self, 'START_POINT_KEY', None)
                 if spk is not None and spk in self.config.config:
                     source = 'refine'
+                elif seeded is not None:
+                    source = seeded
                 elif v.name in declared:
                     source = getattr(self.config, 'start_point_spelling', {}).get(v.name, 'declared')
                 elif not resolves_start:
@@ -2792,6 +2816,10 @@ class Algorithm(ABC):
                 '#         sampled    -- drawn from the prior / bounds, as a population',
                 '#           algorithm or sampler does for every undeclared coordinate',
                 '#         refine     -- the previous phase best fit, injected by a method chain',
+                '#         starting_params -- the "starting_params" line, which a sampler',
+                '#           applies to every chain',
+                '#         continue_run -- adaptive_files/MLE_params.txt, which continue_run = 1',
+                '#           applies to every chain',
                 '# lower/upper are the DECLARED box, or +-inf where the parameter declares none',
                 '#   (a parameter with no box can also finish outside any range you have in mind).',
                 # A multi-start fit pins its FIRST start and scatters the rest, so say how
@@ -2800,7 +2828,7 @@ class Algorithm(ABC):
                 # MultiStartOptimizer has a start COUNT; for everyone else the initial pset
                 # list is a population or a chain set, which is a different thing entirely.
                 'starts\t%d' % int(getattr(self, 'n_starts', 1) or 1),
-                'starts_pinned\t%d' % (1 if declared else 0),
+                'starts_pinned\t%d' % (1 if (declared or seeded is not None) else 0),
                 '#',
                 '# parameter\tstart\tsource\tlower\tupper',
             ] + rows

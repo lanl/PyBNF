@@ -4239,6 +4239,59 @@ class Configuration:
         """
         return v.prior_support()
 
+    @classmethod
+    def _refuse_bad_start_value(cls, v, theta, where, box_hint=None):
+        """Refuse a start value ``theta`` (in ``v``'s own units) that ``v`` cannot start at.
+
+        Shared by the two ways a configuration gives a start value: ``start_point`` /
+        ``initial_value`` (by name) and ``starting_params`` (by position, #1013), so both
+        refuse exactly the same values. ``where`` names the line the value came from.
+        ``box_hint`` replaces the last sentence of the out-of-box message.
+        """
+        name = v.name
+        if not np.isfinite(theta):
+            raise PybnfError(
+                f"non-finite start point for '{name}'",
+                f"{where} is not a finite number. A start point is a point the fit "
+                f"evaluates, so it must be finite.")
+        if v.log_space and theta <= 0.0:
+            raise PybnfError(
+                f"non-positive start point for log-scaled parameter '{name}'",
+                f"{where} is not positive, but '{name}' is sampled on a log scale, so its "
+                f"value must be > 0.",
+                f"A start point is always given in the parameter's OWN units, never in log "
+                f"space. If you meant the point whose log10 is {theta}, write "
+                f"{10.0 ** theta:g}.")
+        lo_u, hi_u = cls._start_point_box(v)
+        u = v.to_sampling_space(theta)
+        # Two checks, because two different comparisons are made downstream and they must
+        # not disagree. The first is against the DECLARED box in sampling space, which is
+        # the only one that sees a `u`-flagged box (there lower_bound/upper_bound are
+        # +-inf). The second replays the exact theta-space comparison every consumer
+        # makes via ``set_value(..., reflect=False)``. They are not equivalent at ULP
+        # resolution: ``log10`` is monotone but not injective there, so a theta a few ULP
+        # outside a log-scaled wall maps to exactly the wall's ``u``. Checking only the
+        # first accepted such a value at load and then let it raise a bare
+        # OutOfBoundsException at run time -- reported as "an unknown error ... please
+        # report this bug", which is precisely what this method exists to prevent (#583).
+        out_of_box = not (lo_u <= u <= hi_u)
+        if not out_of_box:
+            try:
+                v.set_value(theta, reflect=False)
+            except OutOfBoundsException:
+                out_of_box = True
+        if out_of_box:
+            lo_t, hi_t = v.from_sampling_space(lo_u), v.from_sampling_space(hi_u)
+            raise PybnfError(
+                f"start point out of bounds for '{name}'",
+                f"{where} lies outside the box declared for '{name}', "
+                f"[{lo_t:g}, {hi_t:g}].",
+                "A start point is refused rather than moved. PyBNF does not clamp an "
+                "out-of-box value to the nearest bound -- it reflects it back inside, "
+                "which lands the fit on an arbitrary interior point that is neither the "
+                "point you asked for nor the bound. "
+                + (box_hint or "Widen the bounds or correct the value."))
+
     def _load_start_point(self):
         """Resolve the fit's declared start point into ``self.start_point`` (#583/#559, ADR-0117).
 
@@ -4343,47 +4396,7 @@ class Configuration:
                     f"start point for unknown parameter '{name}'",
                     f"{where} names '{name}', which is not a declared free parameter. "
                     f"The declared free parameters are: {known}.")
-            if not np.isfinite(theta):
-                raise PybnfError(
-                    f"non-finite start point for '{name}'",
-                    f"{where} is not a finite number. A start point is a point the fit "
-                    f"evaluates, so it must be finite.")
-            if v.log_space and theta <= 0.0:
-                raise PybnfError(
-                    f"non-positive start point for log-scaled parameter '{name}'",
-                    f"{where} is not positive, but '{name}' is sampled on a log scale, so its "
-                    f"value must be > 0.",
-                    f"A start point is always given in the parameter's OWN units, never in log "
-                    f"space. If you meant the point whose log10 is {theta}, write "
-                    f"{10.0 ** theta:g}.")
-            lo_u, hi_u = self._start_point_box(v)
-            u = v.to_sampling_space(theta)
-            # Two checks, because two different comparisons are made downstream and they must
-            # not disagree. The first is against the DECLARED box in sampling space, which is
-            # the only one that sees a `u`-flagged box (there lower_bound/upper_bound are
-            # +-inf). The second replays the exact theta-space comparison every consumer
-            # makes via ``set_value(..., reflect=False)``. They are not equivalent at ULP
-            # resolution: ``log10`` is monotone but not injective there, so a theta a few ULP
-            # outside a log-scaled wall maps to exactly the wall's ``u``. Checking only the
-            # first accepted such a value at load and then let it raise a bare
-            # OutOfBoundsException at run time -- reported as "an unknown error ... please
-            # report this bug", which is precisely what this method exists to prevent (#583).
-            out_of_box = not (lo_u <= u <= hi_u)
-            if not out_of_box:
-                try:
-                    v.set_value(theta, reflect=False)
-                except OutOfBoundsException:
-                    out_of_box = True
-            if out_of_box:
-                lo_t, hi_t = v.from_sampling_space(lo_u), v.from_sampling_space(hi_u)
-                raise PybnfError(
-                    f"start point out of bounds for '{name}'",
-                    f"{where} lies outside the box declared for '{name}', "
-                    f"[{lo_t:g}, {hi_t:g}].",
-                    "A start point is refused rather than moved. PyBNF does not clamp an "
-                    "out-of-box value to the nearest bound -- it reflects it back inside, "
-                    "which lands the fit on an arbitrary interior point that is neither the "
-                    "point you asked for nor the bound. Widen the bounds or correct the value.")
+            self._refuse_bad_start_value(v, theta, where)
             self.start_point[name] = theta
             self.start_point_spelling[name] = spelling
 
@@ -4395,7 +4408,6 @@ class Configuration:
                 "matched differently -- 'starting_params' is positional, by declaration order, "
                 "while a start point is by name. Keep the start point and delete "
                 "'starting_params'.")
-
         self._warn_unbounded_start_points()
 
     def _check_starting_params(self):
@@ -4409,8 +4421,8 @@ class Configuration:
 
         Refusing rather than warning is deliberate and is #559's own preference: a warning
         about a key that has never done anything is indistinguishable from the silence that
-        caused the bug report. The key keeps working unchanged for the six sampler fit_types
-        that do read it.
+        caused the bug report. For the six sampler fit_types that do read it, its values are
+        checked when a fresh run starts (:meth:`check_sampler_run_settings`, #1013).
         """
         if not self.config.get('starting_params'):
             return
@@ -4428,6 +4440,203 @@ class Configuration:
             "Use the start point instead, which every job_type reads and which is matched by "
             "NAME rather than by declaration order: one 'start_point = <parameter> <value>' "
             "line per parameter you want to pin.")
+
+    def check_fresh_run(self):
+        """Every check a fresh run makes before it touches its output directory.
+
+        The refusals of settings a job_type would ignore or cannot honour are made when a run
+        starts, not when a configuration loads (see :meth:`check_trajectory_output_job_type`),
+        so every driver that starts a fit must make them: ``pybnf.main``, and the notebook
+        helper ``examples/notebooks/pybnf_notebook.py``, which builds and runs a fit in-process
+        (review 8 of #860 / #1013). One method, so a driver cannot call some and miss others.
+        """
+        self.check_trajectory_output_job_type()
+        self.check_sampler_run_settings()
+
+    def check_sampler_run_settings(self, resumed=False, max_iterations=None):
+        """Refuse sampler settings that cannot give the run the user asked for.
+
+        Called by ``pybnf.main`` when a fresh run starts, and with ``resumed=True`` (and the
+        resumed run's ``max_iterations``) when one is resumed with ``-r`` -- not when a
+        configuration loads, for the reason :meth:`check_trajectory_output_job_type` gives: a
+        configuration is also loaded to read a finished run back (``inference_data.from_pybnf``
+        reloads the run's archived ``.conf``). A resumed run is refused only for what would
+        make the rest of it wrong or empty (beta, the run budget), or for a run-budget setting
+        that is malformed in itself (a negative burn_in or adaptive, sample_every below 1), which
+        no resume can mend and a fresh run fixes; the checks of how it started
+        (bootstrap is refused at its own phase, starting_params, a start point beside
+        continue_run) do not apply, because that start has happened and was allowed when it
+        was made. A no-op for every job_type that is not a sampler, whose configuration may
+        carry a sampler key that check_unused_keys already reports as ignored.
+
+        * ``bootstrap`` (#935, #862). No sampler restores its own state for a replicate: mh,
+          pt and am stopped with a TypeError at the first replicate, after the whole main run;
+          dream and p_dream reported a prior draw as each replicate's fit and emptied the main
+          run's samples.txt; hmc has no reset at all.
+        * ``beta`` / ``beta_range`` on a sampler that does not temper (#860). Only
+          ``BETA_READERS`` apply beta; the others sample the beta = 1 posterior whatever it says,
+          and a list of betas still reset their population_size to its length.
+        * A run in which a record of the draws gets none (#921): dream and p_dream checked
+          nothing, so a run with the default burn_in finished "successfully" with an empty
+          samples.txt. The rule is each sampler class's ``check_run_budget``: samples.txt after
+          burn_in for all of them, am's combined_params.txt (read back by a later continue_run)
+          after burn_in + adaptive, and at least one num_samples for hmc.
+        * ``starting_params`` (#1013): one finite, in-box value per free parameter, in
+          declaration order, checked as a start point is; and not beside ``continue_run = 1``,
+          which sets every chain itself. A start point beside ``continue_run = 1`` likewise.
+        """
+        fit_type = self.config['fit_type']
+        entry = FIT_TYPE_REGISTRY.get(fit_type)
+        if entry is None or entry.family != 'sampler':
+            return
+
+        if not resumed:
+            self.check_bootstrap_supported()
+
+        # Imported here: the samplers package imports this module.
+        from .algorithms.samplers.base import BETA_READERS
+        if fit_type not in BETA_READERS:
+            self._refuse_unread_beta(fit_type, BETA_READERS, resumed)
+
+        try:
+            entry.cls.check_run_budget(self.config, max_iterations)
+        except PybnfError as error:
+            if not resumed:
+                raise
+            # A resumed run keeps the settings it was pickled with; the config file is not read
+            # for them, so its hints ("lower burn_in") cannot be followed. -r N can.
+            raise PybnfError(
+                'cannot resume: ' + error.log_message,
+                error.message.split('\n  -> ')[0],
+                ["A resumed run keeps the settings it was started with; the config file is not "
+                 "read for them, so editing it does not change them.",
+                 "Resume with -r N to add N iterations, or start a fresh run."
+                 if getattr(error, 'more_iterations_help', False) else
+                 "Start a fresh run with a corrected config file."]) from None
+        if resumed:
+            return
+
+        self._check_starting_params_values(fit_type)
+
+        if self.config.get('continue_run') == 1 and self.start_point:
+            # The sampler base seeds the start point into the first chain and then overwrites
+            # every chain with adaptive_files/MLE_params.txt, so the start point was accepted
+            # and never used (found with #1013).
+            raise PybnfError(
+                'both start_point and continue_run are set',
+                "This config file declares a start point (start_point / initial_value) and also "
+                "sets 'continue_run = 1'. continue_run starts every chain from the previous "
+                "run's adaptive_files/MLE_params.txt, so the start point would never be used. "
+                "Delete the 'start_point' line(s) and 'initial_value:' field(s) (every sampler "
+                "parameter has a prior, so the field is optional), or remove 'continue_run = 1'.")
+
+    def check_bootstrap_supported(self, resumed=False):
+        """Refuse ``bootstrap`` with a sampler (#935, #862).
+
+        Called for a fresh run by :meth:`check_sampler_run_settings`, and by ``pybnf.main``
+        before the bootstrap phase of every run, so a run resumed with ``-r`` finishes its fit
+        and then stops before a replicate can empty its samples.txt. A resumed run's settings
+        are the pickled ones, so with ``resumed`` the message says so rather than blaming the
+        config file.
+        """
+        fit_type = self.config['fit_type']
+        entry = FIT_TYPE_REGISTRY.get(fit_type)
+        if entry is None or entry.family != 'sampler':
+            return
+        if (self.config.get('bootstrap') or 0) > 0:
+            setting = f"'bootstrap = {self.config['bootstrap']}'"
+            raise PybnfError(
+                f"bootstrap is not supported for job_type = {fit_type}",
+                (f"The run being resumed was started with {setting}. Its fit is complete and "
+                 f"written, and no bootstrap replicate is run. " if resumed else
+                 f"This config file sets {setting} with the sampler job_type = {fit_type}. ")
+                + "No sampler restarts cleanly for a bootstrap replicate: depending on the "
+                  "sampler, the run either stopped with an error after the whole main run, or "
+                  "reported a random draw from the prior as each replicate's fit. A sampler's "
+                  "posterior samples already describe the parameter uncertainty.",
+                ["Use the credible intervals this run wrote. A resumed run keeps the settings it "
+                 "was started with; the config file is not read for them.",
+                 "To bootstrap, fit with an optimizer job_type."] if resumed else
+                "Remove the 'bootstrap' line and use the credible intervals the sampler writes, "
+                "or bootstrap a fit with an optimizer job_type.")
+
+    def _refuse_unread_beta(self, fit_type, readers, resumed=False):
+        """Refuse beta / beta_range on a sampler that does not temper (#860). A resumed run's
+        settings are the pickled ones, so its message says so rather than blaming the file."""
+        readers = ' and '.join(sorted(readers))
+        if resumed and all(float(b) == 1.0 for b in (self.config.get('beta_range')
+                                                     or self.config.get('beta') or [1.0])):
+            # Betas that are all 1, from a list or from beta_range = 1 1, set population_size
+            # when the run started; the rest of the run samples the beta = 1 posterior it asked
+            # for, so there is nothing wrong to stop (review 4; beta_range, review 8).
+            return
+        source = 'The run being resumed was started with' if resumed else 'This config file sets'
+        resume_hint = ("A resumed run keeps the settings it was started with, and the config "
+                       "file is not read for them, so it cannot be continued with beta "
+                       "honoured. Start a fresh run instead.")
+        if self.config.get('beta_range') is not None:
+            raise PybnfError(
+                f"'beta_range' is not read by job_type = {fit_type}",
+                f"{source} 'beta_range', but job_type = {fit_type} does not "
+                f"temper its target: it samples the beta = 1 posterior whatever beta is "
+                f"set to. Only {readers} read beta.",
+                resume_hint if resumed else
+                "Remove the 'beta_range' line, or use job_type = pt for a tempered ladder.")
+        beta = [float(b) for b in self.config.get('beta') or [1.0]]
+        if beta != [1.0]:
+            values = ' '.join('%g' % b for b in beta)
+            raise PybnfError(
+                f"'beta' is not read by job_type = {fit_type}",
+                f"{source} 'beta = {values}', but job_type = {fit_type} does "
+                f"not temper its target: it samples the beta = 1 posterior whatever beta "
+                f"is set to. Only {readers} read beta"
+                + (f", and a list of {len(beta)} betas {'set' if resumed else 'would set'} "
+                   f"population_size to {len(beta)}." if len(beta) > 1 else "."),
+                resume_hint if resumed else
+                "Remove the 'beta' line, or use job_type = pt, which tempers by beta (mh does "
+                "too, but is deprecated)." if len(beta) == 1 else
+                "Remove the 'beta' line, or use job_type = pt for a ladder of betas (mh, given "
+                "several, pools every chain's draws whatever its beta, and is deprecated).")
+
+    def _check_starting_params_values(self, fit_type):
+        """Check a sampler's ``starting_params`` against the parameters it lands on (#1013).
+
+        The sampler copies the values into every chain by position, in declaration order
+        (samplers/base.py start_run). Before this, an out-of-box value left am stuck outside
+        the box for the whole run, an extra value was dropped and a missing one was an
+        IndexError.
+        """
+        values = self.config.get('starting_params')
+        if not values:
+            return
+        if self.config.get('continue_run') == 1:
+            raise PybnfError(
+                "both 'starting_params' and 'continue_run' are set",
+                "This config file sets 'starting_params' and also 'continue_run = 1'. "
+                "continue_run starts every chain from the previous run's "
+                "adaptive_files/MLE_params.txt, so 'starting_params' would never be used. "
+                "Delete one of the two lines.")
+        order = ', '.join(v.name for v in self.variables)
+        if len(values) != len(self.variables):
+            raise PybnfError(
+                f"'starting_params' has {len(values)} values for {len(self.variables)} "
+                f"free parameters",
+                f"'starting_params' gives one value per free parameter, in the order the "
+                f"parameters are declared: {order}. This config file gives {len(values)} "
+                f"value(s) for {len(self.variables)} parameter(s), so the values cannot be "
+                f"matched to the parameters.",
+                "Give exactly one value per parameter in that order, or use one "
+                "'start_point = <parameter> <value>' line per parameter instead, which is "
+                "matched by name.")
+        for i, (v, raw) in enumerate(zip(self.variables, values)):
+            self._refuse_bad_start_value(
+                v, float(raw),
+                f"Value {i + 1} of 'starting_params' ({raw}), which is for '{v.name}' "
+                f"(declaration order: {order}),",
+                box_hint="'starting_params' is matched to the parameters by declaration "
+                         "order. samples.txt and sorted_params*.txt sort their columns by "
+                         "name, so a row pasted from one of them can put a value on the wrong "
+                         "parameter. Check the order, widen the bounds, or correct the value.")
 
     def _warn_unbounded_start_points(self):
         """Warn once for start points that no declared box can validate (#583 item 3, #559 §2).

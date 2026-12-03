@@ -225,10 +225,6 @@ def _load_resumed_algorithm(continue_file, cmdline_args):
     logger.debug('Loaded algorithm is the %s algorithm' % ('refinement' if alg.refine else 'configured'))
     config = alg.config
 
-    logger.debug('Checking for Simulations directory')
-    if not os.path.exists(alg.sim_dir):
-        os.makedirs(alg.sim_dir)
-
     if alg.bootstrap_number is not None:
         print0('Resuming a bootstrapping run')
         logger.info('Resuming a bootstrapping run')
@@ -237,6 +233,14 @@ def _load_resumed_algorithm(continue_file, cmdline_args):
     else:
         print0('Resuming a fitting run')
 
+    # What would make the rest of a resumed sampler run wrong or empty is refused here, with the
+    # max_iterations -r N gives it (#860, #921); how it started is not rechecked. Before
+    # add_iterations, because mh and pt restart their finished chains there, which records a
+    # draw: a refusal after it came with samples.txt already changed (review 7). A backup made
+    # during the refine holds the refiner, whose sampling is over, so it is not checked.
+    if not alg.refine:
+        config.check_sampler_run_settings(
+            resumed=True, max_iterations=alg.max_iterations + (cmdline_args.resume or 0))
     alg.add_iterations(cmdline_args.resume)
     alg.prepare_resume()
     if isinstance(alg, algs.SimplexAlgorithm):
@@ -698,12 +702,18 @@ def main():
         continue_file = _resolve_continue_file(config, cmdline_args)
         if continue_file:
             # Restart the loaded algorithm
-            alg, pending, config = _load_resumed_algorithm(continue_file, cmdline_args)
+            # _load_resumed_algorithm refuses a resume that cannot give the run asked for. alg
+            # is bound only once it returns, so a refused resume runs no cleanup into the run.
+            resumed, pending, config = _load_resumed_algorithm(continue_file, cmdline_args)
+            alg = resumed
+            # Made only once the resume is accepted, so a refused one leaves the run as it was.
+            os.makedirs(alg.sim_dir, exist_ok=True)
             _apply_cluster_flags(config, cmdline_args)
         else:
-            # Fresh run: refuse what this job type cannot write before touching the output
-            # directory, then prepare the output directory tree and build the algorithm.
-            config.check_trajectory_output_job_type()
+            # Fresh run: refuse what this job type cannot write, and sampler settings that
+            # cannot give the run asked for (#860, #921, #935, #1013), before touching the
+            # output directory, then prepare the output directory tree and build the algorithm.
+            config.check_fresh_run()
             _prepare_run_directories(config, cmdline_args)
             pending = None
             _apply_cluster_flags(config, cmdline_args)
@@ -762,6 +772,27 @@ def main():
             _record_phase(alg, 'fit', config.config['fit_type'], fit_status, reason=fit_reason,
                           simulations=alg.completed_simulations,
                           best_objective=alg.trajectory.best_score() if len(alg.trajectory) else None)
+            # A sampler run that stopped before its first recorded draw (#921) has written all
+            # it will, method_chain.json included, so it ends with an error rather than
+            # "Fitting complete". alg is dropped first: cleanup() is for a run that did not
+            # finish, and would only add _end copies of what this one wrote.
+            empty = alg.empty_result_error(resumed=bool(continue_file))
+            if empty is not None:
+                # Recorded, as every other skipped phase is: the record says which requested
+                # phases did not run, and why. (A sampler's bootstrap is refused when a run
+                # starts, so it is reached here only from a backup made before #935.)
+                if config.config['refine'] == 1:
+                    _record_phase(alg, 'refine', config.config['refine_method'],
+                                  method_chain.SKIPPED,
+                                  reason='the fit ended with no recorded draw')
+                if config.config['bootstrap'] > 0:
+                    _record_phase(alg, 'bootstrap', config.config['fit_type'],
+                                  method_chain.SKIPPED,
+                                  reason='the fit ended with no recorded draw',
+                                  extra={'replicates_requested': config.config['bootstrap'],
+                                         'replicates_completed': 0})
+                alg = None
+                raise empty
         else:
             # Run model checking. No method chain: a check is one evaluation of the
             # parameters as given, not a chain of search phases, and ModelCheck holds no
@@ -774,8 +805,22 @@ def main():
         if alg.bootstrap_number is None:
             print0('Fitting complete')
 
-        # Bootstrapping (optional)
+        # Bootstrapping (optional). A sampler's fit is complete and written by now; refusing
+        # here (not only when a fresh run starts) also stops a run resumed with -r before a
+        # replicate can empty its samples.txt (#935, #862).
         if config.config['bootstrap'] > 0:
+            try:
+                config.check_bootstrap_supported(resumed=bool(continue_file))
+            except PybnfError:
+                # Recorded, as a skipped refine is, so the record says what did not run.
+                _record_phase(alg, 'bootstrap', config.config['fit_type'], method_chain.SKIPPED,
+                              reason='bootstrap is not supported for a sampler',
+                              extra={'replicates_requested': config.config['bootstrap'],
+                                     'replicates_completed': 0})
+                # The fit (and any refine) is complete and written; cleanup() is for a run that
+                # did not finish, and would only add _end copies of it.
+                alg = None
+                raise
             _run_bootstrapping(config, alg, cluster, debug)
 
         success = True

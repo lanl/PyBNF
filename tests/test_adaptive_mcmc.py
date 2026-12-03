@@ -1726,7 +1726,7 @@ def _edition_1_noise_am(tmp_path, monkeypatch, lines, model_parameters=()):
     (tmp_path / 'am.conf').write_text('\n'.join([
         'model = sir1.bngl : epi.exp', 'fit_type = am', 'output_dir = out',
         'uniform_var = beta__FREE 0.3 1.2', 'uniform_var = gamma__FREE 0.1 0.5',
-        'population_size = 1', 'max_iterations = 40', 'burn_in = 10', 'adaptive = 10',
+        'population_size = 1', 'max_iterations = 40', 'sample_every = 1', 'burn_in = 10', 'adaptive = 10',
         'output_noise_trajectory = cases_Cum', *lines]) + '\n')
     monkeypatch.chdir(tmp_path)
     return algorithms.Adaptive_MCMC(load_config(str(tmp_path / 'am.conf')))
@@ -1779,7 +1779,8 @@ def test_a_noise_trajectory_under_a_time_error_is_refused(tmp_path, monkeypatch)
     L.write_data(tmp_path / 'cases.exp')
     (tmp_path / 'am.conf').write_text('\n'.join([
         'edition = 2', 'model: sir.bngl', 'bngl_backend = bngsim', 'job_type = am',
-        'output_dir = out', 'population_size = 1', 'max_iterations = 40',
+        'output_dir = out', 'population_size = 1', 'max_iterations = 40', 'burn_in = 10',
+        'adaptive = 10', 'sample_every = 1',
         'experiment: epi, data: cases.exp, t_end: 14, n_steps: 140',
         'uniform_var = beta 0.3 1.2', 'uniform_var = gamma 0.1 0.5',
         'noise_model = neg_bin, dispersion = fix_at 20, location = mean, '
@@ -1989,7 +1990,7 @@ def test_a_dream_run_naming_a_trajectory_is_refused_before_its_output_directory_
         'model = sir1.bngl : epi.exp', 'fit_type = dream', 'output_dir = out',
         'objfunc = neg_bin', 'neg_bin_r = 20', 'loguniform_var = beta__FREE 0.3 1.2',
         'uniform_var = gamma__FREE 0.1 0.5', 'output_trajectory = cases',
-        'population_size = 4', 'max_iterations = 30', 'burn_in = 5']) + '\n')
+        'population_size = 4', 'max_iterations = 30', 'burn_in = 5', 'sample_every = 1']) + '\n')
     assert L.run_main(monkeypatch, tmp_path, tmp_path / 'dream.conf') == 1
     assert ('output_trajectory is written only by job_type = am (Adaptive MCMC); job_type = '
             'dream would ignore it' in capsys.readouterr().out)
@@ -2010,7 +2011,7 @@ def _edition_2_config(tmp_path, monkeypatch, lines, job_type='am'):
         'experiment: epi, data: cases.exp', 'condition: hi, perturbations: rho = 0.6',
         'experiment: epi2, condition: hi, data: cases.exp',
         'uniform_var = beta 0.3 1.2', 'uniform_var = gamma 0.1 0.5',
-        'population_size = 1', 'max_iterations = 40', 'burn_in = 10', 'adaptive = 10',
+        'population_size = 1', 'max_iterations = 40', 'sample_every = 1', 'burn_in = 10', 'adaptive = 10',
         *lines]) + '\n')
     monkeypatch.chdir(tmp_path)
     return load_config(str(tmp_path / 'job.conf'))
@@ -2223,7 +2224,7 @@ def _edition_1_two_experiments(tmp_path, monkeypatch, lines):
     (tmp_path / 'am.conf').write_text('\n'.join([
         'model = sir1.bngl : a.exp, b.exp', 'fit_type = am', 'output_dir = out',
         'uniform_var = beta__FREE 0.3 1.2', 'uniform_var = gamma__FREE 0.1 0.5',
-        'population_size = 1', 'max_iterations = 40', 'burn_in = 10', 'adaptive = 10',
+        'population_size = 1', 'max_iterations = 40', 'sample_every = 1', 'burn_in = 10', 'adaptive = 10',
         *lines]) + '\n')
     monkeypatch.chdir(tmp_path)
     return load_config(str(tmp_path / 'am.conf'))
@@ -2367,7 +2368,7 @@ def _edition_1_mutant_am(tmp_path, monkeypatch):
         'model = sir1.bngl : epi.exp', 'mutant = sir1 hi rho=0.6 : epihi.exp',
         'fit_type = am', 'objfunc = sos', 'output_dir = out',
         'uniform_var = beta__FREE 0.3 1.2', 'uniform_var = gamma__FREE 0.1 0.5',
-        'output_trajectory = cases', 'population_size = 2', 'max_iterations = 40',
+        'output_trajectory = cases', 'population_size = 2', 'max_iterations = 40', 'sample_every = 1',
         'burn_in = 10', 'adaptive = 10']) + '\n')
     monkeypatch.chdir(tmp_path)
     return algorithms.Adaptive_MCMC(load_config(str(tmp_path / 'am.conf')))
@@ -2429,7 +2430,7 @@ def _two_models_sharing_a_suffix(tmp_path, monkeypatch, wanted, print_functions=
         'model = m1/sir_m1.bngl : m1/a.exp', 'model = m2/sir_m2.bngl : m2/a.exp',
         'fit_type = am', 'objfunc = sos', 'output_dir = out',
         'uniform_var = beta__FREE 0.3 1.2', 'uniform_var = gamma__FREE 0.1 0.5',
-        'output_trajectory = %s' % wanted, 'population_size = 1', 'max_iterations = 40',
+        'output_trajectory = %s' % wanted, 'population_size = 1', 'max_iterations = 40', 'sample_every = 1',
         'burn_in = 10', 'adaptive = 10']) + '\n')
     monkeypatch.chdir(tmp_path)
     return load_config(str(tmp_path / 'am.conf'))

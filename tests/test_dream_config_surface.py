@@ -113,7 +113,8 @@ def test_valid_surface_point_runs(tmp_path, proposal, n_try):
     ('kalman', lambda a: a.iteration.__setitem__(0, 10 ** 6), 'DE'),           # past window -> de
 ], ids=['de', 'whitened-cold', 'whitened-warm', 'kalman-active', 'kalman-past'])
 def test_dispatch_precedence(tmp_path, monkeypatch, proposal, prep, expected):
-    conf = _surface_conf(tmp_path, proposal=proposal, burn_in=100)  # kalman window_end = 30
+    conf = _surface_conf(tmp_path, proposal=proposal, burn_in=100,  # kalman window_end = 30
+                         max_iterations=200)  # > burn_in (#921)
     alg = DreamAlgorithm(conf)
     # Sentinel each proposal operator so the return value names the branch taken.
     monkeypatch.setattr(alg, '_calculate_de_pset', lambda i, base=None: ('DE', 1))
@@ -149,7 +150,8 @@ def test_kalman_window_never_leaks_into_sampling(tmp_path, frac):
     """Property: the Kalman (non-reversible) window closes at or before burn_in for
     any frac in [0, 1]. Sampling starts at iteration > burn_in, so the window and the
     sampling phase never overlap."""
-    conf = _surface_conf(tmp_path, proposal='kalman', burn_in=100, kalman_burnin_frac=frac)
+    conf = _surface_conf(tmp_path, proposal='kalman', burn_in=100, kalman_burnin_frac=frac,
+                         max_iterations=200)  # > burn_in (#921)
     alg = DreamAlgorithm(conf)
     assert 0 <= alg.kalman_window_end <= alg.burn_in
 

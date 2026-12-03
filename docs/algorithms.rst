@@ -615,7 +615,9 @@ location and scale :math:`\hat{R}` is reported for each parameter.  Values near 
 1.01 suggest the chains have not yet mixed.
 
 If ``rhat_threshold`` is set to a positive value (e.g. 1.05), the algorithm will automatically stop sampling once all
-parameters have :math:`\hat{R}` below the threshold (checked after burn-in).
+parameters have :math:`\hat{R}` below the threshold. It is checked only once the run has recorded a draw (for
+``am``, once a draw has also reached ``combined_params.txt``, after ``burn_in + adaptive``), so a stop never leaves
+``samples.txt`` empty.
 
 Outlier chain detection
 ^^^^^^^^^^^^^^^^^^^^^^^

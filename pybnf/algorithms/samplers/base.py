@@ -15,6 +15,7 @@ from ... import diagnostics
 
 import json
 import logging
+import os
 import numpy as np
 from pathlib import Path
 from pydantic import Field
@@ -126,6 +127,20 @@ class ChainRecord:
         # stopped at that chain's first result (#990).
         self._buf = used if len(used) else None
         self._n = len(used)
+
+
+def _more_iterations_would_help(error):
+    """Mark a run-budget refusal that more iterations would cure, so the refusal of a resumed
+    run can point at -r N (``Configuration.check_sampler_run_settings``)."""
+    error.more_iterations_help = True
+    return error
+
+
+#: The samplers whose accept test applies beta (``BasicBayesMCMCAlgorithm``). A fresh run of
+#: any other sampler refuses a beta other than 1 and any beta_range
+#: (``Configuration.check_sampler_run_settings``, #860); a new sampler stays in that refusing
+#: group until it is wired to read beta_list.
+BETA_READERS = frozenset({'mh', 'pt'})
 
 
 class MCMCFamilyConfig(PyBNFConfigModel):
@@ -245,6 +260,140 @@ class MCMCFamilyConfig(PyBNFConfigModel):
 class BayesianAlgorithm(Algorithm):
     """Superclass for Bayesian MCMC algorithms"""
 
+    #: Whether this sampler writes a draw to samples.txt at iteration ``i`` exactly when
+    #: ``burn_in < i <= max_iterations`` and ``i % sample_every == 0``. mh, pt, am, dream
+    #: and p_dream all do, and :meth:`check_run_budget` refuses a run of theirs that can record
+    #: no draw at all (#921). A sampler that draws on some other schedule (hmc keeps every
+    #: post-warmup draw) sets it to False and overrides :meth:`check_run_budget`.
+    SAMPLES_AFTER_BURN_IN = True
+
+    @classmethod
+    def recording_windows(cls, conf):
+        """The records of this sampler's draws, as ``[(label, after, record, empty)]``.
+
+        Each record takes the iterations ``i`` with ``after < i <= max_iterations`` and
+        ``i % sample_every == 0``. ``label`` names ``after`` as the config does, ``record`` names
+        the file(s), and ``empty`` says what the run loses if the record gets no draw.
+        """
+        return [('burn_in', conf['burn_in'], 'samples.txt',
+                 'the run would finish with no samples, histograms or credible intervals')]
+
+    @classmethod
+    def check_run_budget(cls, conf, max_iterations=None):
+        """Refuse a run in which a record of the draws gets none (#921).
+
+        Called when a fresh run starts and when one is resumed with ``-r``
+        (``Configuration.check_sampler_run_settings``, with the resumed ``max_iterations``), and
+        by :meth:`start_run`, so a sampler built and started directly is covered too.
+        """
+        if not cls.SAMPLES_AFTER_BURN_IN:
+            return
+        fit_type = conf['fit_type']
+        if max_iterations is None:
+            max_iterations = conf['max_iterations']
+        sample_every = conf['sample_every']
+        if sample_every < 1:
+            raise PybnfError(
+                f"sample_every must be at least 1, got {sample_every}",
+                f"job_type = {fit_type} records a draw every 'sample_every' iterations, so "
+                f"'sample_every' must be a positive whole number.")
+        windows = cls.recording_windows(conf)
+        for key in dict.fromkeys(k for label, *_ in windows for k in label.split(' + ')):
+            if conf[key] < 0:
+                raise PybnfError(
+                    f"{key} must be 0 or more, got {conf[key]}",
+                    f"'{key}' counts iterations of job_type = {fit_type}, so it cannot be "
+                    f"negative.")
+        for n, (label, after, record, empty) in enumerate(windows):
+            keys = label.split(' + ')
+            defaults = ("If the config file does not set %s, %s 10000."
+                        % (' or '.join(keys), 'it is' if len(keys) == 1 else 'each is'))
+            lower = ' or '.join(keys)
+            if max_iterations <= after:
+                raise _more_iterations_would_help(PybnfError(
+                    f"max_iterations ({max_iterations}) must be greater than {label} ({after}), "
+                    + ("otherwise no samples will be collected." if n == 0 else
+                       f"otherwise {record} gets no draw."),
+                    hint=f"job_type = {fit_type} records draws into {record} only after the "
+                         f"first {label} iterations. {defaults} Raise max_iterations or lower "
+                         f"{lower}."))
+            # The last iteration that is a multiple of sample_every records a draw if it comes
+            # after the window opens (after >= 0, so this also rules out "iteration" 0).
+            last_sampled = (max_iterations // sample_every) * sample_every
+            if last_sampled <= after:
+                raise _more_iterations_would_help(PybnfError(
+                    "no iteration of this run records a sample" if n == 0 else
+                    f"no iteration of this run records a draw into {record}",
+                    f"job_type = {fit_type} records a draw into {record} at each iteration "
+                    f"after {label} ({after}) that is a multiple of sample_every "
+                    f"({sample_every}). No iteration from {after + 1} to "
+                    f"max_iterations ({max_iterations}) is a multiple of {sample_every}, so "
+                    f"{empty}.",
+                    f"Raise max_iterations, or lower {lower} or sample_every."))
+
+    def empty_result_error(self, resumed=False):
+        """The error for a run that ended with no draw in samples.txt (#921), else None.
+
+        check_run_budget makes a run that cannot record a draw impossible to start, and
+        check_convergence keeps an R-hat stop from coming first, but a run can still stop
+        early for another reason: the wall-time budget (wall_time_fit) or min_objective.
+        Finishing such a run with "Fitting complete" and no draw is the end state #921 is
+        about, so ``pybnf.main`` ends it with this error instead, after the run's files and its
+        method_chain.json are written. A samples.txt that is missing altogether counts as no
+        draw. None for a sampler that keeps no samples file (a reset for a replicate).
+        """
+        if self.samples_file is None:
+            return None
+        # samples.txt's own window: the first record of the draws (am's second record,
+        # combined_params.txt, opens later and is not what this file reports).
+        label, after = self.recording_windows(self.config.config)[0][:2]
+        window = 'at each multiple of sample_every (%d) after %s (%d)' % (self.sample_every,
+                                                                           label, after)
+        if os.path.exists(self.samples_file):
+            with open(self.samples_file) as f:
+                if any(line.strip() and not line.startswith('#') for line in f):
+                    return None
+            what = ('before any iteration recorded a draw into samples.txt, which takes one %s'
+                    % window)
+        else:
+            what = ('and its samples.txt (%s) is missing; that file takes a draw %s'
+                    % (self.samples_file, window))
+        min_objective = self.config.config.get('min_objective', float('-inf'))
+        best = self.trajectory.best_score() if len(self.trajectory) else None
+        out = Path(self.config.config['output_dir'])
+        resumable = (out / 'alg_backup.bp').exists() or (out / 'alg_finished.bp').exists()
+        resume = ['Resume it with -r N to continue sampling.'] if resumable else []
+        # A resumed run kept its pickled settings, so advice to edit them must say that only a
+        # fresh run reads them.
+        fresh = 'start a fresh run with ' if resumed else ''
+        if self.stop_reason:
+            cause = self.stop_reason
+            hints = resume + [('To change the budget or the window, ' + fresh if resumed else
+                               'Give the run ') + 'more time (wall_time_fit), or a lower burn_in '
+                              'or sample_every.']
+        elif best is not None and best < min_objective:
+            cause = 'min_objective (%g) was reached, at objective %g' % (min_objective, best)
+            hints = ['min_objective stops a sampler at the first parameter set that scores '
+                     'below it, here before any draw was recorded. '
+                     + ('A resumed run keeps it, so start a fresh run without min_objective.'
+                        if resumed else 'Remove min_objective.')]
+        else:
+            cause = 'the sampler stopped'
+            hints = resume + [('To change the window, ' + fresh if resumed else 'Use ')
+                              + 'a lower burn_in or sample_every.']
+        return PybnfError(
+            'the run ended with no recorded draw',
+            f"The run stopped at iteration {min(self.iteration)} of {self.max_iterations} "
+            f"({cause}) {what}. The run has no posterior samples, histograms or credible "
+            f"intervals.",
+            hints)
+
+    def _has_recorded_a_draw(self, iteration):
+        """Whether iterations up to ``iteration`` put a draw into every record."""
+        after = max(w[1] for w in self.recording_windows(self.config.config))
+        last = (iteration // self.sample_every) * self.sample_every
+        return last >= 1 and last > after
+
     def __init__(self, config):
         super().__init__(config)
         self.num_parallel = config.config['population_size']
@@ -351,7 +500,17 @@ class BayesianAlgorithm(Algorithm):
             if var.has_prior:
                 self.prior[var.name] = var
 
+    def _seeded_start_source(self):
+        """``'continue_run'`` or ``'starting_params'`` when start_run seeds every chain from
+        that key, else None. Mirrors the precedence in :meth:`start_run` (#1014)."""
+        if self.config.config.get('continue_run') == 1:
+            return 'continue_run'
+        if self.config.config.get('starting_params'):
+            return 'starting_params'
+        return None
+
     def start_run(self, setup_samples=True):
+        self.check_run_budget(self.config.config, self.max_iterations)
 
         if self.config.config['initialization'] == 'lh':
             first_psets = self.random_latin_hypercube_psets(self.num_parallel)
@@ -803,8 +962,11 @@ class BayesianAlgorithm(Algorithm):
 
     def check_convergence(self, iteration, max_rhat):
         """Check if R-hat has converged below threshold. Returns True if should stop."""
+        # Not before the first recorded draw: a stop there ends the run with an empty
+        # samples.txt, the end state #921 is about, which no check before the run can see.
         if (self.rhat_threshold > 0
                 and iteration > self.burn_in
+                and self._has_recorded_a_draw(iteration)
                 and max_rhat is not None
                 and max_rhat <= self.rhat_threshold):
             print1(f'R-hat converged ({max_rhat:.4f} <= {self.rhat_threshold:.4f}). Stopping.')

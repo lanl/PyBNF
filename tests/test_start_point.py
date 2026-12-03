@@ -203,9 +203,14 @@ class TestStartingParamsIsLoud:
 
     @pytest.mark.parametrize('fit_type', ['am', 'mh'])
     def test_still_accepted_by_the_samplers_that_read_it(self, tmp_path, fit_type):
-        """All 338 shipped confs that set it are samplers, so this is the whole installed
-        base and it must keep working."""
-        conf = _conf(tmp_path, {'starting_params': [1.0, 2.0]}, fit_type=fit_type)
+        """Every shipped conf that sets it is a sampler, so this is the whole installed base
+        and it must keep working. (338 did when #559 was fixed; #1013 removed the line from the
+        334 that also set continue_run = 1, which never read it.)"""
+        # burn_in / sample_every / adaptive give the 2-iteration run a draw to record
+        # (#921 refuses a sampler run that can record none).
+        conf = _conf(tmp_path, {'starting_params': [1.0, 2.0], 'max_iterations': 10,
+                                'burn_in': 1, 'adaptive': 1, 'sample_every': 1},
+                     fit_type=fit_type)
         assert conf.config['starting_params'] == [1.0, 2.0]
 
 

@@ -11,7 +11,7 @@ Algorithm.
 
 from .base import BayesianAlgorithm, MCMCFamilyConfig
 from ...pset import PSet
-from ...printing import print0, print1, print2, PybnfError
+from ...printing import print0, print1, print2
 from ...registry import register_fit_type
 
 from typing import Any
@@ -115,11 +115,6 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
 
         print2('Statistical samples will be recorded every %i iterations, after an initial %i-iteration burn-in period'
                % (self.sample_every, self.burn_in))
-        if self.max_iterations <= self.burn_in:
-            raise PybnfError(
-                'max_iterations (%i) must be greater than burn_in (%i), '
-                'otherwise no samples will be collected.'
-                % (self.max_iterations, self.burn_in))
 
         # Under pt only the max-beta replicas carry the posterior (#782), and at the
         # default reps_per_beta = 1 there is one of them -- so R-hat is a split of a
