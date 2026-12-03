@@ -153,9 +153,11 @@ class BngsimSegmentBackend(SegmentBackend):
             engine, sim = self._context(pset, lane)
             own_seed = self._lane_seeds.get(lane)
             self.n_simulations += 1
-        # Reset before applying a knot override so a prior segment's run() does not leave the
-        # engine flagged as carried-over when save_concentrations() snapshots the knot baseline
-        # (bngsim >= 0.18 rejects sensitivity runs from a carried-over snapshot).
+        # Back to a state no run advanced before a knot is written. A knot is a literal start
+        # state, with no derivative with respect to the parameters, and bngsim >= 0.17.3 refuses
+        # a sensitivity run whose start was written over a state an earlier segment advanced: a
+        # save of that state, and a reset back to the save, keep it marked as carried over, so
+        # every knot segment failed. The reset makes the save below a snapshot of the knot alone.
         engine.reset()
         if initial_state:
             for name, value in initial_state.items():
@@ -216,6 +218,29 @@ class BngsimSegmentBackend(SegmentBackend):
         self.model._current_action_suffix = self.suffix
         self._point = pset
 
+    def integration_tolerances(self):
+        """The tolerances a segment run is handed, read off a prepared lane as the run reads
+        them (:meth:`~pybnf.bngsim_sbml_model.BngsimSbmlModelNoTimeout._run_tolerance_kwargs`):
+        the largest of a per-species ``atol`` vector (a stated ``species_atol`` integrates its
+        species looser than the model's scalar), else the model's scalar pair; bngsim's
+        defaults before a lane exists."""
+        lane = next((entry for entry in self._lanes if entry is not None), None)
+        tolerances = getattr(self.model, '_effective_tolerances', None)
+        if lane is None or tolerances is None:
+            return super().integration_tolerances()
+        engine, sim = lane
+        rtol, atol = tolerances(sim)
+        run_kwargs = getattr(self.model, '_run_tolerance_kwargs', None)
+        if run_kwargs is not None:
+            given = run_kwargs(sim, engine)
+            rtol = given.get('rtol', rtol)
+            try:
+                atol = max(float(np.max(np.asarray(given.get('atol', atol), dtype=float))),
+                           float(atol))
+            except (TypeError, ValueError):
+                pass        # a tracking atol object: the scalar pair is its ceiling
+        return float(atol), float(rtol)
+
     def _context(self, pset, lane):
         """Lane ``lane``'s engine model and ``Simulator``, built on demand.
 
@@ -260,6 +285,16 @@ class BngsimSegmentBackend(SegmentBackend):
             self.suffix, len(self._states), len(self._lanes))
 
 
+def _declared_values(model, states):
+    """Each species' declared value in PyBNF value units, a zero kept as zero."""
+    values = getattr(model, '_nominal_species_values', None) or {}
+    factors = getattr(model, '_species_unit_factor', None) or {}
+    declared = np.array([float(values.get(name, 0.0)) / float(factors.get(name, 1.0) or 1.0)
+                         for name in states], dtype=float)
+    declared[~np.isfinite(declared)] = 0.0
+    return declared
+
+
 def _nominal_state(model, states):
     """Each species' declared magnitude, in PyBNF value units.
 
@@ -271,11 +306,7 @@ def _nominal_state(model, states):
     tolerance and for the same reason: the alternative is a scale of zero, which the layer
     refuses outright.
     """
-    values = getattr(model, '_nominal_species_values', None) or {}
-    factors = getattr(model, '_species_unit_factor', None) or {}
-    declared = np.array([float(values.get(name, 0.0)) / float(factors.get(name, 1.0) or 1.0)
-                         for name in states], dtype=float)
-    declared[~np.isfinite(declared)] = 0.0
+    declared = _declared_values(model, states)
     positive = declared[declared > 0.0]
     fallback = float(np.median(positive)) if positive.size else 1.0
     return np.where(declared > 0.0, declared, fallback)

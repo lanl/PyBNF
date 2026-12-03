@@ -330,6 +330,8 @@ class Configuration:
         # ...and a constraint naming an independent-variable time/value lies inside the
         # simulated range, where that range is known now (#1048).
         self._refuse_constraints_outside_time_range()
+        # An action's ODE tolerances are numbers an integrator accepts, on every backend (#1038).
+        self._refuse_bad_action_tolerances()
         # Deferred until here (post-_load_experiments) so the 'smoothing' misuse check sees the
         # edition-2 models' synthesized simulate/parameter_scan actions -- and thus their
         # `stochastic` flag (#471). Legacy models set the flag at parse time, so the check is
@@ -400,6 +402,8 @@ class Configuration:
         self._load_postprocessing()
         # A postprocessing target is one more key a consumer reads (#850).
         self._check_output_keys_unique()
+        # Each fit type this run will build refuses here what it cannot honour (#912).
+        self._check_fit_type_surfaces()
         # Off-diagonal cross-product pruning (#484, ADR-0069). Runs last, when exp_data,
         # constraints, and postprocessing are all populated: records per model the full
         # output suffixes any consumer reads, so the backend execute() can skip the
@@ -408,6 +412,25 @@ class Configuration:
         # not-cleanly-separable model, so legacy jobs are byte-identical.
         self._compute_emit_suffixes()
         logger.debug('Completed configuration')
+
+    def _check_fit_type_surfaces(self):
+        """Give each fit type this run will build its say on the loaded configuration.
+
+        A fit type that cannot honour part of a configuration declares a
+        ``check_loaded_config(config)`` classmethod, which raises. It is called for the job's
+        own fit type and, under ``refine = 1``, for the refiner too: the refiner is built
+        only after the search before it has finished, so a refusal it made at run time would
+        cost the user that whole search (#912). Called last, once the data, the constraints,
+        the objective and the postprocessing are all loaded.
+        """
+        codes = [self.config.get('fit_type')]
+        if self.config.get('refine') == 1:
+            codes.append(self.config.get('refine_method'))
+        for code in dict.fromkeys(codes):
+            entry = FIT_TYPE_REGISTRY.get(code)
+            hook = getattr(entry.cls, 'check_loaded_config', None) if entry is not None else None
+            if hook is not None:
+                hook(self)
 
     @staticmethod
     def default_config():
@@ -1800,6 +1823,23 @@ class Configuration:
                         name, stacked, fields['measurement_params'], replicate_lengths)
                 action_type = self._infer_experiment_type(name, stacked, fields.get('type'))
                 points = sorted({float(x) for x in stacked[stacked.indvar]})
+                if (fields.get('t_start') is not None and float(fields['t_start']) != 0.0
+                        and not self._time_error_active()):
+                    # A grid read from the data starts the run at t = 0, whatever t_start
+                    # says, so the field was dropped without a word and every fit type
+                    # scored the model run from 0 -- a different model when the author meant
+                    # it to start late. Only a time_error grid and a constraint-only
+                    # experiment, which have no data grid, read it.
+                    raise PybnfError(
+                        f"Experiment '{name}' sets t_start: {fields['t_start']}, which an "
+                        "experiment with .exp data does not use: its simulation starts at "
+                        "t = 0 and outputs at the data's own times.",
+                        f"Experiment '{name}' sets t_start: {fields['t_start']}, which an "
+                        "experiment with .exp data does not use: its simulation starts at "
+                        "t = 0 and outputs at the data's own times, so the line was being "
+                        "dropped. Remove t_start: from the experiment line, or, to start the "
+                        "model at a later time, put the simulate() with its t_start in the "
+                        "model's actions block and map the data to it.")
                 if self._time_error_active():
                     # A time_error (marginalized) fit integrates the likelihood over the latent
                     # measurement time, which is only defined for a time course sampled densely
@@ -1966,6 +2006,37 @@ class Configuration:
         shown = ['%g' % t for t in rows]
         return ', '.join(shown if len(shown) <= 12 else shown[:5] + ['...'] + shown[-5:])
 
+    def _refuse_bad_action_tolerances(self):
+        """Refuse an ``atol=>`` or ``rtol=>`` on a BNGL action that is not a finite number of at
+        least 0 (#1038).
+
+        Every path that integrates the action reads the value as
+        :func:`~pybnf.bngsim_model.expressions.action_tolerance` does, and refuses there too,
+        but only once a simulation runs; on BNG2.pl the value goes to run_network, which fails
+        every simulation instead. Read here, from the model's own action and protocol lines,
+        it stops the configuration before anything runs, whichever backend it is for.
+        """
+        from .bngsim_model.expressions import TOLERANCE_KEYS, action_tolerance
+        from .bngsim_model.parsing import _collapse_action_line_continuations, _parse_action_dict
+        for model in self.models.values():
+            if not isinstance(model, BNGLModel):
+                continue
+            lines = list(getattr(model, 'actions', None) or []) + \
+                list(getattr(model, 'protocol', None) or [])
+            for raw in lines:
+                line = re.sub(r'#.*$', '', _collapse_action_line_continuations(str(raw))).strip()
+                match = re.match(r'(\w+)\s*\(\s*\{', line)
+                if match is None:
+                    continue
+                name = match.group(1)
+                if not (name.startswith('simulate') or name in ('parameter_scan', 'bifurcate')):
+                    continue
+                params = _parse_action_dict(line.rstrip(';').strip(), name) or {}
+                for key in TOLERANCE_KEYS:
+                    if key in params:
+                        action_tolerance(params[key], key,
+                                         'Model %s: the action %s' % (model.name, line))
+
     def _refuse_data_without_rows(self):
         """Refuse a datum at a time that the output it is scored against has no row at (#872
         review).
@@ -1980,9 +2051,10 @@ class Configuration:
         union of their rows. When those are known as the configuration
         loads (:func:`~pybnf.bngsim_model.grid.kept_output_rows`), every time of the data
         scored against the output must be one of them, matched as the objective matches it
-        (equal to within its relative tolerance, ``_sim_row_for``, so a datum a step grid hits
-        to within rounding is matched). Otherwise every evaluation raises, every job is scored
-        as a failed simulation, and the fit ends "Fitting complete" at an objective of inf.
+        (:func:`~pybnf.objective.matching_row`: equal to within numpy's relative tolerance, so
+        a datum a step grid or a printed file hits to within rounding is matched). Otherwise
+        every evaluation raises, every job is scored as a failed simulation, and the fit ends
+        "Fitting complete" at an objective of inf.
         Nothing is refused with ``ind_var_rounding = 1``, where the objective takes the nearest
         row, or with ``time_error``, which integrates over a dense grid the data need not be on;
         a datum at ``t = inf`` (a steady state) is scored against the last row. Data are matched
@@ -1994,6 +2066,7 @@ class Configuration:
         the script names, and, for an action suffix it names, that action's outputs under every
         condition too."""
         from .bngsim_model.grid import kept_outputs
+        from .objective import matching_row
         from .output_keys import output_pairs
         if self.config.get('ind_var_rounding', 0) or self._time_error_active():
             return
@@ -2016,10 +2089,11 @@ class Configuration:
                     continue
                 times = np.unique(exp.data[:, exp.cols['time']])
                 missing = [t for t in times if np.isfinite(t)
-                           and not np.any(np.isclose(rows, t, atol=0.))]
+                           and matching_row(rows, t) is None]
                 if not missing:
                     continue
-                listed = ', '.join('%g' % t for t in missing)
+                # Full precision: '%g' printed every time from t = 1e6 on as '1e+06'.
+                listed = ', '.join('%.15g' % t for t in missing)
                 kept_by = ('It is the last action that writes "%s", so its output is the one '
                            'kept.' % suffix)
                 if kept[suffix][3]:
@@ -3562,11 +3636,17 @@ class Configuration:
         # Phase 2 (ADR-0113) lifted lbfgs / gntr: the marginal-time objective assembles its own
         # dz_k/dθ by sensitivity-chaining over the stored trajectory (no augmented ODE). The
         # remaining gradient methods each refuse for their own reason (see the table above).
-        fit_type = config.get('fit_type')
-        if fit_type in Configuration._TIME_ERROR_GRADIENT_UNSUPPORTED:
-            raise UnknownObjectiveFunctionError(
-                f'job_type = {fit_type} is not supported with time_error',
-                Configuration._TIME_ERROR_GRADIENT_REASON[fit_type])
+        # The refiner too: it is built only after the search, so a refusal it made then would
+        # cost the whole search.
+        methods = [('job_type', config.get('fit_type'))]
+        if config.get('refine') == 1:
+            methods.append(('refine_method', config.get('refine_method')))
+        for key, method in methods:
+            if method in Configuration._TIME_ERROR_GRADIENT_UNSUPPORTED:
+                raise UnknownObjectiveFunctionError(
+                    f'{key} = {method} is not supported with time_error',
+                    Configuration._TIME_ERROR_GRADIENT_REASON[method].replace(
+                        f'job_type = {method}', f'{key} = {method}', 1))
 
         if config.get('noise_profiling'):
             raise UnknownObjectiveFunctionError(

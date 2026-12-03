@@ -338,8 +338,11 @@ class AugmentedLayout:
         reason the previous stage ran. An internal block survives iff ``target`` declares a
         block of the same **name and size**; a block ``target`` adds is seeded from its own
         :attr:`VariableBlock.initial`; a block ``target`` dropped is discarded (that is what
-        coarsening *is*). Carried values are clipped into the target block's box, since two
-        stages need not bound an auxiliary variable identically.
+        coarsening *is*). A carried value outside the target block's box keeps the target's own
+        seed for that coordinate instead: two stages need not bound an auxiliary variable
+        identically, and a value clipped onto a bound is one no trajectory reached, which also
+        starts the inner solve on that bound. A seed is the target's own reading of the
+        trajectory at the point it is built at.
 
         A name that matches with a *different* size is a consumer bug -- two stages disagree
         about what that block means -- and raises rather than being silently reseeded.
@@ -361,7 +364,9 @@ class AugmentedLayout:
                         'Internal variable block %r is %i wide in the source layout and %i wide '
                         'in the target; one block name must mean one thing across a homotopy.'
                         % (block.name, source.size, block.size))
-                carried[block.name] = block.clipped(u[self._slices[block.name]])
+                values = np.asarray(u[self._slices[block.name]], dtype=float)
+                inside = (values >= block.lower) & (values <= block.upper)
+                carried[block.name] = np.where(inside, values, block.initial)
             else:
                 carried[block.name] = block.initial
         return target.pack(np.clip(u[self.reported_slice],

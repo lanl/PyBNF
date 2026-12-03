@@ -97,6 +97,16 @@ PLACEMENTS = (EQUAL_TIME, EQUAL_OBSERVATIONS, EXPLICIT)
 #: knot on the horizon itself and leave a zero-length final segment.
 OBSERVATIONS_PER_SEGMENT = 2
 
+#: How near a measurement time, as a fraction of the horizon, a knot is placed on it. Equal-time
+#: knots are computed (``start + f * span``), and on an ordinary decimal grid that lands a
+#: rounding error from a measurement: ``0.75 * 1.2`` is ``0.8999999999999999``, one unit in
+#: the last place below the datum at 0.9. The datum then belongs to the segment starting at
+#: that knot, whose first output time is that rounding error after its start, which CVODE
+#: refuses ("tout too close to t0") at every point, so the rung could not be evaluated at all.
+#: A knot is an ordinal, not a claim about a time (its identity is its fraction), so moving it
+#: by this much changes nothing else.
+KNOT_SNAP = 1e-9
+
 
 def max_segments(times, placement=EQUAL_TIME, knots=None):
     """The finest segment count ``times`` can support under ``placement``.
@@ -147,6 +157,16 @@ class SegmentGrid:
         if KNOT in self.label:
             raise PybnfError("A multiple-shooting experiment label may not contain %r, the "
                              "knot-name separator; got %r." % (KNOT, self.label))
+        unbounded = sorted({'%g' % t for t in self.times if not np.isfinite(t)})
+        if unbounded:
+            # A segment ends at a finite time, and the horizon is the last measurement: an
+            # infinite one made the knots NaN, and the rung was refused under a message about
+            # knot order. The fit puts a steady state (time = inf) at the last row before a
+            # grid is built (multiple_shooting._at_matched_rows), so this is what is left.
+            raise PybnfError(
+                'Multiple shooting cannot cut experiment %r into segments: it has a '
+                'measurement at time = %s, and every segment ends at a finite time.'
+                % (self.label, ', '.join(unbounded)))
         self.placement = EXPLICIT if knots else str(placement)
         if self.placement not in PLACEMENTS:
             raise PybnfError('Unknown multiple-shooting knot placement %r; expected one of '
@@ -157,10 +177,15 @@ class SegmentGrid:
         if not self.horizon > self.start:
             raise PybnfError(
                 'A multiple-shooting segment grid needs a positive horizon; experiment %r '
-                'spans [%g, %g].' % (self.label, self.start, self.horizon))
+                'spans [%.15g, %.15g]: its last measurement is not after the time its '
+                'simulation starts, so it has no time course to cut.'
+                % (self.label, self.start, self.horizon),
+                hint='An experiment measured only at its start time reads the initial state '
+                     'alone. Fit this job with a method other than multiple shooting, or '
+                     'leave the experiment out.' if self.horizon == self.start else None)
         if np.any(self.times < self.start) or np.any(self.times > self.horizon):
             raise PybnfError(
-                'Experiment %r has measurement times outside its own [%g, %g] horizon.'
+                'Experiment %r has measurement times outside its own [%.15g, %.15g] horizon.'
                 % (self.label, self.start, self.horizon))
 
         #: Each interior knot's exact fraction of the segment count -- the identity
@@ -189,7 +214,8 @@ class SegmentGrid:
             return ()
         if self.placement == EQUAL_TIME:
             span = self.horizon - self.start
-            return tuple(self.start + float(f) * span for f in self.fractions)
+            return tuple(self._onto_a_measurement(self.start + float(f) * span)
+                         for f in self.fractions)
         if self.placement == EQUAL_OBSERVATIONS:
             unique = np.unique(self.times)
             n = len(unique)
@@ -203,9 +229,25 @@ class SegmentGrid:
         # rung that is the whole list in order; at a rung whose fraction i/m equals a finest
         # fraction j/M it is knot j - 1, which is exactly the knot that carries over.
         finest = len(self.explicit_knots) + 1
-        return tuple(self.explicit_knots[
-            min(max(int(round(float(f) * finest)) - 1, 0), finest - 2)]
+        return tuple(self._onto_a_measurement(self.explicit_knots[
+            min(max(int(round(float(f) * finest)) - 1, 0), finest - 2)])
             for f in self.fractions)
+
+    def _onto_a_measurement(self, time):
+        """``time``, or the measurement time it lies within :data:`KNOT_SNAP` of the horizon
+        of: a knot a rounding error from a datum is put on it, which by this module's half-open
+        convention makes the datum the later segment's, read at its start."""
+        if self.times.size == 0:
+            return float(time)
+        # Never less than a few units in the last place of the horizon's times: far from
+        # t = 0 (from about 2e7 on a span of 2.4) KNOT_SNAP of the span is below one, and the
+        # rounding of start + f * span was no longer absorbed.
+        tolerance = max(KNOT_SNAP * (self.horizon - self.start),
+                        4.0 * float(np.spacing(max(abs(self.start), abs(self.horizon)))))
+        nearest = int(np.argmin(np.abs(self.times - time)))
+        if abs(float(self.times[nearest]) - time) <= tolerance:
+            return float(self.times[nearest])
+        return float(time)
 
     def _check_knots(self):
         """Knots must be strictly increasing and lie strictly inside the horizon.

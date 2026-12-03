@@ -495,9 +495,19 @@ def test_a_cmaes_fit_may_name_ms_as_its_refiner(tmp_path):
 def test_the_fit_type_refuses_a_series_wide_transform(tmp_path):
     """A normalized fit is refused up front, by name: a normalizer is computed over the
     whole series, so the segments would be normalized differently from the fit that was
-    requested."""
-    alg = H.build(_ms_config(tmp_path, normalization='peak'), 'ms')
+    requested. Up front now means as the configuration loads (#912), not when the run
+    builds its segments -- which, under refine_method = ms, is after the whole search."""
+    with pytest.raises(PybnfError, match='normalizes its data'):
+        _ms_config(tmp_path, normalization='peak')
+
+
+def test_the_run_time_gate_still_refuses_what_the_load_refused(tmp_path):
+    """The same refusals guard a run built around a configuration that skipped them: the
+    algorithm asks again before it segments anything."""
+    config = _ms_config(tmp_path)
+    alg = H.build(config, 'ms')
     alg._setup_gradient_path()
+    config.config['normalization'] = {'tc': [('peak', ['S'])]}
     with pytest.raises(PybnfError, match='normalizes its data'):
         alg._build_specs()
 

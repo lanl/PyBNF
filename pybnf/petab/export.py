@@ -1371,7 +1371,7 @@ def _refuse_wash_re_pins(pdr_experiments, conditions, surrogate):
 
 
 # The relative tolerance the fitter matches a data row's dose with: ``Objective._sim_row_for``
-# takes the first simulated row where ``np.isclose(sim_dose, dose, atol=0.)`` holds, i.e. numpy's
+# takes the nearest simulated row where ``np.isclose(sim_dose, dose, atol=0.)`` holds, i.e. numpy's
 # default ``rtol``. Two distinct doses this close can be scored against one simulation.
 _FITTER_DOSE_RTOL = 1e-5
 

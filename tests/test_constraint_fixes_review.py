@@ -17,7 +17,6 @@ from pybnf.algorithms import core
 from pybnf.algorithms.optimizers.differential_evolution import DifferentialEvolution
 from pybnf.algorithms.optimizers.gntr import GNTRAlgorithm
 from pybnf.algorithms.optimizers.lbfgs import LBFGSAlgorithm
-from pybnf.algorithms.optimizers.multiple_shooting import MultipleShootingAlgorithm
 from pybnf.algorithms.optimizers.profile_likelihood import ProfileLikelihoodAlgorithm
 from pybnf.config import Configuration
 from pybnf.objective import DirectPassObjective
@@ -527,26 +526,27 @@ class TestConstraintOnlyGradientSiblings977:
 
         d2 = tmp_path / 'ms_con'
         d2.mkdir()
-        conf_ms = _build_conf(
-            d2,
-            [
-                'output_dir = out',
-                'edition = 2',
-                'model: decay.xml',
-                'sbml_backend = bngsim',
-                'job_type = ms',
-                'objective = sos',
-                'experiment: e1, data: c.prop, t_end: 4, n_steps: 4',
-                'uniform_var = k 0.1 2.0',
-                'population_size = 1',
-                'max_iterations = 5',
-                'parallel_count = 1',
-                'verbosity = 0',
-            ],
-            {'decay.xml': _DECAY_SBML, 'c.prop': 'A < 5 at time=2 logit scale 1.0\n'},
-        )
+        # Refused as the configuration loads (MultipleShootingAlgorithm.check_loaded_config),
+        # before any run starts.
         with pytest.raises(PybnfError, match='constraints'):
-            _run_alg(d2, MultipleShootingAlgorithm, conf_ms)
+            _build_conf(
+                d2,
+                [
+                    'output_dir = out',
+                    'edition = 2',
+                    'model: decay.xml',
+                    'sbml_backend = bngsim',
+                    'job_type = ms',
+                    'objective = sos',
+                    'experiment: e1, data: c.prop, t_end: 4, n_steps: 4',
+                    'uniform_var = k 0.1 2.0',
+                    'population_size = 1',
+                    'max_iterations = 5',
+                    'parallel_count = 1',
+                    'verbosity = 0',
+                ],
+                {'decay.xml': _DECAY_SBML, 'c.prop': 'A < 5 at time=2 logit scale 1.0\n'},
+            )
 
 
 class TestAdditionalAdversarialSiblings:

@@ -1462,6 +1462,8 @@ Algorithm Options
 
 **ind_var_rounding**
   If 1, make sure every exp row is used by rounding it to the nearest available value of the independent variable in the simulation data. (Be careful with this! Usually, it is better to set up your simulation so that all experimental points are hit exactly) 
+
+  With the default, 0, a datum is scored against the simulated row whose independent variable equals its own to within numpy's default relative tolerance (``1e-5``, so a time written to six or more significant digits matches its row), and of several such rows, the nearest. A datum no row is that close to is refused: when the configuration loads, where the action's output times are known then, and otherwise at the first evaluation.
   
   Default: 0
   

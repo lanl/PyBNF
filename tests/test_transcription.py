@@ -43,6 +43,7 @@ from pybnf.transcription import (
     PenaltySchedule,
     WORST_DEFECTS,
     TranscriptionError,
+    projected_gradient_norm,
     TranscriptionProblem,
     VariableBlock,
     coarsening_ladder,
@@ -383,13 +384,18 @@ class TestCarryOver:
         assert np.allclose(fine.internal_of(moved, 'a'), [1.0])
         assert np.allclose(fine.internal_of(moved, 'c'), [3.0])
 
-    def test_carried_values_are_clipped_into_the_target_box(self):
+    def test_a_carried_value_outside_the_target_box_keeps_the_targets_seed(self):
+        """A value clipped onto a bound is one no trajectory reached, and it starts the inner
+        solve on that bound; the target's own seed for that coordinate stands instead. A value
+        inside the box is carried as it is."""
         source = AugmentedLayout(['p'], [-1.0], [1.0],
-                                 [VariableBlock('a', ['x'], [0.0], [100.0], [1.0])])
+                                 [VariableBlock('a', ['x', 'y'], [0.0, 0.0], [100.0, 100.0],
+                                                [1.0, 1.0])])
         target = AugmentedLayout(['p'], [-1.0], [1.0],
-                                 [VariableBlock('a', ['x'], [0.0], [10.0], [1.0])])
-        moved = source.carry_over(source.pack([0.0], {'a': [50.0]}), target)
-        assert np.allclose(target.internal_of(moved, 'a'), [10.0])
+                                 [VariableBlock('a', ['x', 'y'], [0.0, 0.0], [10.0, 10.0],
+                                                [3.0, 4.0])])
+        moved = source.carry_over(source.pack([0.0], {'a': [50.0, 7.0]}), target)
+        assert np.allclose(target.internal_of(moved, 'a'), [3.0, 7.0])
 
     def test_a_block_that_changed_width_refuses(self):
         source = self.fine()
@@ -665,9 +671,29 @@ class TestPenaltySchedule:
         with pytest.raises(TranscriptionError, match='never tightens'):
             PenaltySchedule(growth=1.0)
 
-    def test_a_non_positive_penalty_refuses(self):
-        with pytest.raises(TranscriptionError, match='finite and positive'):
-            PenaltySchedule(initial_penalty=0.0)
+    @pytest.mark.parametrize('penalty', [0.0, 0.1, 1.0, np.inf, np.nan])
+    def test_a_penalty_that_never_tightens_the_targets_refuses(self, penalty):
+        """#915: the targets tighten by 1/rho, so a start at or below 1 never tightens them
+        (at 1 they stay put, below 1 they loosen) and every rung stalls short of the
+        optimum while the run reports it completed."""
+        with pytest.raises(TranscriptionError, match='exceed 1'):
+            PenaltySchedule(initial_penalty=penalty)
+
+    def test_a_penalty_at_or_below_one_never_tightens_the_inner_tolerance(self):
+        """The arithmetic the refusal rests on, checked by hand rather than through the
+        schedule: Algorithm 17.4 tightens omega by mu = 1/rho, so the inner tolerance after
+        three accepted iterations is omega_0 * mu**3 -- falling only when rho > 1."""
+        for rho, expected in ((10.0, 1e-4), (1.0, 1.0), (0.1, 1e4)):
+            mu = 1.0 / rho
+            omega = mu
+            for _ in range(3):
+                omega *= mu
+            assert omega == pytest.approx(expected)
+        schedule = PenaltySchedule(initial_penalty=10.0)
+        _eta, omega = schedule.reset_targets(10.0)
+        for _ in range(3):
+            _eta, omega = schedule.tighten(10.0, _eta, omega)
+        assert omega == pytest.approx(1e-4)
 
 
 class TestMultipliers:
@@ -727,13 +753,113 @@ class TestAugmentedLagrangian:
                    for s in (1.0, 1e3)]
         assert np.allclose(results[0].final_point, results[1].final_point, atol=1e-6)
 
-    def test_an_unconstrained_transcription_takes_exactly_one_inner_solve(self):
+    def test_an_unconstrained_transcription_converges_on_the_measured_optimality(self):
+        """With no constraints the inner solve is asked for the run's own optimality_tol
+        at once, so a solver that meets it ends the rung after one solve, converged.
+
+        The tolerance is 1e-4 here because it is absolute and this problem's curvature is
+        large: at its optimum one unit in the last place of theta moves the gradient by
+        about 7e-6, so 1e-6 is below what any solver can show, and the loop would rightly
+        call the rung stalled rather than converged."""
         problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
-        result = AugmentedLagrangian(problem, least_squares_inner_solver).run(
+        schedule = PenaltySchedule(optimality_tol=1e-4)
+        seen = []
+
+        def solver(subproblem, u0, tolerance):
+            # Stops on the gradient alone: least_squares_inner_solver's xtol stops it at a
+            # measured optimality near 1e-5, which this loop no longer takes as converged.
+            seen.append(tolerance)
+            result = least_squares(lambda u: subproblem.at(u).residual_model()[0], u0,
+                                   jac=lambda u: subproblem.at(u).residual_model()[1],
+                                   bounds=(subproblem.lower, subproblem.upper),
+                                   xtol=1e-15, ftol=1e-15, gtol=tolerance)
+            return InnerOutcome(result.x, converged=result.status > 0)
+
+        result = AugmentedLagrangian(problem, solver, schedule=schedule).run(
             problem.layout.initial_point([0.4]))
-        assert result.stop_reason == 'unconstrained'
-        assert len(result.iterates) == 1
+        assert result.stop_reason == 'converged'
         assert result.converged
+        assert len(result.iterates) == 1
+        assert seen == [schedule.optimality_tol]
+        assert result.optimality <= schedule.optimality_tol
+
+    def test_an_unconstrained_rung_asks_for_its_own_tolerance(self):
+        """#913: the unsegmented rung was handed omega = 1/rho_0 = 0.1, took the solver's
+        success at that tolerance as convergence, and stopped one loose solve short of the
+        optimum. It is now handed its own tolerance. A solver that stops there on its own
+        test ends the rung -- the test gntr stops on -- but the rung is called converged only
+        if the measured optimality meets the tolerance: here the start is far from stationary,
+        so it is 'solver_stopped', not converged."""
+        problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
+        seen = []
+
+        def finishes(subproblem, u0, tolerance):
+            seen.append(tolerance)
+            return InnerOutcome(u0, converged=True, n_evaluations=1)
+
+        schedule = PenaltySchedule(unconstrained_tol=1e-9)
+        result = AugmentedLagrangian(problem, finishes, schedule=schedule).run(
+            problem.layout.initial_point([0.4]))
+        assert seen == [1e-9]
+        assert result.stop_reason == 'solver_stopped'
+        assert not result.converged
+        assert result.optimality > 1e-9
+
+    def test_an_unconstrained_rung_that_will_not_move_or_finish_stalls(self):
+        """A solver that neither finishes nor moves (a failed start, an exhausted budget with
+        every step rejected) is not convergence: the rung is reported stalled."""
+        problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
+
+        def stuck(subproblem, u0, tolerance):
+            return InnerOutcome(u0, converged=False, n_evaluations=1)
+
+        result = AugmentedLagrangian(problem, stuck, max_stall=3).run(
+            problem.layout.initial_point([0.4]))
+        assert not result.converged
+        assert result.stop_reason == 'stalled'
+        assert len(result.iterates) == 3
+
+    def test_an_unconstrained_rung_keeps_solving_while_it_moves(self):
+        """An inner solve that runs out of iterations but moved is followed by another, until
+        the solver finishes -- not abandoned after the first."""
+        problem = ShootingProblem(1, *shooting_data(n=21), theta_seed=0.4)
+        calls = {'n': 0}
+
+        def capped(subproblem, u0, tolerance):
+            calls['n'] += 1
+            # Stops on the gradient alone, so a finished solve meets the measured tolerance.
+            fit = least_squares(lambda u: subproblem.at(u).residual_model()[0], u0,
+                                jac=lambda u: subproblem.at(u).residual_model()[1],
+                                bounds=(subproblem.lower, subproblem.upper),
+                                xtol=1e-15, ftol=1e-15, gtol=tolerance)
+            out = InnerOutcome(fit.x, converged=fit.status > 0)
+            if calls['n'] < 3:
+                halfway = 0.5 * (np.asarray(u0) + out.point)
+                return InnerOutcome(halfway, converged=False, n_evaluations=1)
+            return out
+
+        # A tolerance this problem's gradient can show (its rounding noise is near 7e-6).
+        result = AugmentedLagrangian(problem, capped, max_outer=10,
+                                     schedule=PenaltySchedule(unconstrained_tol=1e-4)).run(
+            problem.layout.initial_point([0.4]))
+        assert result.converged, result.stop_reason
+        assert calls['n'] == 3
+
+    def test_a_tolerance_below_the_schedule_floor_does_not_spin_to_max_outer(self):
+        """The #914 exemption waits for omega to reach optimality_tol; omega is floored at
+        TARGET_FLOOR, so a tolerance below the floor would wait forever. The wait ends at the
+        floor, and an unmoved accepted point then stalls."""
+        problem = ConstrainedQuadratic()
+
+        def claims_success(subproblem, u0, tolerance):
+            return InnerOutcome(ConstrainedQuadratic.OPTIMUM + np.array([1e-3, -1e-3]),
+                                converged=True, n_evaluations=1)
+
+        schedule = PenaltySchedule(optimality_tol=1e-20)
+        result = AugmentedLagrangian(problem, claims_success, schedule=schedule, max_outer=60,
+                                     max_stall=3).run(np.array([0.9, 0.0]))
+        assert result.stop_reason == 'stalled'
+        assert len(result.iterates) < 25
 
     def test_an_infeasible_system_stops_at_the_penalty_ceiling(self):
         class Infeasible(ConstrainedQuadratic):
@@ -807,6 +933,72 @@ class TestAugmentedLagrangian:
         assert len(result.iterates) <= 6
         assert result.defect_norm <= PenaltySchedule().feasibility_tol
         assert result.best is not None
+
+    def test_a_feasible_start_is_not_a_stall_while_the_inner_tolerance_is_loose(self):
+        """#914. A run seeded feasible -- every multiple-shooting rung is -- starts with the
+        inner tolerance at 1/rho = 0.1. When the gradient there is already below that, a
+        trust-region solver correctly returns its start ("gradient already flat"), the point
+        does not move, and the old stall rule ended the run there after three iterations, at
+        its start point, with the inner tolerance still 1e-4. Those iterations are the
+        schedule tightening, not a stall: the run must go on until the solver is asked for
+        enough to move, and then converge.
+
+        The oracle is the closed form: min 0.5 s [(x - 1)^2 + y^2] on x = y is x = y = 0.5,
+        whatever the scale s, which here makes the gradient at the start 1.2e-5."""
+        scale = 2e-5
+
+        class Scaled(ConstrainedQuadratic):
+            def objective_at(self, u):
+                residual = np.sqrt(scale) * np.array([u[0] - 1.0, u[1]])
+                jac = np.sqrt(scale) * np.eye(2)
+                return ObjectiveModel(0.5 * residual @ residual, jac.T @ residual,
+                                      residual=residual, jacobian=jac,
+                                      least_squares_exact=True)
+
+            def equality_at(self, u):
+                jac = BlockJacobian((1, 2), [JacobianBlock(slice(0, 1), slice(0, 2),
+                                                           np.array([[1.0, -1.0]]))])
+                return EqualityModel(np.array([u[0] - u[1]]), jac, names=('equal',))
+
+            def certify(self, reported):
+                x = float(reported[0])
+                return Certificate.accept(0.5 * scale * ((x - 1.0) ** 2 + x ** 2))
+
+        def flat_at_start(subproblem, u0, tolerance):
+            # trf's behaviour: a start whose gradient already meets the tolerance is
+            # returned unmoved and reported as converged.
+            model = subproblem.at(u0)
+            if projected_gradient_norm(u0, model.gradient, subproblem.lower,
+                                       subproblem.upper) <= tolerance:
+                return InnerOutcome(u0, converged=True, n_evaluations=1)
+            return least_squares_inner_solver(subproblem, u0, tolerance)
+
+        # The tolerance is absolute, so it is set to resolve x on this scale: stationarity
+        # along x = y is |2 s (x - 0.5)| <= tol, i.e. |x - 0.5| <= 2.5e-6 here.
+        schedule = PenaltySchedule(optimality_tol=1e-10, feasibility_tol=1e-8)
+        start = np.array([0.4, 0.4])                       # feasible: x = y
+        result = AugmentedLagrangian(Scaled(), flat_at_start, schedule=schedule, max_outer=40,
+                                     max_stall=3).run(start)
+        assert result.converged, result.stop_reason
+        assert np.allclose(result.final_point, [0.5, 0.5], atol=1e-5)
+        assert result.best.reported[0] == pytest.approx(0.5, abs=1e-5)
+
+    def test_a_feasible_run_still_stalls_once_the_inner_tolerance_is_floored(self):
+        """The #914 exemption ends where the schedule does: once the inner tolerance has
+        reached optimality_tol, an accepted point that will not move is a stall again."""
+        problem = ConstrainedQuadratic()
+
+        def claims_success(subproblem, u0, tolerance):
+            return InnerOutcome(ConstrainedQuadratic.OPTIMUM + np.array([1e-3, -1e-3]),
+                                converged=True, n_evaluations=1)
+
+        result = AugmentedLagrangian(problem, claims_success, max_outer=50,
+                                     max_stall=3).run(np.array([0.9, 0.0]))
+        assert result.stop_reason == 'stalled'
+        assert not result.converged
+        # 0.1 -> 1e-6 takes five accepted iterations at rho = 10, then three unmoved ones.
+        assert len(result.iterates) <= 10
+
 
     def test_a_penalty_raise_on_a_point_that_never_moves_stops_instead_of_escalating(self):
         """The death spiral the stall detector exists to cut, and the reason it must span
@@ -1383,3 +1575,123 @@ class TestInterfaces:
                     for alias in node.names:
                         assert not alias.name.startswith('pybnf'), \
                             '%s imports %s' % (path.name, alias.name)
+
+
+class TestSkippedStages:
+
+    def test_a_stage_that_cannot_be_built_at_its_point_is_skipped_and_reported(self):
+        """A stage callable may raise StageSkipped (a multiple-shooting rung whose knots cannot
+        hold the incoming trajectory). The ladder records it, goes on from the same point, and
+        the trace shows it in its place."""
+        from pybnf.transcription import StageSkipped
+        seen = []
+
+        def unbuildable(reported):
+            seen.append(np.array(reported))
+            raise StageSkipped('m=2', 'a knot cannot hold that state')
+
+        def last(reported):
+            seen.append(np.array(reported))
+            return ShootingProblem(1, *shooting_data(n=21), theta_seed=float(reported[0]))
+
+        result = run_homotopy([unbuildable, last], least_squares_inner_solver, [0.4])
+        assert [stage.name for stage in result.stages] == ['m=1']
+        assert result.skipped == ((0, 'm=2', 'a knot cannot hold that state'),)
+        assert result.trace().startswith('m=2: skipped   m=1: ')
+        assert seen[0][0] == seen[1][0] == 0.4       # the next stage starts from the same point
+
+
+class _Unevaluable(ShootingProblem):
+    """A segmented stage whose augmented model is non-finite at every point while its
+    certificate (the closed-form single shoot) is fine: what a rung whose every segment the
+    integrator refuses looks like to the layer."""
+
+    def objective_at(self, u):
+        n = self._layout.size
+        return ObjectiveModel(np.nan, np.full(n, np.nan))
+
+
+def _guarded_solver(subproblem, u0, tolerance):
+    """The least-squares inner solver, returning its start where nothing can be evaluated (as
+    the simulator-backed Gauss-Newton solver does) rather than letting scipy raise."""
+    if not subproblem.at(np.asarray(u0, dtype=float)).is_finite():
+        return InnerOutcome(np.asarray(u0, dtype=float), converged=False, n_evaluations=1,
+                            message='not evaluable')
+    return least_squares_inner_solver(subproblem, u0, tolerance)
+
+
+class TestUnevaluableStages:
+
+    def test_the_ladder_goes_on_past_a_stage_it_could_not_evaluate(self):
+        """A segmented stage that cannot be evaluated anywhere used to end the ladder, and the
+        only certified score -- the start point's -- was reported as the fit. The stages after
+        it are other transcriptions of the same fit, so the ladder goes on from the point that
+        stage certified (its start) and the unsegmented stage reaches the single-shoot optimum
+        scipy finds on its own."""
+        times, observations = shooting_data(n=21)
+        seen = []
+
+        def stage(m, cls):
+            def build(reported):
+                seen.append((m, float(reported[0])))
+                return cls(m, times, observations, theta_seed=float(reported[0]))
+            return build
+
+        result = run_homotopy([stage(4, _Unevaluable), stage(2, ShootingProblem),
+                               stage(1, ShootingProblem)], _guarded_solver, [0.4],
+                              max_outer=20)
+        assert [(s.name, s.outer.stop_reason) for s in result.stages][0] == ('m=4',
+                                                                             'inner_failed')
+        assert [s.name for s in result.stages] == ['m=4', 'm=2', 'm=1']
+        assert seen[1] == (2, 0.4)          # afresh, from the point the failed stage certified
+        assert result.stop_reason == 'completed'
+        assert result.reported[0] == pytest.approx(single_shoot_optimum(times, observations),
+                                                   rel=1e-6)
+
+    def test_a_ladder_whose_last_stage_could_not_be_evaluated_says_so(self):
+        times, observations = shooting_data(n=21)
+        result = run_homotopy(
+            [lambda r: ShootingProblem(2, times, observations, theta_seed=float(r[0])),
+             lambda r: _Unevaluable(1, times, observations, theta_seed=float(r[0]))],
+            _guarded_solver, [0.4], max_outer=20)
+        assert [s.outer.stop_reason for s in result.stages][-1] == 'inner_failed'
+        assert result.stop_reason == 'inner_failed'
+        assert 'could not be evaluated' in result.summary()
+
+    def test_ms_refuses_a_run_whose_only_scores_are_of_points_it_never_evaluated(self):
+        """Every stage of the start failed to evaluate, and the start point's certificate is
+        all it holds: that is not a fit, and the run is refused, naming the start. A start that
+        evaluated its fit is the control."""
+        import types
+        from pybnf.algorithms.optimizers.multiple_shooting import \
+            MultipleShootingAlgorithm as MS
+        from pybnf.printing import PybnfError
+        times, observations = shooting_data(n=21)
+
+        def ladder(cls):
+            return run_homotopy(
+                [lambda r: cls(2, times, observations, theta_seed=float(r[0])),
+                 lambda r: cls(1, times, observations, theta_seed=float(r[0]))],
+                _guarded_solver, [0.4], max_outer=20)
+
+        def run(*results):
+            alg = types.SimpleNamespace(homotopies=list(results), _budget_spent=lambda: False,
+                                        config=types.SimpleNamespace(config={'fit_type': 'ms'}))
+            return MS._refuse_no_certified_fit(alg, [])
+
+        failed = ladder(_Unevaluable)
+        assert failed.best is not None            # the start point did certify
+        with pytest.raises(PybnfError, match='certified no fit: no start evaluated its fit'):
+            run(failed)
+        assert run(ladder(ShootingProblem), failed) is None
+
+        # A certified score of its own below min_objective is the stop every fit type makes,
+        # and is reported, not refused; one above it is still refused.
+        def run_with(floor, *results):
+            alg = types.SimpleNamespace(homotopies=list(results), _budget_spent=lambda: False,
+                                        config=types.SimpleNamespace(config={
+                                            'fit_type': 'ms', 'min_objective': floor}))
+            return MS._refuse_no_certified_fit(alg, [])
+        assert run_with(failed.best_score * 1.01, failed) is None
+        with pytest.raises(PybnfError, match='certified no fit'):
+            run_with(failed.best_score * 0.99, failed)

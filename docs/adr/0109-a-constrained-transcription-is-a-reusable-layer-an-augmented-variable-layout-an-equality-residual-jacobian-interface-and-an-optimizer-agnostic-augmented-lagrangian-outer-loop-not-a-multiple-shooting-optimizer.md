@@ -414,3 +414,86 @@ rather than a contrived test pretending to measure it.
   `IC`-routed segment assembly, parallel segment simulation, the config surface); then the
   acceptance benchmark, framed on the tail and robustness the prototype measured rather than on
   the median it did not move.
+
+## Amendment (2026-12-01, #913 / #914 / #915)
+
+Three corrections to the outer loop as shipped, each of which let a run report "completed" short
+of the answer.
+
+* **The starting penalty must exceed 1.** Finding 5.1's loose arm, `ρ₀ = 0.1`, was measured on the
+  prototype, whose inner solve did not stop at `ω`. In the shipped schedule `ω` *is* the inner
+  solver's stopping tolerance and tightens by `μ = 1/ρ` on each accepted iteration
+  (Algorithm 17.4 needs `μ < 1`), so at `ρ₀ = 1` it never tightens and below 1 it loosens: each
+  rung stalls short of the optimum, and at 0.1 never leaves its start. `PenaltySchedule` and the
+  `ms_penalty` key now refuse `ρ₀ ≤ 1`, as they already refused `γ ≤ 1`. The 0.1 measurement stays
+  above as history, not as a usable setting.
+* **The unconstrained rung is solved to its own tolerance.** It used to make one inner solve at
+  `ω = 1/ρ₀` and accept the solver's success flag, so a fit could stop one loose solve short of
+  the optimum. With no constraints there is nothing to gain from a loose first solve, so the
+  rung's solver is now asked for a tolerance of its own (`unconstrained_tol`; multiple shooting
+  passes `ms_final_grad_tol`, `gntr_grad_tol`'s default of `1e-8`, because this rung *is* the
+  ordinary problem on `gntr`'s step machine). It converges when the measured optimality meets
+  that tolerance, and runs on while the point still moves. When the solver stops on its own test
+  first (a scaled gradient, a negligible step) the rung stops too, as `gntr` does, but reports
+  `solver_stopped` with the optimality it measured rather than `converged`: an absolute tolerance
+  can sit below the gradient's rounding noise at an objective of order 1, where calling a fit
+  identical to `gntr`'s `stalled` was wrong, and a region the model cannot be evaluated in can
+  stop the solver far from stationary, where calling it `converged` was wrong. At
+  `optimality_tol` the test also passed at the start on data of small magnitude, and the fit
+  returned its start; on data smaller still the same happens to `gntr` (#1058).
+* **An accepted point that did not move is not a stall while `ω` is above `optimality_tol`.** Every
+  multiple-shooting rung is seeded feasible, so it starts on the accepting branch with `ω = 1/ρ₀`.
+  A trust-region solver whose start already meets that returns it unmoved, and three such
+  iterations ended the rung `stalled` at its start with `ω` still `1e-4`. Those iterations are the
+  schedule tightening; they count toward the stall limit once `ω` has reached the run's own
+  tolerance (or the schedule's floor, if that is higher), and on the penalty-raising branch
+  always, so the penalty-raise death spiral stays cut.
+* **A stage that cannot be built faithfully at its point is skipped, not fatal.** A stage callable
+  may raise `StageSkipped`; `run_homotopy` records it (`HomotopyResult.skipped`, shown in the
+  trace) and starts the next stage from the same point. Multiple shooting raises it for a rung
+  whose seed puts a negative state at a knot (below the integrator's own noise): a property of
+  the point the rung is seeded from, which ended a whole multi-start fit when it was an error,
+  though the fit's answer was positive throughout.
+* **A stage that cannot be evaluated does not end the ladder.** A stage whose outer loop ends
+  `inner_failed` (its augmented model was not finite where it stopped) is followed by the next
+  stage, built afresh from the best point the failed stage certified (else the point it started
+  from), with nothing carried from the point that failed; the ladder ends `inner_failed` only
+  when its last stage did. Ending at the first such stage reported a start point as the fit
+  whenever only the segmented stages could not be evaluated: on an ordinary decimal time grid,
+  every multiple-shooting rung whose equal-time knot fell a rounding error below a measurement
+  (`0.75 * 1.2 = 0.8999999999999999`, beside a datum at 0.9), which the integrator refused at
+  every point. Such a knot is now placed on the measurement (within 1e-9 of the horizon), and a
+  multiple-shooting run in which no start evaluated its fit at any point is refused, whatever
+  its start points' certificates say.
+* **A knot holds an exact 0.** A knot coordinate `u` is the state `10**u - c`, not `10**u`,
+  with `c` 1e-12 of the state's scale (multiple shooting's `KNOT_OFFSET`), decoded as
+  `c expm1((u - log10 c) ln 10)` so the seed of a 0 decodes to exactly 0 for any `c`
+  (`10**log10(1e-18) - 1e-18` is 1.9e-34, from which an autocatalyst regrows). Every positive
+  value keeps its relative precision, the chain factor `ln(10) 10**u` is unchanged, and with the
+  offset and the floor under each state's scale relative to the experiment's states, the
+  transcription is the same in any units; an absolute 1e-12 was larger than every state of a
+  model in femtomolar units. The 0 is exact at the seed; the search may move it within its box.
+  Each rung takes its offsets from the scales it is seeded at, so a coordinate is a different
+  state on two rungs, and the ladder carries a knot as the state it holds
+  (`TranscriptionProblem.carried_from`, which multiple shooting overrides to decode with the
+  rung before's offsets and encode with its own). Carried as a coordinate, a 0 read as `±5e-23`
+  on the next rung; with offsets fixed for the whole ladder instead, a rung seeded where a
+  state is 1.6, after a first rung seeded where it reached 8.5e21, held it only to within 3e-5
+  and was not feasible at its own seed. A plain
+  log10 had to write a 0 as a small floor, which changed the fit wherever the model amplified it
+  (an unseeded autocatalyst regrows from it; a ratio of two floored species reads 0.5 where it
+  is 0). Three successive tests of whether a floor mattered -- against the single-shoot score,
+  then between two floors' scores, then between two floors' trajectories -- were each fooled in
+  one direction or the other, by integrator error, by a misfit elsewhere, or by an observable the
+  states do not show. Representing the 0 removes the question.
+* **A datum is read at the row the objective scores it against.** Multiple shooting simulates a
+  segment at its data's times, and took them as the data file writes them. The objective reads
+  each datum at a simulated row: the nearest within numpy's relative tolerance, and the last for
+  a steady state at `t = inf` (ADR-0086). So how a time was written decided whether multiple
+  shooting could fit a job every other fit type fits: a first datum typed `0.333333` for
+  `t_start=>1/3` lay outside the horizon, one written a rounding error after the start left
+  segment 0 an output step the integrator refused, and a steady state made the horizon infinite.
+  Each datum's time is now replaced, before any grid is built, by the time of the row the
+  objective's rule names among the rows the ordinary path writes for the scored action, read as
+  that path reads them. Segments, knots and the certificate then read the rows every other fit
+  type reads, and a datum no row matches is refused as the configuration loads.

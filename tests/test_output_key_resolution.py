@@ -821,24 +821,23 @@ def test_multiple_shooting_refuses_a_run_an_earlier_action_feeds(before, refused
 def test_multiple_shooting_refuses_a_net_preequilibration_protocol(tmp_path):
     """#910's shape: an edition-2 ``preequilibrate:`` experiment on a ``.net`` model is an
     equilibration run and an inline condition before the measured ``simulate``, none of which
-    a segment replays. ``job_type = ms`` now refuses it when it builds the experiment, as the
-    documentation says it does; a plain experiment beside it still builds."""
+    a segment replays. ``job_type = ms`` refuses it as the configuration loads (and again when
+    it builds the experiment), as the documentation says it does; a plain experiment still
+    builds."""
     H.require_bng2pl()
     exp = _write_exp(tmp_path / 'e.exp', 'Bobs', _b_closed_form(0.3))
     (tmp_path / 'm.bngl').write_text(_BNGL)
-    conf = _load('\n'.join([
+    lines = [
         'edition = 2', 'model: %s' % (tmp_path / 'm.bngl'), 'bngl_backend = bngsim',
         'job_type = ms', 'objective = chi_sq', 'uniform_var = kb 0.1 10',
         'population_size = 1', 'max_iterations = 2', 'output_dir = %s' % (tmp_path / 'out'),
         'condition: p, perturbations: k1 = 0.9',
-        'experiment: plain, data: %s' % exp,
-        'experiment: x, preequilibrate: p, data: %s' % exp]) + '\n')
-    alg = H.build(conf, 'ms')
-    alg._setup_gradient_path()
-    model = alg.model_list[0]
-    alg._make_backend(model, 'plain')
+        'experiment: plain, data: %s' % exp]
     with pytest.raises(PybnfError, match='no reset in between'):
-        alg._make_backend(model, 'x')
+        _load('\n'.join(lines + ['experiment: x, preequilibrate: p, data: %s' % exp]) + '\n')
+    alg = H.build(_load('\n'.join(lines) + '\n'), 'ms')
+    alg._setup_gradient_path()
+    alg._make_backend(alg.model_list[0], 'plain')
 
 
 # --------------------------------------------------------------------------------------------

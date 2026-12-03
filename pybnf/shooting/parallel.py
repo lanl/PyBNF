@@ -195,7 +195,8 @@ def _integrate(task, pset, lane):
         data = task.backend.simulate(pset, task.times, task.initial_state, lane=lane)
         return trace_from_data(data, task.state_names,
                                end_time=float(np.asarray(task.times, dtype=float)[-1]))
-    except SegmentSimulationFailed:
+    except SegmentSimulationFailed as exc:
+        task.backend.last_failure = str(exc)
         return None
 
 

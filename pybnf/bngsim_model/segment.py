@@ -24,7 +24,7 @@ from . import _runtime
 from ..data import Data
 from ..printing import PybnfError
 from .classification import _normalize_action_method, _normalize_sim_timeout
-from .expressions import _eval_numeric
+from .expressions import TOLERANCE_KEYS, _eval_numeric, action_tolerance
 from .net_model import BngsimModel
 from .parsing import (
     _collapse_action_line_continuations,
@@ -121,8 +121,9 @@ class SegmentIntegrator:
                 raise PybnfError(
                     "Model %s: the action %s sets %s, which a segment does not apply (%s)."
                     % (model.name, line, key, why))
-        self._tolerances = {key: _number(model.name, line, key, sim_params[key])
-                            for key in ('atol', 'rtol') if key in sim_params}
+        self._tolerances = {
+            key: action_tolerance(sim_params[key], key, 'Model %s: the action %s' % (model.name, line))
+            for key in TOLERANCE_KEYS if key in sim_params}
         self._timeout = None if timeout is None else _normalize_sim_timeout(float(timeout))
         self._model = _reloaded(model)
         template = self._model._engine_model
@@ -374,7 +375,9 @@ def _field_in_force(model_name, line, key, value):
     """Whether the ordinary path applies ``key`` of a simulate() action, read as it reads it."""
     if key == 'stop_if':
         return bool(str(value).strip().strip('"').strip("'"))
-    return bool(_number(model_name, line, key, value, int))
+    # On when not zero, as action_flag reads a setting on every other bngsim path (int() read
+    # steady_state=>0.5 as off here while the ordinary path ran it to steady state).
+    return _number(model_name, line, key, value) != 0.0
 
 
 def _number(model_name, line, key, value, cast=float):

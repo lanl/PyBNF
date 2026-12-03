@@ -35,8 +35,10 @@ from .parsing import (
     _snapshot_label,
 )
 from .expressions import (
+    action_flag,
     _bngl_failure,
     _bngl_value,
+    _eval_numeric,
     _build_mutant_param_set,
     _evaluate_bngl_params,
     _parse_bngl_param_block,
@@ -57,6 +59,12 @@ from .classification import (
 
 logger = logging.getLogger(__name__)
 
+
+
+def _action_number(value):
+    """A number of a network-free action, read as BNGL arithmetic, as the ``.net`` bridge reads
+    it (:func:`~pybnf.bngsim_model.expressions._eval_numeric`)."""
+    return _eval_numeric(str(value))
 
 class BngsimNfModel(Model):
     """In-process network-free simulation using bngsim's XML-backed session API."""
@@ -180,7 +188,10 @@ class BngsimNfModel(Model):
         scan_timeout = _normalize_session_timeout(timeout, session_backend)
 
         param_name = ps_params.get('parameter', '')
-        t_start = float(ps_params.get('t_start', 0))
+        # Every number of the action read as BNGL arithmetic, as the .net bridge reads it;
+        # plain float() refused t_start=>"4/2" with a ValueError the run did not name.
+        scan_where = describe_action(self._grid_label(), ps_params, 'parameter_scan')
+        t_start = _action_number(ps_params.get('t_start', 0))
         # BNG2.pl runs simulate at each scan point, which requires t_end without sample_times
         # (grid.py); it used to default to 100 here. The step count only spaces the samples
         # before the final state each point records, and keeps its default.
@@ -191,15 +202,16 @@ class BngsimNfModel(Model):
         # does (net_model._resolve_scan_settings). It used to start at the first listed time
         # (#872).
         sample_times, t_end = scan_output_grid(
-            ps_params, describe_action(self._grid_label(), ps_params, 'parameter_scan'),
-            t_start=t_start, evaluate=float)
-        n_steps = int(ps_params.get('n_steps', 1))
+            ps_params, scan_where, t_start=t_start, evaluate=_action_number)
+        n_steps = int(_action_number(ps_params.get('n_steps', 1)))
         suffix = ps_params.get('suffix', 'param_scan')
-        print_funcs = bool(int(float(ps_params.get('print_functions', 0))))
+        print_funcs = action_flag(ps_params.get('print_functions', 0), 'print_functions',
+                                  scan_where)
         gml = ps_params.get('gml')
-        gml_int = int(gml) if gml is not None else None
+        gml_int = int(_action_number(gml)) if gml is not None else None
 
-        explicit_seed = int(float(ps_params['seed'])) if 'seed' in ps_params else None
+        explicit_seed = (int(_action_number(ps_params['seed'])) if 'seed' in ps_params
+                         else None)
         scan_base_seed = self._resolve_action_seed(
             explicit_seed=explicit_seed,
             action_index=action_index,
@@ -439,8 +451,10 @@ class BngsimNfModel(Model):
         # PyBNF #427 / bngsim #184): the new-era experiment: surface outputs at exactly the
         # data's independent-variable points, which the objective matches by ivar. When
         # present, sample_times overrides the uniform t_start/t_end/n_steps grid.
-        t_start = float(sim_params.get('t_start', 0))
-        if 't_start' in sim_params and bool(int(float(sim_params.get('continue', 0)))):
+        sim_where = describe_action(self._grid_label(), sim_params)
+        t_start = _action_number(sim_params.get('t_start', 0))
+        if 't_start' in sim_params and action_flag(sim_params.get('continue', 0), 'continue',
+                                                   sim_where):
             _require_continuation_start(
                 describe_action(self._grid_label(), sim_params), t_start,
                 getattr(sess, 'time', 0.0))
@@ -452,12 +466,14 @@ class BngsimNfModel(Model):
         # at the first listed time, reporting the initial state there (#872).
         sample_times, t_end, n_steps = simulate_output_grid(
             sim_params, describe_action(self._grid_label(), sim_params), method,
-            t_start=t_start, evaluate=float)
-        print_funcs = bool(int(float(sim_params.get('print_functions', 0))))
+            t_start=t_start, evaluate=_action_number)
+        print_funcs = action_flag(sim_params.get('print_functions', 0), 'print_functions',
+                                  sim_where)
         suffix = sim_params.get('suffix', 'time_course')
         gml = sim_params.get('gml')
-        gml_int = int(gml) if gml is not None else None
-        explicit_seed = int(float(sim_params['seed'])) if 'seed' in sim_params else None
+        gml_int = int(_action_number(gml)) if gml is not None else None
+        explicit_seed = (int(_action_number(sim_params['seed'])) if 'seed' in sim_params
+                         else None)
         action_seed = self._resolve_action_seed(
             explicit_seed=explicit_seed,
             action_index=action_index,

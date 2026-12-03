@@ -227,6 +227,91 @@ _FALLBACK_HINT = (
 )
 
 
+
+def scored_suffixes(model, exp_data, constraints):
+    """All output suffixes of ``model`` that contribute to the objective or constraints.
+
+    Includes both quantitative ``exp_data`` suffixes and any suffix read by a constraint
+    (the home ``base_suffix`` of a constraint set bound to ``model`` -- covering
+    constraint-only experiments -- plus any dotted ``suffix.observable`` cross-reference
+    targeting one of ``model``'s producible suffixes, #977). A module function so the checks
+    made before a refine's search (:func:`_unsupported_scored_output`) read the same set the
+    gradient path scores.
+    """
+    name = getattr(model, 'name', None)
+    scored = set((exp_data or {}).get(name) or {})
+    if not constraints:
+        return scored
+    producible = set(model.get_suffixes()) if hasattr(model, 'get_suffixes') else None
+    for cs in constraints:
+        if cs.base_model == name:
+            if producible is None or cs.base_suffix in producible:
+                scored.add(cs.base_suffix)
+        if producible is not None:
+            for c in cs.constraints:
+                for attr in CONSTRAINT_READ_ATTRS:
+                    q = getattr(c, attr, None)
+                    if isinstance(q, str) and '.' in q:
+                        prefix = q.split('.', 1)[0]
+                        if prefix in producible:
+                            scored.add(prefix)
+    return scored
+
+
+def _unsupported_scored_output(model, exp_data, constraints=None):
+    """``(output, what)`` for the first scored output of a bngsim ``.net`` or SBML model that a
+    run that is not an ODE integration writes, else ``None``.
+
+    The refusal the ``.net`` backend makes of a scored action at its first evaluation
+    (``net_model._sensitivity_request_kwargs``), whatever state the action starts from. Every
+    action that writes a scored output is judged, as the backend judges each, not only the last
+    one, whose output is the one kept. An unscored such action needs no sensitivities and runs
+    (#475). The backend's other refusal of a scored action, a continuation scan from the seed,
+    depends on whether the scan starts from a carried state, which the whole action list
+    decides; it is left to the backend, which makes it at the first evaluation. A scored output
+    is one the objective or a constraint reads (:func:`scored_suffixes`): one read by a
+    constraint alone was refused only at the first evaluation, after a refine's whole search.
+    """
+    outputs = scored_suffixes(model, exp_data, constraints)
+    if not outputs:
+        return None
+    from ...bngsim_model.classification import _normalize_action_method
+    from ...bngsim_model.parsing import (
+        _parse_bifurcate_action, _parse_parameter_scan_action, _parse_simulate_action)
+    from ...output_keys import simulation_conditions
+    parsers = ((_parse_simulate_action, 'simulate', 'time_course'),
+               (_parse_parameter_scan_action, 'parameter_scan', 'param_scan'),
+               (_parse_bifurcate_action, 'bifurcate', 'param_scan'))
+    for action in getattr(model, 'actions', None) or []:
+        if isinstance(action, str):
+            parsed = [(params, kind, default) for parse, kind, default in parsers
+                      for params in (parse(action.strip()),) if params is not None]
+            if not parsed:
+                continue
+            params, kind, default = parsed[0]
+            suffix = params.get('suffix', default)
+            try:
+                method = _normalize_action_method(params.get('method', 'ode'),
+                                                  params.get('poplevel'))[0]
+            except ValueError:
+                continue            # an unknown method is the backend's to refuse
+        elif getattr(action, 'suffix', None) is not None:
+            suffix = action.suffix
+            method = (model._resolve_method(action)
+                      if getattr(model, '_resolve_method', None) is not None
+                      else getattr(action, 'method', 'ode'))
+            kind = type(action).__name__
+        else:
+            continue
+        if method == 'ode':
+            continue
+        for condition in simulation_conditions(model):
+            key = suffix + (condition.suffix if condition is not None else '')
+            if key in outputs:
+                return key, 'a %s run with method %r, which has no forward sensitivities' % (
+                    kind, method)
+    return None
+
 class GradientOptimizer(ConcurrentMultiStartOptimizer):
     """The gradient-based leg of the concurrent multi-start base (#386/#500).
 
@@ -273,6 +358,29 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
     _stop_verb = 'stopping'
 
     # --- construction / reset hooks ---------------------------------------- #
+    @classmethod
+    def check_loaded_config(cls, config):
+        """Refuse, as the configuration loads, an objective no gradient fit can differentiate.
+
+        A column-joint objective (``profile_objective = kl`` / ``wasserstein``) compares each
+        column's whole distribution, so there is no per-point residual for the assembly to
+        differentiate; such a fit ended with "an unknown error" at its first gradient, on every
+        gradient fit type. Called by :class:`~pybnf.config.Configuration` for the job's fit
+        type and for a ``refine_method``.
+        """
+        from ...objective import ColumnSummationObjective
+        objective = getattr(config, 'obj', None)
+        if not isinstance(objective, ColumnSummationObjective):
+            return
+        key = 'job_type' if config.config.get('fit_type') == cls.fit_type else 'refine_method'
+        raise PybnfError(
+            "%s = %s fits by the gradient of the objective, and this fit's objective, %s, is "
+            "column-joint: it compares each column's whole distribution, with no per-point "
+            "residual to differentiate." % (key, cls.fit_type, type(objective).__name__),
+            hint='Use a metaheuristic (job_type = de, pso, ss or cmaes) for a kl or '
+                 'wasserstein objective, or a per-point objective (sos, chi_sq, a noise_model) '
+                 'for a gradient fit.')
+
     def _check_config_supported(self, config):
         """Refuse a legacy (edition < 2) config before the base builds a single model --
         the cheapest gate, before the expensive network generation in ``Algorithm.__init__``
@@ -434,16 +542,48 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
 
     def _require_sensitivity_backend(self):
         """Refuse a model whose backend has no forward-sensitivity hooks."""
-        for model in self.model_list:
+        self.check_models(self.model_list, getattr(self, 'config', None))
+
+    @classmethod
+    def check_models(cls, models, config):
+        """Refuse a model, as the fit (or the fit this one refines) sets its models up, whose
+        backend has no forward-sensitivity hooks: a model ``bngl_backend = auto`` sent to
+        BNG2.pl, a RoadRunner SBML model. :meth:`Algorithm._check_refiner_against_models` asks
+        this of a refiner before the search it polishes, which hands the refiner these models;
+        asked when the refiner was built, it came after that whole search."""
+        settings = getattr(config, 'config', None) or {}
+        key = ('job_type' if settings.get('fit_type', cls.fit_type) == cls.fit_type
+               else 'refine_method')
+        from ...bngsim_model.nf_model import BngsimNfModel
+        for model in models:
+            if isinstance(model, BngsimNfModel):
+                # It inherits the sensitivity hook and has no sensitivities to give: a gradient
+                # fit, or refine, of it ended in an AttributeError after the whole search.
+                raise PybnfError(
+                    "Gradient-based fitting (%s = %s) requires forward sensitivities, and model "
+                    "'%s' is simulated network-free (NFsim or RuleMonkey), which is stochastic "
+                    "and has none." % (key, cls.fit_type, getattr(model, 'name', '?')),
+                    hint=[_FALLBACK_HINT])
             if not hasattr(model, 'enable_output_sensitivities'):
                 raise PybnfError(
-                    "Gradient-based fitting (job_type = %s) requires the bngsim "
+                    "Gradient-based fitting (%s = %s) requires the bngsim "
                     "backend's forward sensitivities, but model '%s' uses a backend "
                     "that does not provide them." % (
-                        self._fit_type_label(), getattr(model, 'name', '?')),
+                        key, cls.fit_type, getattr(model, 'name', '?')),
                     hint=["Simulate the model through bngsim (an SBML model needs "
                           "'sbml_backend = bngsim'), which provides them.",
                           _FALLBACK_HINT])
+            unsupported = _unsupported_scored_output(model, getattr(config, 'exp_data', None),
+                                                     getattr(config, 'constraints', None))
+            if unsupported is not None:
+                # The backend refuses this at the first evaluation, which under refine came
+                # only once the whole search had run.
+                raise PybnfError(
+                    "Gradient-based fitting (%s = %s) cannot differentiate the scored output "
+                    "'%s' of model '%s': it is written by %s." % (
+                        key, cls.fit_type, unsupported[0], getattr(model, 'name', '?'),
+                        unsupported[1]),
+                    hint=[_FALLBACK_HINT])
 
     def _require_differentiable_dynamics(self):
         """Refuse a discrete-event model on a build that cannot differentiate one (#461/#536).
@@ -525,31 +665,9 @@ class GradientOptimizer(ConcurrentMultiStartOptimizer):
         return getattr(self, 'fit_type', type(self).__name__)
 
     def _scored_suffixes_for_model(self, model):
-        """All output suffixes of ``model`` that contribute to the objective or constraints.
-
-        Includes both quantitative ``exp_data`` suffixes and any suffix read by a constraint
-        (the home ``base_suffix`` of a constraint set bound to ``model`` -- covering
-        constraint-only experiments -- plus any dotted ``suffix.observable`` cross-reference
-        targeting one of ``model``'s producible suffixes, #977).
-        """
-        scored = set(self.exp_data.get(model.name, {}))
-        constraints = getattr(self.config, 'constraints', None)
-        if not constraints:
-            return scored
-        producible = set(model.get_suffixes()) if hasattr(model, 'get_suffixes') else None
-        for cs in constraints:
-            if cs.base_model == model.name:
-                if producible is None or cs.base_suffix in producible:
-                    scored.add(cs.base_suffix)
-            if producible is not None:
-                for c in cs.constraints:
-                    for attr in CONSTRAINT_READ_ATTRS:
-                        q = getattr(c, attr, None)
-                        if isinstance(q, str) and '.' in q:
-                            prefix = q.split('.', 1)[0]
-                            if prefix in producible:
-                                scored.add(prefix)
-        return scored
+        """All output suffixes of ``model`` that contribute to the objective or constraints
+        (:func:`scored_suffixes`)."""
+        return scored_suffixes(model, self.exp_data, getattr(self.config, 'constraints', None))
 
     # --- gradient-path activation ------------------------------------------ #
     def _setup_gradient_path(self):

@@ -36,14 +36,15 @@ Multipliers are **not** carried between stages. Coarsening changes the constrain
 different knots, different count, different meaning -- so a multiplier estimated for a
 constraint that no longer exists is not an estimate of anything. Each stage restarts from
 ``lambda = 0`` at ``rho_0``. The auxiliary *variables* do carry over, by name
-(:meth:`~pybnf.transcription.layout.AugmentedLayout.carry_over`), which is where the
+(:meth:`~pybnf.transcription.augmented.TranscriptionProblem.carried_from`, by default
+:meth:`~pybnf.transcription.layout.AugmentedLayout.carry_over`), which is where the
 continuation information actually lives.
 """
 
 import numpy as np
 
 from .augmented import TranscriptionProblem
-from .errors import TranscriptionError
+from .errors import StageSkipped, TranscriptionError
 from .outer import AugmentedLagrangian, CertifiedBest
 
 
@@ -98,14 +99,26 @@ class StageResult:
                                                    self.outer.stop_reason)
 
 
+#: How a stage's stop reason reads in a summary, where the code is not already a phrase.
+_STOP_PHRASES = {
+    'solver_stopped': "stopped on its inner solver's own test",
+    'max_outer': 'ran out of outer iterations',
+    'penalty_ceiling': 'reached the penalty ceiling',
+    'inner_failed': 'could not be evaluated',
+}
+
+
 class HomotopyResult:
     """What a whole ladder produced."""
 
-    def __init__(self, stages, best, stop_reason, certified):
+    def __init__(self, stages, best, stop_reason, certified, skipped=()):
         self.stages = tuple(stages)
         self.best = best
         self.stop_reason = str(stop_reason)
         self.certified = bool(certified)
+        #: ``(position in the ladder, stage name, reason)`` for each stage that was skipped
+        #: because it could not be built faithfully at its seeding point (:class:`StageSkipped`).
+        self.skipped = tuple(skipped)
 
     @property
     def best_score(self):
@@ -128,14 +141,46 @@ class HomotopyResult:
         coarsening is converting the segmented stages, which is the mechanism the method
         rests on, and it shows it before the run finishes.
         """
-        return '   '.join('%s: %.6g' % (s.name, s.best_score) for s in self.stages)
+        entries = [(position, '%s: %.6g' % (s.name, s.best_score))
+                   for position, s in zip(self._positions(), self.stages)]
+        entries += [(position, '%s: skipped' % name) for position, name, _ in self.skipped]
+        return '   '.join(text for _position, text in sorted(entries))
+
+    def _positions(self):
+        """Each stage that ran's position in the ladder, counting the skipped ones."""
+        skipped = {position for position, _name, _reason in self.skipped}
+        positions, position = [], 0
+        for _stage in self.stages:
+            while position in skipped:
+                position += 1
+            positions.append(position)
+            position += 1
+        return positions
+
+    def last_stage(self):
+        """How the last stage that ran ended, as a phrase: ``'m=1 converged'``, or
+        ``'m=1 stalled at optimality 0.0281'`` -- the stage whose stop decides whether the
+        reported fit met the run's tolerance. Empty when no stage ran."""
+        if not self.stages:
+            return ''
+        outer = self.stages[-1].outer
+        if outer.converged:
+            return '%s converged' % self.stages[-1].name
+        how = _STOP_PHRASES.get(outer.stop_reason, outer.stop_reason)
+        return '%s %s at optimality %.3g' % (self.stages[-1].name, how, outer.optimality)
 
     def summary(self):
+        """One line for the run log. It names how the last stage ended, because "completed"
+        says only that every stage ran: a last stage that stopped short of the run's own
+        tolerance used to read exactly like one that converged (#913, #914)."""
         best = ('%.6g' % self.best_score) if self.best is not None else 'none'
         won = '' if self.best is None else ' (from %s #%i)' % (self.best.stage,
                                                                self.best.iteration)
-        return ('homotopy over %i stage(s), %s: best certified objective %s%s, %i evaluations%s'
-                % (len(self.stages), self.stop_reason, best, won, self.n_evaluations,
+        last = self.last_stage()
+        return ('homotopy over %i stage(s), %s%s: best certified objective %s%s, '
+                '%i evaluations%s'
+                % (len(self.stages), self.stop_reason,
+                   (', last stage %s' % last) if last else '', best, won, self.n_evaluations,
                    '' if self.certified else ' [UNCERTIFIED]'))
 
     def __repr__(self):
@@ -173,7 +218,8 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
 
     shared_best = CertifiedBest()
     results = []
-    previous_layout = None
+    skipped = []
+    previous_problem = None
     point = None
     stop_reason = 'completed'
     certified = True
@@ -183,17 +229,23 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
             stop_reason = 'stopped'
             break
 
-        problem = stage if isinstance(stage, TranscriptionProblem) else stage(reported)
+        try:
+            problem = stage if isinstance(stage, TranscriptionProblem) else stage(reported)
+        except StageSkipped as skip:
+            # This stage cannot transcribe the fit at the incoming point; the next one starts
+            # from the same point, as if this one had not moved it.
+            skipped.append((index, skip.stage, skip.reason))
+            continue
         if not isinstance(problem, TranscriptionProblem):
             raise TranscriptionError(
                 'Homotopy stage %i produced %r, not a TranscriptionProblem.'
                 % (index, type(problem).__name__))
         layout = problem.layout
 
-        if previous_layout is None:
+        if previous_problem is None:
             start = layout.initial_point(reported)
         else:
-            start = previous_layout.carry_over(point, layout)
+            start = problem.carried_from(previous_problem, point)
 
         loop = AugmentedLagrangian(problem, inner_solver, schedule=schedule,
                                    max_outer=max_outer, shared_best=shared_best,
@@ -206,14 +258,29 @@ def run_homotopy(stages, inner_solver, reported_start, schedule=None, max_outer=
         if on_stage is not None:
             on_stage(result)
 
+        if outer.stop_reason == 'stopped':
+            # The budget, or the run's own stop: the best certified iterate so far is the
+            # answer.
+            stop_reason = 'stopped'
+            break
+        if outer.stop_reason == 'inner_failed':
+            # This stage could not be evaluated where it stopped. The stages after it are other
+            # transcriptions of the same fit (a segment ladder's last has no knots at all), so
+            # the ladder goes on, as past a skipped stage: from the reported parameters of the
+            # best point this stage certified, else the point it started from, built afresh
+            # (no auxiliary variable is carried from this stage). Ending here used to report a
+            # start point as the fit when only the segmented stages could not be evaluated.
+            if outer.best is not None:
+                reported = np.asarray(outer.best.reported, dtype=float).reshape(-1)
+            previous_problem = None
+            point = None
+            continue
+
         point = outer.final_point
-        previous_layout = layout
+        previous_problem = problem
         reported = layout.reported_of(point)
 
-        if outer.stop_reason in ('stopped', 'inner_failed'):
-            # The ladder cannot continue from a point the inner solve never reached; the
-            # best certified iterate so far is still the answer.
-            stop_reason = outer.stop_reason
-            break
-
-    return HomotopyResult(results, shared_best.record, stop_reason, certified)
+    if stop_reason == 'completed' and results and results[-1].outer.stop_reason == 'inner_failed':
+        # The last stage that ran could not be evaluated where it stopped.
+        stop_reason = 'inner_failed'
+    return HomotopyResult(results, shared_best.record, stop_reason, certified, skipped=skipped)

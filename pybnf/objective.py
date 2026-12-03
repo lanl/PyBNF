@@ -174,6 +174,26 @@ class ObjectiveCalculator:
         return self.objective.evaluate_multiple(sim_data_dict, self.exp_data_dict, pset, self.constraints, show_warnings)
 
 
+def matching_row(values, target):
+    """The index of the row of ``values`` (a simulated independent variable) that ``target``
+    names, or ``None`` when no row does.
+
+    A row names ``target`` when it equals it to within numpy's default relative tolerance
+    (``np.isclose(..., atol=0)``), so a time written to six or more significant digits names
+    its row. Of several such rows, the nearest (the first of equally near ones): on a late time
+    base (t ~ 1e4 sampled every 0.1) the tolerance also covers the row before a datum's own,
+    and taking the first close row scored every datum against it.
+    Shared by the objective (:meth:`SummationObjective._sim_row_for`) and the load-time check
+    that every datum has a row (:meth:`~pybnf.config.Configuration._refuse_data_without_rows`),
+    so the two cannot disagree.
+    """
+    values = np.asarray(values, dtype=float)
+    close = np.flatnonzero(np.isclose(values, target, atol=0.))
+    if close.size == 0:
+        return None
+    return int(close[np.argmin(np.abs(values[close] - target))])
+
+
 def _refuse_unmatched_columns(exp_cols, compare_cols, available, exempt=(), indvar=None):
     """Raise :class:`DataMismatchError` naming every experimental data column the fit does not
     score, unless it is accounted for.
@@ -644,10 +664,12 @@ class SummationObjective(ObjectiveFunction):
         if np.isposinf(target):
             return sim_data.data.shape[0] - 1
         if self.rounding == 0:
-            # Find the row number of sim_data column 0 that is almost equal to exp_data[rownum, 0]
-            sim_row = np.argmax(np.isclose(sim_data[indvar], target, atol=0.))
-            # If no such row existed, sim_row comes out as 0; check for that and error if it happened
-            if sim_row == 0 and not np.isclose(sim_data[indvar][0], target, atol=0.):
+            # The row of sim_data that names the datum's independent variable (matching_row): on
+            # a late time base (t ~ 1e4 sampled every 0.1) numpy's relative tolerance also holds
+            # for the row before a datum's own, and taking the first such row scored every datum
+            # against the row before it, so every fit type reported a wrong best fit.
+            sim_row = matching_row(sim_data[indvar], target)
+            if sim_row is None:
                 raise PybnfError(f'Experimental data includes {indvar}={target}, but that {indvar} is not in the simulation output. ')
         elif self.rounding == 1:
             # Take the closest row to the exp data

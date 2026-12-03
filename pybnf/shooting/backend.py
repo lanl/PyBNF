@@ -103,6 +103,12 @@ class SegmentTrace:
             None if self.d_end_ic is None else self.d_end_ic.shape)
 
 
+#: bngsim's own defaults where nothing else is stated (``Simulator.run``): a relative tolerance
+#: of 1e-8 and an absolute tolerance whose ceiling is 1e-8.
+DEFAULT_RTOL = 1e-8
+DEFAULT_ATOL = 1e-8
+
+
 class SegmentBackend(ABC):
     """What multiple shooting needs from a simulator, and nothing else.
 
@@ -121,6 +127,14 @@ class SegmentBackend(ABC):
     #: :meth:`simulate`.
     n_simulations = 0
 
+    #: The message of the last :class:`SegmentSimulationFailed` a pass or a certification
+    #: caught from this backend, or ``None``. A failed segment is scored as a failed point and
+    #: the search backs off, so the message goes nowhere else; a run that certified no fit at
+    #: all reports it as the reason (one whose sensitivities fail at every point, for a rate
+    #: law whose derivative is infinite at a state the model reaches, used to end with
+    #: "Fitting complete" and no word of why).
+    last_failure = None
+
     def open_lanes(self, pset, n_lanes):
         """Prepare up to ``n_lanes`` independent simulation contexts at ``pset``; return how
         many are actually available (at least 1).
@@ -138,6 +152,12 @@ class SegmentBackend(ABC):
         """
         del pset, n_lanes
         return 1
+
+    def integration_tolerances(self):
+        """``(atol, rtol)`` a segment is integrated at: the largest values in force, so a
+        state's numerical error at a knot is about ``atol + rtol * |state|`` at most. bngsim's
+        defaults unless the backend knows better."""
+        return DEFAULT_ATOL, DEFAULT_RTOL
 
     @property
     @abstractmethod

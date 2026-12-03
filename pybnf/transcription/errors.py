@@ -8,6 +8,22 @@ all raise it, and a consumer catches it without importing any of them.
 from ..printing import PybnfError
 
 
+class StageSkipped(Exception):
+    """A homotopy stage that cannot be built faithfully at the point it is seeded from.
+
+    Not an error of the run: :func:`~pybnf.transcription.homotopy.run_homotopy` records the
+    stage as skipped, with :attr:`reason`, and goes on to the next one from the same point. A
+    stage that cannot transcribe the fit at one parameter point (a multiple-shooting knot that
+    cannot hold a state the trajectory reaches there) is a property of that point, and the
+    last stage of a ladder is the ordinary problem, which needs no such transcription.
+    """
+
+    def __init__(self, stage, reason):
+        super().__init__('%s: %s' % (stage, reason))
+        self.stage = str(stage)
+        self.reason = str(reason)
+
+
 class TranscriptionError(PybnfError):
     """A constrained transcription could not be built, stepped, or reconciled.
 

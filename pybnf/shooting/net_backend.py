@@ -76,7 +76,16 @@ class NetSegmentBackend(SegmentBackend):
         self.mutant = mutant
         self.suffix = str(suffix)
         self.timeout = timeout
-        self.print_functions = _flag(self.sim_params.get('print_functions', 0))
+        # Read once, as the ordinary .net path reads them, so a tolerance or an on/off
+        # setting that is not a plain number is honoured rather than dropped (print_functions
+        # =>2-1 was off here) and a bad one is refused before any segment runs (#1038).
+        from ..bngsim_model.expressions import TOLERANCE_KEYS, action_flag, action_tolerance
+        where = "Model %s, the simulate action scored as '%s'" % (
+            getattr(model, 'name', '?'), self.suffix)
+        self.print_functions = action_flag(self.sim_params.get('print_functions', 0),
+                                           'print_functions', where)
+        self._tolerances = {key: action_tolerance(self.sim_params[key], key, where)
+                            for key in TOLERANCE_KEYS if key in self.sim_params}
         self._states = tuple(model._engine_model.species_names)
         self._nominal = self._declared_state()
         self.n_simulations = 0
@@ -134,9 +143,9 @@ class NetSegmentBackend(SegmentBackend):
             prepared, engine, sim = self._context(lane)
             own_seed = self._lane_seeds.get(lane)
             self.n_simulations += 1
-        # Reset before applying a knot override so a prior segment's run() does not leave the
-        # engine flagged as carried-over when save_concentrations() snapshots the knot baseline
-        # (bngsim >= 0.18 rejects sensitivity runs from a carried-over snapshot).
+        # Back to a state no run advanced before a knot is written: see the same reset in
+        # pybnf.shooting.bngsim_backend (bngsim >= 0.17.3 refuses a sensitivity run from a knot
+        # written over an advanced state, and a save keeps that mark).
         engine.reset()
         if initial_state:
             for name, value in initial_state.items():
@@ -250,16 +259,16 @@ class NetSegmentBackend(SegmentBackend):
         self._lanes[lane] = (prepared, engine, sim)
         return self._lanes[lane]
 
+    def integration_tolerances(self):
+        """The scored action's own ``atol``/``rtol`` where it states them, else bngsim's."""
+        from .backend import DEFAULT_ATOL, DEFAULT_RTOL
+        return (float(self._tolerances.get('atol', DEFAULT_ATOL)),
+                float(self._tolerances.get('rtol', DEFAULT_RTOL)))
+
     def _run_kwargs(self):
         """The action's own tolerances and this fit's ``wall_time_sim``, as the ordinary
         net simulate path passes them."""
-        kwargs = {}
-        for key in ('atol', 'rtol'):
-            if key in self.sim_params:
-                try:
-                    kwargs[key] = float(self.sim_params[key])
-                except (TypeError, ValueError):
-                    pass
+        kwargs = dict(self._tolerances)
         try:
             timeout = float(self.timeout)
         except (TypeError, ValueError):
@@ -351,8 +360,3 @@ def _runtime():
     return rt
 
 
-def _flag(value):
-    try:
-        return bool(int(float(str(value))))
-    except (TypeError, ValueError):
-        return False

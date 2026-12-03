@@ -197,11 +197,18 @@ searched, bounded and differentiated, but never reported as fit results.
 **The score you get is an ordinary one.** Every iterate is *certified*: the auxiliary states are
 discarded, the parameters are re-simulated with ordinary single shooting, and that score is what is
 reported and ranked. A run that leaves continuity unconverged therefore scores as what it actually
-is, and the number in ``sorted_params_final.txt`` is directly comparable with any other fit's.
+is, and the number in ``sorted_params_final.txt`` is directly comparable with any other fit's. A
+segment that fails to integrate is scored as a failed point and the search backs off. A rung that
+cannot be evaluated where it stops is reported under the start's stage trace, and the next rung
+starts afresh from the best point it certified; a run in which no start evaluated its fit at any
+point ends with an error that gives the simulator's last failure, as ``job_type = gntr`` does for a
+model whose sensitivities cannot be computed. An equal-time or explicit knot within a billionth of
+the horizon of a measurement time is placed on that measurement.
 
 Beside it, ``Results/continuity_defects.txt`` records how nearly the transcription that produced
 that fit joined up: the scaled defect norm and RMS, and the largest individual defects named by
-**knot and state** (``myexp@1/2::Z_state``). The numbers are scaled by each state's own magnitude,
+**knot and state** (``myexp@1/2::Z_state``; when two models score an experiment under the same
+name, it is qualified by its model, ``model1.myexp@1/2::Z_state``). The numbers are scaled by each state's own magnitude,
 so one of them means the same thing across states spanning orders of magnitude and across models.
 A converged run usually finishes on the unsegmented rung, which has no knots at all; the file says
 so rather than being absent.
@@ -218,9 +225,33 @@ the model's **state**, so both a generated network (``.net``, via BNGL) and an S
 model with ``sbml_backend = bngsim`` are supported; a network-free (NFsim) model never
 enumerates a state and is refused. It refuses, by name and up front, a fit it
 would otherwise quietly change — a dose-response scan or pre-equilibration protocol (no time axis
-to cut, or a measured phase that already starts from a carried state), and any scored quantity that
-is a function of a whole series (an analytic per-series ``scale``, a data ``normalization``, a
-``cumulative`` column, or BPSL constraints). An analytically profiled noise scale
+to cut, or a measured phase that already starts from a carried state), a scored action that can
+stop before its horizon (``stop_if``, ``steady_state=>1``), and any scored quantity that is a
+function of a whole series (an analytic per-series ``scale``, a data ``normalization``, a
+``cumulative`` column, a ``postprocess`` script, or BPSL constraints). It also refuses
+``ind_var_rounding = 1``, whose rule (the nearest row however far) it does not apply, and an
+experiment measured only at the time its run starts, which has no time course to cut. ``ms``
+reads each datum at the time of the simulated row the objective scores it against, by the
+objective's own rule: the nearest row within numpy's relative tolerance, and the last row for a
+steady state at ``time = inf``. So its segments, its knots and its certificate read the rows
+every other fit type reads, however the data file writes a time, and a datum no row matches is
+refused as the configuration loads. On the bngsim
+SBML/Antimony path it refuses a time course with a nonzero ``t_start``, which the ordinary SBML
+path does not yet honour (#884), and a model whose ODE state holds more than its species (a
+parameter or compartment a rate rule drives) or that has events: a knot carries the species
+alone. These refusals, the action checks among them, come as the configuration loads, or, where
+they depend on the backend a model is set up on, when the search sets its models up, so under
+``refine_method = ms`` they come before the search rather than after it. A knot is stored as
+``log10(state + c)``, with ``c`` 1e-12 of that state's scale, so at the seed it holds 0 and every
+positive value exactly, in any units, but not a negative one (the search may then move a 0 within
+its box, down to ``-0.9 c``).
+A rung seeded with a state negative at a knot (beyond the integrator's own noise) is skipped, with
+the reason printed under the start's stage trace, and the ladder goes on: whether a state is
+negative depends on the point a rung is seeded from, and the last rung has no knots. Like every other fit type, ``ms`` stops once a certified fit scores below
+``min_objective``. On a ``.net`` model a
+scored ``simulate()``'s own ``t_start``, ``atol`` and ``rtol`` are honoured exactly as an ordinary
+fit honours them, and its on/off settings are read the same way. A ``column_mean`` sigma (``objective = ave_norm_sos``) is the mean of the whole
+series in every segment, as it is in the unsegmented fit. An analytically profiled noise scale
 (``noise_profiling = 1``) is fine and is the recommended pairing: it is profiled over the pooled
 data residuals, which continuity defects never enter. ``ms`` drives its own search on the master
 rather than across a cluster the way the metaheuristics do (a segment is not a parameter-set
@@ -256,12 +287,23 @@ are worth leaving alone unless you have a reason:
   measurement is evidence about a different model, which is why the default has not moved.
 * ``ms_penalty`` (default ``10``) and ``ms_penalty_growth`` (default ``5``) — the augmented
   Lagrangian's initial penalty and its growth factor, capped at ``ms_max_penalty``. Deliberately
-  **tight**: a loose start was measured both worse *and* twice as expensive, because the inner
-  solve on a nearly-unconstrained subproblem never converges and burns its whole budget.
+  **tight**. Both must exceed 1, and a value that does not is refused: the inner tolerance
+  tightens by a factor of ``1/ms_penalty`` after each accepted iteration, so at 1 it never
+  tightens and below 1 it loosens, and every rung stalls short of the optimum. Close to 1 it
+  tightens only slowly, and the segmented rungs can run out of ``ms_max_iterations`` first.
 * ``ms_feasibility_tol`` / ``ms_optimality_tol`` (both ``1e-6``) — the scaled continuity defect and
   the projected-gradient optimality a run must reach together to report convergence. The optimality
   tolerance is looser than ``gntr_grad_tol`` on purpose: it measures the *augmented* Lagrangian's
-  gradient, which carries a factor of the penalty.
+  gradient, which carries a factor of the penalty. The tolerance is absolute, so on an objective
+  of very small magnitude a segmented rung can meet it where it starts.
+* ``ms_final_grad_tol`` (default ``1e-8``, ``gntr_grad_tol``'s default) — the first-order
+  tolerance of the unsegmented last rung, which is the ordinary problem solved on ``gntr``'s own
+  step machine, so it stops where ``gntr`` would. Each start's summary line, and its row of
+  ``multistart_summary.txt``, says how that rung ended: ``converged`` when the measured
+  optimality met this tolerance, ``stopped on its inner solver's own test`` when the solver
+  stopped first (where ``gntr`` would report "Stop criterion satisfied"), or ``stalled`` /
+  ``ran out of outer iterations``, each with the optimality reached. It cannot be set below
+  ``1e-10``, the inner solver's floor.
 * ``ms_inner_iterations`` (default ``50``) — trust-region iterations per outer iteration; an
   approximate inner solve is what the method is designed around. ``ms_max_iterations`` caps outer
   iterations per rung and defaults to the global ``max_iterations``.

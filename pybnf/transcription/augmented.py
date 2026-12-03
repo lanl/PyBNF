@@ -374,6 +374,18 @@ class TranscriptionProblem(ABC):
         del reported
         return None
 
+    def carried_from(self, previous, point):
+        """``point``, where the stage before (``previous``) stopped, moved into this stage's
+        layout: one step of the homotopy.
+
+        The default is the layouts' own
+        :meth:`~pybnf.transcription.layout.AugmentedLayout.carry_over`, which copies an
+        internal block's coordinates by name. A transcription whose coordinates mean different
+        things in two of its stages translates them here first; a copied coordinate would
+        otherwise be read as a different value by the stage it lands in.
+        """
+        return previous.layout.carry_over(point, self.layout)
+
     def augmented_at(self, u, multipliers):
         """The :class:`AugmentedModel` at ``u`` -- one objective linearisation, one
         constraint linearisation, combined. The single entry point an inner optimizer's

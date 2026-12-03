@@ -1804,11 +1804,14 @@ def _one_row(data, k):
 
 
 def _from_origin(data, origin):
-    """``data`` with ``origin`` subtracted from its independent variable. The objective matches a
-    data row to a simulated row with ``np.isclose`` at its default relative tolerance, 1e-5, which
-    cannot tell a segment's two rows apart once its step is below 1e-5 of the time (row 100,000
-    of a series of step 1): it then scores the row on the segment's first row, a raw cumulative
-    value. Measured from the segment's start, the two rows are 0 and one step."""
+    """``data`` with ``origin`` subtracted from its independent variable. Written when the
+    objective matched a data row to the *first* simulated row within ``np.isclose``'s default
+    relative tolerance, 1e-5, which could not tell a segment's two rows apart once its step was
+    below 1e-5 of the time (row 100,000 of a series of step 1) and scored the row on the
+    segment's first row, a raw cumulative value. The match now takes the nearest such row
+    (:func:`~pybnf.objective.matching_row`), so this is
+    no longer needed for that; it is kept because measured from the segment's start the two
+    rows are exactly 0 and one step, with no rounding of a large time to depend on."""
     arr = np.array(data.data, dtype=float)
     arr[:, data.cols[data.indvar]] -= origin
     headers = [data.headers[i] for i in range(len(data.headers))]

@@ -38,6 +38,7 @@ from ..printing import print0, print1, print2, DataMismatchError, PybnfError
 from ..objective import (ObjectiveCalculator, likelihood_information_criteria,
                          replicated_information_criteria)
 from ..budget import format_duration
+from ..registry import FIT_TYPE_REGISTRY
 
 from abc import ABC, abstractmethod
 import logging
@@ -490,6 +491,7 @@ class Algorithm(ABC):
         # Store a list of all Model objects. Change this as needed for compatibility with other parts
         logger.debug('Initializing models')
         self.model_list = self._initialize_models()
+        self._check_refiner_against_models()
 
         self.bootstrap_number = None
         # Retry counter for the current bootstrap replicate (0 on the first attempt).
@@ -506,6 +508,23 @@ class Algorithm(ABC):
         # legacy global np.random (MT19937) is no longer used. The seed was
         # resolved + logged by pybnf._initialize_random_seed before construction.
         self._init_rng()
+
+    def _check_refiner_against_models(self):
+        """Let the ``refine_method`` that will polish this fit refuse its models now.
+
+        The refiner is built only after the search, and it is handed these models
+        (:func:`pybnf.pybnf._refine_best_fit`), so a refusal it made of them then -- a gradient
+        refiner given a model ``bngl_backend = auto`` sent to BNG2.pl, which has no forward
+        sensitivities -- cost the whole search. A fit type that has such a check declares a
+        ``check_models(models, config)`` classmethod.
+        """
+        settings = self.config.config
+        if settings.get('refine') != 1 or settings.get('refine_method') == settings.get('fit_type'):
+            return
+        entry = FIT_TYPE_REGISTRY.get(settings.get('refine_method'))
+        hook = getattr(entry.cls, 'check_models', None) if entry is not None else None
+        if hook is not None:
+            hook(self.model_list, self.config)
 
     def _init_rng(self):
         """Build this algorithm's random streams from the resolved config seed.
