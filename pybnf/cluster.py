@@ -360,10 +360,11 @@ class Cluster:
                 logger.info('Creating a local client with one single-threaded worker per available core')
             self._local_cluster = LocalCluster(**lc_kwargs)
             # The workers are running from here on. If the client cannot be made or cannot
-            # reach them, stop them before propagating, as the srun and dask ssh paths do.
-            # BaseException, not Exception: a Ctrl-C here (in a notebook, say) leaves main()
-            # with no cluster to tear down, so this is the only place the workers can be
-            # stopped (#1063 review).
+            # reach them, stop them before propagating. BaseException, not Exception: a Ctrl-C
+            # here (in a notebook, say) leaves main() with no cluster to tear down, so this is
+            # the only place the workers can be stopped. A Ctrl-C inside LocalCluster(...)
+            # itself, while it starts the workers, is not covered yet: there is no object to
+            # close (#1064).
             client = None
             try:
                 client = Client(self._local_cluster)
@@ -1347,7 +1348,8 @@ class Cluster:
         start -- ``scheduler_file`` and ``scheduler_node`` runs have no processes of their own.
 
         The processes are stopped even if closing the client fails, and that failure is then
-        raised.
+        raised -- unless stopping the processes fails too, in which case that later error is
+        the one raised, with the client's as its context.
         """
         logger.info('Closing client')
         try:
@@ -1364,9 +1366,10 @@ class Cluster:
         """
         if self._local_cluster is not None:
             # A local run's scheduler and workers (#1063). Closing the LocalCluster waits for
-            # its worker processes to exit, for at most TEARDOWN_TIMEOUT seconds, as with the
-            # processes below. Cleared first, so a second call never closes it again, even
-            # after a close that raised.
+            # its worker processes to exit, for at most TEARDOWN_TIMEOUT seconds. Unlike the
+            # processes below, a cluster that misses the timeout is not killed: dask raises
+            # TimeoutError and leaves it closing (#1064). Cleared first, so a second call
+            # never closes it again, even after a close that raised.
             local_cluster, self._local_cluster = self._local_cluster, None
             logger.info('Closing the local dask cluster')
             local_cluster.close(timeout=TEARDOWN_TIMEOUT)

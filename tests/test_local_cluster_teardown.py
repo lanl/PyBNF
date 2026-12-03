@@ -15,7 +15,8 @@ The fit is a model-free analytical objective, so the test needs neither bngsim n
 runs on every CI leg, including the bngsim-less one. psutil is not declared by PyBNF: it comes
 with ``distributed``, a hard dependency, which requires it.
 
-The tests after the first were written by the independent reviewer (#1063 review, round 1).
+The tests after the first were written by the independent reviewer (#1063 review, rounds 1
+and 2).
 """
 
 import psutil
@@ -156,9 +157,10 @@ def test_no_dask_worker_outlives_a_local_bring_up_that_real_workers_fail(
 
 def test_ctrl_c_during_local_bring_up_leaves_no_worker(tmp_path, monkeypatch, capsys,
                                                        started_clusters):
-    """Ctrl-C while the client broadcasts init_logging, the slow part of bring-up. main()
-    catches the interrupt and returns with no cluster to tear down, so the constructor has to
-    stop the workers on the way out."""
+    """Ctrl-C after the LocalCluster has started, while the client broadcasts init_logging.
+    main() catches the interrupt and returns with no cluster to tear down, so the constructor
+    has to stop the workers on the way out. (A Ctrl-C inside LocalCluster(...) itself, where
+    bring-up spends most of its time, is not covered yet: #1064.)"""
     real_client = cluster.Client
 
     class InterruptedClient(real_client):
@@ -171,4 +173,35 @@ def test_ctrl_c_during_local_bring_up_leaves_no_worker(tmp_path, monkeypatch, ca
     assert L.run_main(monkeypatch, tmp_path, tmp_path / 'fit.conf') == 1
 
     assert 'Fitting aborted.' in capsys.readouterr().out      # main() handled it and returned
+    _assert_stopped(started_clusters, 0)
+
+
+# Written by the independent reviewer (#1063 review, round 2).
+
+def test_ctrl_c_part_way_through_the_fit_leaves_no_worker(tmp_path, monkeypatch, capsys,
+                                                          started_clusters):
+    """Ctrl-C once the fit is running, which is when a user actually presses it: the workers
+    have returned results and the cluster is in main()'s hands. main() reports the abort
+    through its KeyboardInterrupt branch, not the error one, exits 1, and its ``finally``
+    still stops every worker."""
+    from pybnf.algorithms import base
+
+    real = base.Algorithm.add_to_trajectory
+    seen = []
+
+    def interrupting(self, res):
+        seen.append(res)
+        if len(seen) == 3:           # workers have computed and returned results by now
+            raise KeyboardInterrupt()
+        return real(self, res)
+
+    monkeypatch.setattr(base.Algorithm, 'add_to_trajectory', interrupting)
+    (tmp_path / 'fit.conf').write_text(CONF)
+
+    assert L.run_main(monkeypatch, tmp_path, tmp_path / 'fit.conf') == 1
+
+    assert len(seen) == 3
+    out = capsys.readouterr().out
+    assert 'Fitting aborted.' in out
+    assert 'unknown error' not in out          # the teardown did not turn it into a crash
     _assert_stopped(started_clusters, 0)

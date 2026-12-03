@@ -1421,6 +1421,44 @@ class TestTeardown:
         c.stop_own_processes()
         assert lc.close_calls == 1
 
+    # Written by the independent reviewer (#1063 review, round 2).
+
+    @pytest.mark.parametrize('launcher', ['dask ssh', 'srun'])
+    def test_a_client_that_fails_to_close_still_gets_its_launcher_stopped(self, tmp_path,
+                                                                         launcher):
+        """The siblings of the local case above. teardown's try/finally is shared by every
+        path, so a client whose close raises must not leave the dask ssh process, or the srun
+        workers, the scheduler and the scheduler file PyBNF wrote, behind either -- before
+        #1063 it left all of them. The client's error is still the one raised."""
+        client = _ClientStub()
+
+        def failing_close():
+            raise RuntimeError('close timed out')
+
+        client.close = failing_close
+        sched_file = tmp_path / 'dask_scheduler.json'
+        order = []
+        if launcher == 'dask ssh':
+            procs = {'dask ssh': _ProcStub()}
+            c = _torn_down(client=client, dask_proc=procs['dask ssh'])
+        else:
+            sched_file.write_text('{"address": "tcp://n1:8786"}')
+            procs = {'workers': _ProcStub(), 'scheduler': _ProcStub()}
+            c = _torn_down(client=client, scheduler_proc=procs['scheduler'],
+                           scheduler_file=str(sched_file))
+            c._srun_worker_procs = [procs['workers']]     # where Cluster.__init__ keeps them
+        for name, proc in procs.items():
+            real = proc.terminate
+            proc.terminate = lambda name=name, real=real: (order.append(name), real())[1]
+
+        with pytest.raises(RuntimeError, match='close timed out'):
+            c.teardown()
+
+        assert order == list(procs)            # every process, workers before the scheduler
+        assert all(p.terminated for p in procs.values())
+        assert not sched_file.exists()
+        assert c._local_cluster is None        # and no LocalCluster was invented to close
+
     def test_closes_client_and_terminates_proc(self):
         """With a live dask ssh proc, teardown closes the client and terminates
         the proc."""
