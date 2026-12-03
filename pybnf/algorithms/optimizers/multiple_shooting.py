@@ -644,10 +644,11 @@ class MultipleShootingAlgorithm(GradientOptimizer):
 
         The start time is where the scored action starts integrating from the model's own
         state, which is where segment 0 and the single-shoot certificate start. On the
-        ``.net`` path that is the action's ``t_start``, read as the ordinary path reads it;
-        it used to be taken as 0 whatever the action said, so ms integrated the declared
-        initial state over an extra ``[0, t_start]`` and fitted a different model, with no
-        message (#911).
+        ``.net`` path that is the action's first row (:func:`_net_start_and_rows`): its
+        ``t_start``, read as the ordinary path reads it, and on a ``sample_times`` grid rounded
+        as the bridge rounds it. It used to be taken as 0 whatever the action said, so ms
+        integrated the declared initial state over an extra ``[0, t_start]`` and fitted a
+        different model, with no message (#911).
         """
         timeout = self.config.config['wall_time_sim']
         if _is_sbml_path(model):
@@ -658,9 +659,9 @@ class MultipleShootingAlgorithm(GradientOptimizer):
         sim_params, mutant = self._resolve_net_action(model, suffix)
         self._require_simple_net_action(sim_params, suffix, who=who)
         self._require_fresh_net_start(model, sim_params, suffix, who=who)
-        start = _net_start_time(model, sim_params, suffix)
+        start, rows = _net_start_and_rows(model, sim_params, suffix)
         return (NetSegmentBackend(model, sim_params, mutant, suffix, timeout=timeout),
-                start, _net_rows(model, sim_params, start))
+                start, rows)
 
     def _resolve_sbml_action(self, model, suffix):
         """The ``(action, condition)`` pair whose output is scored under ``suffix``.
@@ -1043,13 +1044,15 @@ class MultipleShootingAlgorithm(GradientOptimizer):
                     sim_params, _mutant = cls._resolve_net_action(None, model, suffix)
                     cls._require_simple_net_action(None, sim_params, suffix, who=who)
                     cls._require_fresh_net_start(None, model, sim_params, suffix, who=who)
-                    start = _net_start_time(model, sim_params, suffix)
-                    # An action naming an option the bngsim bridge does not read is not run on
-                    # it: bngl_backend = auto sends it to BNG2.pl, which the fit refuses by
-                    # name when it sets its models up, and bngsim refuses it as it loads. Its
-                    # rows are the bridge's to give only once it runs there.
-                    rows = (None if unread_grid_options(sim_params)
-                            else _net_rows(model, sim_params, start))
+                    if unread_grid_options(sim_params):
+                        # An action naming an option the bngsim bridge does not read is not
+                        # run on it: bngl_backend = auto sends it to BNG2.pl, which the fit
+                        # refuses by name when it sets its models up, and bngsim refuses it as
+                        # it loads. That is why the job cannot run, whatever its data, so its
+                        # times are not checked here: a refusal of them would give the user a
+                        # reason that is not the one.
+                        continue
+                    start, rows = _net_start_and_rows(model, sim_params, suffix)
                     _check_grid(exp_data, labels[(str(model.name), str(suffix))], start,
                                 knots, rows=rows, model=model, suffix=suffix)
             elif _is_sbml_path(model):
@@ -1160,8 +1163,9 @@ class MultipleShootingAlgorithm(GradientOptimizer):
 
 
 def _net_start_time(model, sim_params, suffix):
-    """Where a scored ``.net`` ``simulate()`` starts: its ``t_start``, read as the ordinary
-    path reads it (``continue=>1`` is refused before this is asked), else 0."""
+    """A scored ``.net`` ``simulate()``'s ``t_start``, read as the ordinary path reads it
+    (``continue=>1`` is refused before this is asked), else 0. Where its run starts is its
+    first row (:func:`_net_start_and_rows`)."""
     from ...bngsim_model.expressions import _eval_numeric
     if 't_start' not in sim_params:
         return 0.0
@@ -1255,6 +1259,21 @@ def _experiment_labels(keys):
                 label) for label, found in sorted(clashes.items())),
             hint='Rename a model or an experiment so the names differ.')
     return labels
+
+
+def _net_start_and_rows(model, sim_params, suffix):
+    """``(start, rows)`` of a scored ``.net`` ``simulate()``: where the bngsim bridge starts
+    integrating it, and the times of the rows it writes (:func:`_net_rows`).
+
+    The start is the first row. On a step grid that is the action's ``t_start`` as read
+    (:func:`_net_start_time`). On a ``sample_times`` grid it is ``t_start`` to 15 significant
+    digits, where BNG2.pl hands it to run_network and the bridge starts its run
+    (:func:`~pybnf.bngsim_model.grid.sample_time_rows`). Segment 0 started at the unrounded
+    ``t_start`` instead, a rounding error off the first row: for ``t_start=>1/3`` a datum at
+    the start was refused as outside the horizon, and for ``t_start=>8/9`` segment 0 had an
+    output a rounding error after its start, which the integrator refused at every point."""
+    rows = _net_rows(model, sim_params, _net_start_time(model, sim_params, suffix))
+    return float(rows[0]), rows
 
 
 def _net_rows(model, sim_params, start):
