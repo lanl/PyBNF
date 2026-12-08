@@ -1375,6 +1375,22 @@ def _refuse_wash_re_pins(pdr_experiments, conditions, surrogate):
 # default ``rtol``. Two distinct doses this close can be scored against one simulation.
 _FITTER_DOSE_RTOL = 1e-5
 
+# Two doses at most this many representable doubles apart are one number written by two
+# floating-point computations: 0.1 + 0.2 is 0.30000000000000004, one unit in the last place above
+# 0.3, and each further rounded operation can add half a unit. The fitter scans both and the
+# export simulates both. For a model continuous in the dose the two simulations differ by far less
+# than any integrator tolerance, so whichever one a measurement is paired with, its score is the
+# same (#963).
+_SAME_DOSE_ULPS = 4
+
+
+def _same_number_written_twice(low, high):
+    """Whether ``high`` is at most :data:`_SAME_DOSE_ULPS` representable doubles above ``low``."""
+    reach = low
+    for _ in range(_SAME_DOSE_ULPS):
+        reach = float(np.nextafter(reach, np.inf))
+    return high <= reach
+
 
 def _dose_axis(exp):
     """The exported dose axis of a parameter_scan experiment: the sorted union of every
@@ -1391,7 +1407,10 @@ def _dose_axis(exp):
     score correctly either: a replicate with no swept-parameter column (its doses stack as NaN); a
     non-finite dose; and two distinct doses within the fitter's dose-matching tolerance
     (:data:`_FITTER_DOSE_RTOL`), which the fitter may score against a single simulation while PEtab
-    would simulate each separately.
+    would simulate each separately. Two doses a few units in the last place apart
+    (:func:`_same_number_written_twice`) are not refused: they stay on the axis as two
+    experiments, as the fitter scans both; for a model continuous in the dose, their simulations
+    agree to rounding (#963).
     """
     swept = _swept_param(exp)
     first_file = {}
@@ -1412,7 +1431,8 @@ def _dose_axis(exp):
             first_file.setdefault(dose, data_file)
     axis = sorted(first_file)
     for low, high in zip(axis, axis[1:]):
-        if np.isclose(low, high, rtol=_FITTER_DOSE_RTOL, atol=0.0):
+        if (np.isclose(low, high, rtol=_FITTER_DOSE_RTOL, atol=0.0)
+                and not _same_number_written_twice(low, high)):
             raise PybnfError(
                 f"Experiment '{exp['name']}' has two distinct doses {swept} = {low!r} (in "
                 f"'{first_file[low]}') and {swept} = {high!r} (in '{first_file[high]}') that "
