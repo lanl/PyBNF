@@ -42,8 +42,8 @@ def _first_step_below(c, kdeg=0.1, step=1.0):
     crossing = math.log(1000.0 / c) / kdeg
     first = math.ceil(crossing / step) * step
     # run_network asks the condition of CVODE's internal state, which can be past the output
-    # time it is writing, so where the crossing is early in a step BNG2.pl can stop a row
-    # before the first one the condition holds at (``Atot<520``, crossing at 6.54, stops at 6;
+    # time it is writing, so where the crossing is early in a step BNG2.pl can stop a row or
+    # more before the first one the condition holds at (``Atot<520``, crossing at 6.54, stops at 6;
     # BngsimModel._settle_after_run). The bridge does not follow that, so these cases keep the
     # crossing late in its step, where BNG2.pl and the closed form agree.
     assert first - crossing < 0.3 * step, 'crossing too early in its step for BNG2.pl'

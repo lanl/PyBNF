@@ -446,14 +446,17 @@ def _stop_condition_at_output_steps(condition):
     comparison by ``!=`` is asked at the output steps alone and gives a truth value, which
     every bngsim reads as itself, so the handed form stops the run at the first output step at
     which run_network reads the condition as met, wherever numpy can evaluate the condition.
-    (run_network can stop a row before that one: :meth:`BngsimModel._settle_after_run`.) The
+    (run_network can stop rows before that one: :meth:`BngsimModel._settle_after_run`.) The
     result's label keeps the condition as written; bngsim's own warnings and errors quote the
-    handed form. A condition that is not Python is handed over as written, for bngsim to
-    refuse, so that the parentheses cannot make it read as something else.
+    handed form. A condition that is not Python, or that holds a tuple (``()``, whose
+    ``(()) != 0`` is True), is handed over as written, for bngsim to refuse, so that the
+    parentheses cannot make it read as something else.
     """
     try:
-        ast.parse(condition, mode='eval')
+        tree = ast.parse(condition, mode='eval')
     except SyntaxError:
+        return condition
+    if any(isinstance(node, ast.Tuple) for node in ast.walk(tree)):
         return condition
     return '(%s) != 0' % condition
 
@@ -1995,13 +1998,16 @@ class BngsimModel(NetModel):
           only after integrating the whole interval, so it leaves the model at ``t_end``.
           Every species is put back at the cut row
           (``Result.species`` holds every species of a network model,
-          :meth:`_put_back_stop_row`) and the clock at its time. run_network can stop one
-          row earlier, on a regular grid too: it checks the condition against CVODE's internal
-          state, which can be past the output time it writes. From A = 1000 at kdeg = 0.1 with
+          :meth:`_put_back_stop_row`) and the clock at its time. run_network can stop one or
+          more rows earlier, on a regular grid too: it checks the condition against CVODE's
+          internal state, which can be past the output time it writes by up to one of CVODE's
+          own steps (lanl/PyBNF#1080). From A = 1000 at kdeg = 0.1 with ``t_end=>20`` and
           ``n_steps=>20``, ``Atot<520`` first holds at t = 6.54 and BNG2.pl's last row is t = 6,
           where the bridge's is 7; ``Atot<500`` first holds at 6.93 and both stop at 7. With
-          ``sample_times=>[0.5,3.3,6.9,7.25,20]`` and a crossing at 6.93, BNG2.pl stops at 6.9
-          where the bridge stops at 7.25. That depends on CVODE's steps and is not emulated. A
+          ``n_steps=>200`` BNG2.pl stops ``Atot<500`` at 6.6, four rows before the bridge's 7.
+          With ``sample_times=>[0.5,3.3,6.9,7.25,20]`` and a crossing at 6.93, BNG2.pl stops at
+          6.9 where the bridge stops at 7.25. That depends on CVODE's steps and is not
+          emulated. A
           stochastic method's ``stop_if`` never reaches here: BNG2.pl stops it between output
           times, and the bridge does not run it (grid.UNREAD_GRID_OPTIONS).
         * ``steady_state``: bngsim stops the run at steady state and holds that state; the

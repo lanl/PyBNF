@@ -7,9 +7,9 @@ bngsim 0.19 also ends an ODE run where a condition of the form ``lhs < rhs`` (``
 (lanl/bngsim#1509). The bridge hands bngsim the condition written as ``(condition) != 0``,
 which bngsim asks at the output steps alone (``_stop_condition_at_output_steps``).
 
-run_network itself can stop one output step earlier, where CVODE's internal state is already
-past the crossing (``BngsimModel._settle_after_run``); every crossing run here falls late in
-its step, where it does not.
+run_network itself can stop one or more output steps earlier, where CVODE's internal state is
+already past the crossing (``BngsimModel._settle_after_run``, lanl/PyBNF#1080); every crossing
+run here falls late in a step of 1, where it does not.
 
 The oracles are BNG2.pl's own rows for the same action, and the closed form of the model:
 A() -> B() at kdeg = 0.1 from A = 1000, so A(t) = 1000 exp(-0.1 t) and B = 1000 - A.
@@ -63,6 +63,14 @@ def test_the_condition_bngsim_is_handed_holds_where_run_network_reads_it_as_met(
 def test_a_condition_that_is_not_python_is_handed_over_as_written():
     """bngsim refuses it with its own message; the bridge does not hide it."""
     assert _stop_condition_at_output_steps('Atot <> 5') == 'Atot <> 5'
+
+
+@pytest.mark.parametrize('condition', ['()', '()*2', '()+()', '(Atot<500)+()'])
+def test_a_condition_that_holds_a_tuple_is_handed_over_as_written(condition):
+    """``()`` is made of tokens the bridge accepts, and Python reads it as the empty tuple;
+    ``(()) != 0`` is True, so wrapped it would stop the run at its first row. bngsim refuses a
+    tuple, as BNG2.pl refuses ``()``."""
+    assert _stop_condition_at_output_steps(condition) == condition
 
 
 # Each: (id, condition, options, BNG2.pl's output times), with the closed form's reason.
