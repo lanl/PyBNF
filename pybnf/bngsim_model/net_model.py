@@ -433,6 +433,13 @@ def _stop_condition_problem(condition, observables):
     return None
 
 
+#: What :func:`_stop_condition_at_output_steps` rewrites: arithmetic and comparisons over names,
+#: with each constant a real number (checked apart, as ``ast.Constant`` also holds ``None``,
+#: ``True`` and ``1j``).
+_REAL_ARITHMETIC = (ast.Expression, ast.Compare, ast.BinOp, ast.UnaryOp, ast.Name,
+                    ast.expr_context, ast.operator, ast.cmpop, ast.USub, ast.UAdd)
+
+
 def _stop_condition_at_output_steps(condition):
     """``condition`` written as ``(condition) != 0``, which bngsim asks at the output steps alone
     and reads as run_network reads the condition.
@@ -448,16 +455,26 @@ def _stop_condition_at_output_steps(condition):
     which run_network reads the condition as met, wherever numpy can evaluate the condition.
     (run_network can stop rows before that one: :meth:`BngsimModel._settle_after_run`.) The
     result's label keeps the condition as written; bngsim's own warnings and errors quote the
-    handed form. A condition that is not Python, or that holds a tuple (``()``, whose
-    ``(()) != 0`` is True), is handed over as written, for bngsim to refuse, so that the
-    parentheses cannot make it read as something else.
+    handed form.
+
+    Only arithmetic and comparisons over names and real numbers are rewritten. Any other
+    condition is handed over as written, as on main: one that is not Python, and one that
+    holds a tuple (``()``), ``None``, a complex or boolean constant (``1j`` with an observable
+    named ``j``), a call or ``not``. Each of these reads as something else once wrapped:
+    ``(()) != 0`` and ``(None) != 0`` are True, where bngsim 0.18 and later refuse a value
+    that is not a truth value or a real number.
     """
     try:
         tree = ast.parse(condition, mode='eval')
     except SyntaxError:
         return condition
-    if any(isinstance(node, ast.Tuple) for node in ast.walk(tree)):
-        return condition
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            real = isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+        else:
+            real = isinstance(node, _REAL_ARITHMETIC)
+        if not real:
+            return condition
     return '(%s) != 0' % condition
 
 
