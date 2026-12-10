@@ -196,9 +196,9 @@ following all survive an import and an export:
   ``nominalValue`` outside the row's own ``lowerBound``/``upperBound`` is a configuration
   error rather than a silently relocated start. The export writes the same fact back: a
   ``start_point`` line becomes that parameter's ``nominalValue``, and a parameter with no
-  declared start writes an empty cell (the column is omitted entirely when the job
-  declares no start at all). An out-of-box ``start_point``, which PEtab has no way to
-  state, is refused at export rather than written as a bound. A fixed
+  declared start writes an empty cell. The column is written even when the job declares
+  no start at all, because PEtab 2.0 requires it. An out-of-box ``start_point``, which
+  PEtab has no way to state, is refused at export rather than written as a bound. A fixed
   (``estimate = false``) model parameter comes in as its value in the imported model copy
   and goes back out in the model, not as a table row (see
   :ref:`petab_fixed_parameters`).

@@ -75,8 +75,8 @@ model_files:
 """
 
 _PARAMETERS = (
-    "parameterId\testimate\tlowerBound\tupperBound\n"
-    "k\ttrue\t0.01\t5\n"
+    "parameterId\testimate\tlowerBound\tupperBound\tnominalValue\n"
+    "k\ttrue\t0.01\t5\t\n"
 )
 
 _OBSERVABLES = (
@@ -124,7 +124,8 @@ def _undefined_observable(files):
 
 def _observable_shadows_entity(files):
     # The observable id collides with the model's own observable `Obs_A`
-    # -> CheckObservablesDoNotShadowModelEntities.
+    # -> CheckObservablesDoNotShadowModelEntities (CheckGloballyUniqueIds from
+    # libpetab-python 0.11.0).
     files['observables.tsv'] = files['observables.tsv'].replace('obs_A', 'Obs_A')
     files['measurements.tsv'] = files['measurements.tsv'].replace('obs_A', 'Obs_A')
 
@@ -162,8 +163,8 @@ def _bad_prior(files):
     # `normal` is a valid prior distribution, but it needs TWO parameters
     # (mean, sd); here only one is given -> CheckPriorDistribution.
     files['parameters.tsv'] = (
-        "parameterId\testimate\tlowerBound\tupperBound\tpriorDistribution\tpriorParameters\n"
-        "k\ttrue\t0.01\t5\tnormal\t0\n")
+        "parameterId\testimate\tlowerBound\tupperBound\tnominalValue\tpriorDistribution\tpriorParameters\n"
+        "k\ttrue\t0.01\t5\t\tnormal\t0\n")
 
 
 def _unknown_prior_distribution(files):
@@ -172,8 +173,8 @@ def _unknown_prior_distribution(files):
     # LOADED (Problem.from_yaml raises) -- before lint even runs. That early,
     # structural rejection is itself the validator doing its job.
     files['parameters.tsv'] = (
-        "parameterId\testimate\tlowerBound\tupperBound\tpriorDistribution\tpriorParameters\n"
-        "k\ttrue\t0.01\t5\tbogus_dist\t0;1\n")
+        "parameterId\testimate\tlowerBound\tupperBound\tnominalValue\tpriorDistribution\tpriorParameters\n"
+        "k\ttrue\t0.01\t5\t\tbogus_dist\t0;1\n")
 
 
 def _malformed_bngl(files):
@@ -210,7 +211,7 @@ def _model_entity_as_parameter(files):
     # Table. (A model entity is never a valid parameter row, so this necessarily
     # also trips CheckAllParametersPresentInParameterTable; the test asserts the
     # target task is AMONG those that flagged.)
-    files['parameters.tsv'] = files['parameters.tsv'] + 'Obs_A\ttrue\t0.01\t5\n'
+    files['parameters.tsv'] = files['parameters.tsv'] + 'Obs_A\ttrue\t0.01\t5\t\n'
 
 
 def _measurement_bad_model_id(files):

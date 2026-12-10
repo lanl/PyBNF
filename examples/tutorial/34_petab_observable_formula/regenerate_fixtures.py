@@ -104,9 +104,9 @@ def main():
             MeasurementModel(oid, formula, allowed).materialize(raw, consts), dtype=float)
 
     (_HERE / 'parameters.tsv').write_text(
-        'parameterId\testimate\tlowerBound\tupperBound\n'
-        'k1\ttrue\t0.05\t5\n'
-        'k2\ttrue\t0.05\t5\n')
+        'parameterId\testimate\tlowerBound\tupperBound\tnominalValue\n'
+        'k1\ttrue\t0.05\t5\t\n'
+        'k2\ttrue\t0.05\t5\t\n')
     (_HERE / 'observables.tsv').write_text(
         'observableId\tobservableFormula\tnoiseFormula\tnoiseDistribution\n'
         + ''.join(f'{oid}\t{f}\t1\tnormal\n' for oid, f in OBSERVABLES.items()))
@@ -114,7 +114,7 @@ def main():
                    for i, t in enumerate(GRID) for oid in OBSERVABLES)
     (_HERE / 'measurements.tsv').write_text(
         'observableId\texperimentId\ttime\tmeasurement\n' + rows)
-    (_HERE / 'conditions.tsv').write_text('conditionId\n')
+    (_HERE / 'conditions.tsv').write_text('conditionId\ttargetId\ttargetValue\n')
     (_HERE / 'experiments.tsv').write_text('experimentId\ttime\tconditionId\n')
     (_HERE / 'problem.yaml').write_text(_YAML)
     print(f'wrote PEtab v2 problem [{len(GRID)} pts, obs {tuple(OBSERVABLES)}]')

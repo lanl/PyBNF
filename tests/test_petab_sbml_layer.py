@@ -96,8 +96,8 @@ def _write_sbml_petab_problem(prob):
     prob.mkdir(parents=True, exist_ok=True)
     (prob / 'model.xml').write_text(DECAY_SBML)
     (prob / 'parameters.tsv').write_text(
-        'parameterId\testimate\tlowerBound\tupperBound\n'
-        'k1\ttrue\t0.01\t10\n')
+        'parameterId\testimate\tlowerBound\tupperBound\tnominalValue\n'
+        'k1\ttrue\t0.01\t10\t\n')
     (prob / 'observables.tsv').write_text(
         'observableId\tobservableFormula\tnoiseFormula\tnoiseDistribution\n'
         f'obs_ratio\t{OBS_FORMULA}\t1\tnormal\n')
@@ -105,7 +105,7 @@ def _write_sbml_petab_problem(prob):
     rows = ''.join(f'obs_ratio\texp1\t{t}\t{_analytic(t)}\n' for t in times)
     (prob / 'measurements.tsv').write_text(
         'observableId\texperimentId\ttime\tmeasurement\n' + rows)
-    (prob / 'conditions.tsv').write_text('conditionId\n')
+    (prob / 'conditions.tsv').write_text('conditionId\ttargetId\ttargetValue\n')
     (prob / 'experiments.tsv').write_text('experimentId\ttime\tconditionId\n')
     (prob / 'problem.yaml').write_text(textwrap.dedent("""\
         format_version: 2.0.0

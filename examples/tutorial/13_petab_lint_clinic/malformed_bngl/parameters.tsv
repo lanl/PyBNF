@@ -1,2 +1,2 @@
-parameterId	estimate	lowerBound	upperBound
-k	true	0.01	5
+parameterId	estimate	lowerBound	upperBound	nominalValue
+k	true	0.01	5	
