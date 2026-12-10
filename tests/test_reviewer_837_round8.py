@@ -231,7 +231,7 @@ def test_reviewer8_837_a_backup_model_is_refused_by_every_rule_a_load_applies(
     with pytest.raises(pset.PybnfError, match=message) as refused:
         _backup_model(path, {'k': 0.2}, actions, initial_file=accepted,
                       integrator='gillespie' if how == 'gillespie' else 'cvode')
-    assert 'start a new fit' in refused.value.message
+    assert 'needs a new fit' in refused.value.message  # eighth commit's wording
     # A load of the same file with the same settings is refused with the same message.
     with pytest.raises(pset.PybnfError, match=message):
         pset.SbmlModelNoTimeout(os.path.basename(path), path, pset=_pset({'k': 0.2}),

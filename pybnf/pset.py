@@ -2018,9 +2018,10 @@ class SbmlModelNoTimeout(Model):
                 self._refuse_events(starters, delayed)
             except PybnfError as refusal:
                 raise PybnfError(refusal.log_message, hint=refusal.hints + [
-                    'This model comes from a saved fit, which keeps the settings it started '
-                    'with: changing the configuration file does not change them, so start a '
-                    'new fit.']) from None
+                    'This model comes from a saved fit, which keeps the settings of the '
+                    'configuration file it started with: editing that file does not change '
+                    'them, so a remedy that changes a setting needs a new fit. An edit to the '
+                    'model file does take effect when the fit resumes.']) from None
             self._delayed_events = tuple(delayed)
 
     def copy_with_param_set(self, pset):
@@ -2157,10 +2158,11 @@ class SbmlModelNoTimeout(Model):
     def _delayed_event_names(self):
         """The events of the model that have an execution delay (as
         :func:`_events_that_can_start_a_delay_at_time_zero` counts one), read when the model
-        loads. A model pickled before this attribute existed (a fit resumed from an older
-        backup) reads them from a fresh build of the same file, and is checked then as a load
-        checks it (:meth:`_refuse_events`), so a model this backend now refuses raises before
-        its first run."""
+        loads, or, for a model pickled before this attribute existed (a fit resumed from an
+        older backup), when it is unpickled (:meth:`__setstate__`). Only if the file could not
+        be loaded then are they read here, from a fresh build of the same file, and the model
+        checked as a load checks it (:meth:`_refuse_events`), so a model this backend now
+        refuses raises before its first run."""
         delayed = getattr(self, '_delayed_events', None)
         if delayed is None:
             starters, found = _events_that_can_start_a_delay_at_time_zero(
@@ -2278,8 +2280,10 @@ class SbmlModelNoTimeout(Model):
         runner.resetAll()
 
     def _species_sized_by_assignment(self):
-        """:func:`_species_in_assigned_compartments` of my model, read when it loaded; a model
-        pickled before this attribute existed reads it from a fresh build."""
+        """:func:`_species_in_assigned_compartments` of my model, read when it loaded or, for a
+        model pickled before this attribute existed, when it was unpickled
+        (:meth:`__setstate__`); read here from a fresh build only if the file could not be
+        loaded then."""
         sized = getattr(self, '_sized_species', None)
         if sized is None:
             sized = _species_in_assigned_compartments(self._build_runner())
@@ -2295,8 +2299,9 @@ class SbmlModelNoTimeout(Model):
     def _initial_assignment_targets(self):
         """The ids an initialAssignment in the model file defines.
 
-        Read when the model loads; a model pickled before this attribute existed reads
-        them from a fresh build of the same file."""
+        Read when the model loads or, for a model pickled before this attribute existed, when
+        it is unpickled (:meth:`__setstate__`); read here from a fresh build of the same file
+        only if the file could not be loaded then."""
         targets = getattr(self, '_initial_assignment_ids', None)
         if targets is None:
             targets = frozenset(self._build_runner().getInitialAssignmentIds())

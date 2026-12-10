@@ -138,11 +138,14 @@ fitted floating species back to the file's value, which breaks #924's species pa
    courses, against 0.13 to 0.14 ms on main. A model without a delayed event keeps the cached
    runner. The delayed events are recorded at load. A model pickled before they were (a fit
    resumed from an older backup) gets them, with the other records a load makes, from one
-   fresh build while it is unpickled (`__setstate__`), so the copies each evaluation makes
+   fresh build while it is unpickled (`__setstate__`; a backup holds each model twice, so
+   two builds a model when it loads), so the copies each evaluation makes
    inherit them, and it is checked then as a load checks it: a model this backend now
    refuses stops the resumed fit while its backup loads, before any simulation, with or
-   without `wall_time_sim`, and the message adds that a saved fit keeps the settings it
-   started with, so the remedy is a new fit. Under the Euler and Gillespie integrators a fresh runner does not help:
+   without `wall_time_sim`, and the message adds that a saved fit keeps the settings of the
+   configuration file it started with, so a remedy that changes a setting needs a new fit,
+   while an edit to the model file takes effect when the fit resumes, because the model is
+   built from its file as it is unpickled. Under the Euler and Gillespie integrators a fresh runner does not help:
    RoadRunner then fires an event whose trigger has `initialValue="true"` and is true at
    t = 0 on a freshly built runner, with or without a delay, so a delayed event of that kind
    would be wrong in every run (on main, in the first run on each built runner), and on a
@@ -272,6 +275,12 @@ left for an issue of its own.
 - **With the RK4 integrator, no event fires**, with or without a delay, on 2.7.0, 2.10.0 and
   2.12.0, on lanl main too. A delayed event therefore cannot be left pending under RK4, and
   decision 7 does not refuse it.
+- **A model file edited between saving a fit and resuming it**: a model pickled with its
+  records keeps them, so if its file gains a delayed event after the fit was saved, the
+  resumed fit reuses the cached runner and a delayed event left pending by one run fires in
+  the next (2.7.0, 2.10.0 and 2.12.0), as it does on lanl main for any model with one. A
+  model pickled before the records existed reads them from its file as it is unpickled and
+  is right.
 
 ## Alternatives rejected
 
