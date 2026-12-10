@@ -4850,17 +4850,22 @@ class TestBnglGrammarHardening:
         assert ent.molecule_type_names == frozenset({'Counter'})
         assert ent.seed_species == frozenset({'Counter()'})
 
-    def test_bnglmodel_state_variable_ignores_the_clamp(self):
-        # The whole point at the ABC seam: a clamped seed species is still a state
-        # variable under its bare id (is_state_variable drives CheckModel's species
-        # cross-checks in petablint).
-        pytest.importorskip('petab')
-        from petab.v1.models.bngl_model import BnglModel, parse_bngl
-        model = BnglModel(
-            parse_bngl('begin seed species\n $A() 100\nend seed species\n'),
-            model_id='m')
-        assert model.is_state_variable('A()')
-        assert not model.is_state_variable('$A()')
+    def test_bnglmodel_names_a_clamped_species_once(self, tmp_path):
+        # A clamped seed species is written $A() in the network file, and that is the name the
+        # exporter's mapping table uses (PEtab v2 requires the network's names). libpetab
+        # releases that read the model text drop the $; from PEtab-dev/libpetab-python#663 on,
+        # BnglModel reads the model through BNG2.pl and keeps it, as the network does. Either
+        # way the species is a state variable under exactly one of the two names.
+        bngl_model = pytest.importorskip('petab.v2.models.bngl_model')
+        path = tmp_path / 'clamp.bngl'
+        path.write_text('begin model\nbegin molecule types\n A()\nend molecule types\n'
+                        'begin seed species\n $A() 100\nend seed species\nend model\n')
+        model = bngl_model.BnglModel.from_file(path, model_id='m')
+        if hasattr(bngl_model, 'BngError'):   # reads the model through BNG2.pl (#663)
+            _bng2_or_skip()
+            assert model.is_state_variable('$A()') and not model.is_state_variable('A()')
+        else:
+            assert model.is_state_variable('A()') and not model.is_state_variable('$A()')
 
 
 # ---------------------------------------------------------------------------
@@ -4878,7 +4883,7 @@ class TestNativeBnglModel:
         # petab's BnglModel parsed from the exported (cleaned, numeric-nominal) demo
         # model -- the same file Problem.from_yaml loads.
         pytest.importorskip('petab')
-        from petab.v1.models.bngl_model import BnglModel
+        from petab.v2.models.bngl_model import BnglModel
         from pybnf.petab.export import export_job
         out = tmp_path / 'p'
         export_job(DEMO_CONF, out)
@@ -4889,7 +4894,7 @@ class TestNativeBnglModel:
         # to fail, the installed petab predates the native loader and every
         # `language: bngl` oracle in this file would raise "Unknown model format".
         pytest.importorskip('petab')
-        import petab.v1.models as models
+        import petab.v2.models as models
         assert 'bngl' in models.known_model_types
 
     def test_parameter_ids_and_values(self, model):
@@ -4920,7 +4925,7 @@ class TestNativeBnglModel:
         # version is a range that CI re-resolves on every run, so this test is the
         # only thing that would notice petab starting to report a value.
         pytest.importorskip('petab')
-        from petab.v1.models.bngl_model import BnglModel
+        from petab.v2.models.bngl_model import BnglModel
         model_file = tmp_path / 'derived.bngl'
         model_file.write_text(
             'begin model\n'

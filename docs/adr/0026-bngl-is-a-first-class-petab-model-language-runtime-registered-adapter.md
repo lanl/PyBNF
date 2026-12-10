@@ -303,6 +303,9 @@ evaluate an expression-valued parameter (`get_parameter_value` raises `NotImplem
 `get_free_parameter_ids_with_values` skips it), which is the pre-#666 behaviour on the
 petab-side validation path. That is not a regression of this change, since the no-op already
 routed 0.9.0 users to the native class, but it is the next upstream port, and the evaluator is
-kept as its staging copy. `TestNativeBnglModel` in `tests/test_petab_export.py` pins the ABC
+kept as its staging copy. (Update, 2026-12-10: the port will not happen. libpetab's maintainers
+decided that libpetab should not evaluate BNGL at all, and libpetab is moving to reading models
+through BNG2.pl, PEtab-dev/libpetab-python#517 and #663; #681 and #796 were closed. The evaluator
+lives on as `pybnf._bngl_expr`, used by the bngsim backend since #1051.) `TestNativeBnglModel` in `tests/test_petab_export.py` pins the ABC
 seam the exporter relies on against petab's class and asserts the native loader is present, in
 place of the retired adapter unit tests and the CI leg's assert step.
