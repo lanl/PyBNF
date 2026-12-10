@@ -9,11 +9,11 @@ these closed forms by about 1e-5 relative; the defects these tests catch are off
 percent or more). The Euler check is on a quantity that is linear in time, for which any
 fixed-step explicit scheme is exact, so it uses the same tolerance.
 
-The last two tests are marked ``xfail`` (not strict, because which runs the defect hits
-differs from process to process): they state what the backend should do with a delayed event
-whose trigger is already true at t = 0, and fail on 5bf36b11 (review finding 1). When that
-case is fixed they pass and the marks must go; if the case is refused at load instead,
-replace them with a test of the refusal.
+The review ended with two ``xfail`` tests of a delayed event whose trigger is already true at
+t = 0 (review finding 1), which failed on 5bf36b11, and asked that they be replaced with a
+test of the refusal if the case were refused at load. It is: the tests at the end of this file
+check the refusal, the events it leaves alone, and the bngsim backend it points to. They were
+added after the review, by the author of the change.
 
 One Euler test ended in a segmentation fault on RoadRunner 2.7.0 and 2.10.0 at 5bf36b11
 (review finding 2) and was skipped below 2.12. The fix that followed the review selects the
@@ -370,9 +370,8 @@ def test_reviewer4_837_a_failed_simulation_leaves_nothing_for_the_next_evaluatio
 #          = (S0 + add)*exp(-k (t - 2))      t >= 2
 # compared at t = 0, 1, 3, 4, 5, 6 (not at the instant of the event).
 #
-# ADR-0154 lists this under "Not fixed here" as wrong before and after the change. Measured
-# through PyBNF: 60 evaluations in one process with fitted k, add and S, actions t then u, and
-# the condition add*2 (runs t, u, t_m, u_m), four processes for each RoadRunner version:
+# Measured through PyBNF: 60 evaluations in one process with fitted k, add and S, actions t then
+# u, and the condition add*2 (runs t, u, t_m, u_m), four processes for each RoadRunner version:
 #   lanl main 6b39e0b6:  u, t_m and u_m right in every run on 2.7.0, 2.10.0 and 2.12.0 (0 wrong
 #                        of 2,160). The first action t: on 2.7.0 and 2.10.0 right in all 60
 #                        evaluations in two processes and wrong in all 60 in the other two; on
@@ -382,7 +381,9 @@ def test_reviewer4_837_a_failed_simulation_leaves_nothing_for_the_next_evaluatio
 #                        each of t, u, t_m, u_m wrong in 27 to 43 of 60.
 # A wrong run fires the event with the file's values, or with the values before the condition.
 # Which runs are wrong differs from process to process (RoadRunner alone is as erratic after
-# resetToOrigin(), a write and resetAll()), so neither xfail below is strict.
+# resetToOrigin(), a write and resetAll()). RoadRunner has no call that clears a pending event,
+# so the RoadRunner backend now refuses such a model at load (the tests below were the review's
+# two xfail tests of the run, replaced as this file's docstring asked).
 DELAYED_EVENT = _sbml(
     [_species('S', 1)], [('k', _K, 'true'), ('add', 1, 'true'), ('kk', 1, 'true')], _DECAY,
     events=[_event(_apply('gt', 'kk', _cn(0)), 'S', _apply('plus', 'S', 'add'),
@@ -397,41 +398,117 @@ def _delayed(s0, add, k):
     return np.where(t < 2, s0 * np.exp(-k * t), (s0 + add) * np.exp(-k * (t - 2)))
 
 
-def _delayed_runs(path, folder):
+def _delayed_runs(path, folder, cls=pset.SbmlModelNoTimeout, **keys):
     actions = (_time_course('t'), _time_course('u'))
     mutants = (_mutant('_m', ('add', '*', 2.0)),)
     for k, add, s0 in _DELAYED_EVALUATIONS:
-        result = _model(path, {'k': k, 'add': add, 'S': s0}, actions, mutants).execute(
-            folder, 'x', 100)
+        result = _model(path, {'k': k, 'add': add, 'S': s0}, actions, mutants, cls=cls,
+                        **keys).execute(folder, 'x', 100)
         yield result, s0, add, k
 
 
-# Passes on lanl main 6b39e0b6 (RoadRunner 2.7.0, 2.10.0 and 2.12.0) and fails on 5bf36b11
-# in every process the review ran (ten in all). With 24 evaluations and 72 runs checked, a
-# pass by chance on 2.12.0 would need 72 runs right at a frequency of about 0.4 each.
-@pytest.mark.xfail(strict=False,
-                   reason='review finding 1 (regression): a delayed event whose trigger is true '
-                          'at t = 0 fires with the file\'s values, or the values before the '
-                          'condition, in the second action of an evaluation and in condition '
-                          'runs, which lanl main 6b39e0b6 gets right')
-def test_reviewer4_837_a_delayed_event_triggered_at_time_zero_in_later_actions_and_conditions(
-        write_model, tmp_path):
+@pytest.mark.parametrize('cls', [pset.SbmlModelNoTimeout, pset.SbmlModel])
+def test_the_roadrunner_backend_refuses_a_delayed_event_that_can_fire_at_time_zero(
+        write_model, cls):
     path = write_model('delayed_event', DELAYED_EVENT)
+    with pytest.raises(pset.PybnfError, match=r'delayed_event\.xml has events with an execution '
+                       r'delay and a trigger whose initialValue is false: ev\.') as refused:
+        _model(path, {'k': 0.3, 'add': 5.0, 'S': 3.0}, (_time_course('t'),), cls=cls)
+    assert "sbml_backend = bngsim" in refused.value.message
+    assert 'initialValue="true"' in refused.value.message
+
+
+# The refusal names every such event, and only those: ev2 has no delay and ev3 has
+# initialValue="true", so neither can fire from a value RoadRunner kept.
+def test_the_refusal_names_each_delayed_event_that_can_fire_at_time_zero(write_model):
+    events = [_event(_apply('gt', 'kk', _cn(0)), 'S', _apply('plus', 'S', 'add'),
+                     initial='false', delay=_cn(2)).replace('id="ev"', f'id="{name}"')
+              for name in ('first', 'second')]
+    events.append(_event(_apply('gt', 'kk', _cn(0)), 'S', _cn(1), initial='false')
+                  .replace('id="ev"', 'id="ev2"'))
+    events.append(_event(_apply('gt', 'kk', _cn(0)), 'S', _cn(1), delay=_cn(2))
+                  .replace('id="ev"', 'id="ev3"'))
+    path = write_model('several', _sbml(
+        [_species('S', 1)], [('k', _K, 'true'), ('add', 1, 'true'), ('kk', 1, 'true')], _DECAY,
+        events=events))
+    with pytest.raises(pset.PybnfError, match=r'initialValue is false: first, second\. '):
+        _model(path, {'k': 0.3}, (_time_course('t'),))
+
+
+# Models the refusal leaves alone, each checked against its closed form over 24 evaluations
+# with a second action and a condition, so that a cached runner is reused:
+#   initialValue="true": the trigger kk > 0 is true at t = 0, but an event fires only when its
+#     trigger turns true, so it never fires:      [S](t) = S0*exp(-k t)
+#   no delay, initialValue="false": fires at t = 0 from the run's values, S = S0 + add at once:
+#                                               [S](t) = (S0 + add)*exp(-k t),  t > 0
+#   SBML Level 2 (no initialValue attribute; RoadRunner 2.7.0 and 2.12.0 run it as
+#     initialValue="true"), delay 2: never fires, [S](t) = S0*exp(-k t)
+_DELAYED_TRUE = _sbml(
+    [_species('S', 1)], [('k', _K, 'true'), ('add', 1, 'true'), ('kk', 1, 'true')], _DECAY,
+    events=[_event(_apply('gt', 'kk', _cn(0)), 'S', _apply('plus', 'S', 'add'),
+                   initial='true', delay=_cn(2))])
+_UNDELAYED_FALSE = _sbml(
+    [_species('S', 1)], [('k', _K, 'true'), ('add', 1, 'true'), ('kk', 1, 'true')], _DECAY,
+    events=[_event(_apply('gt', 'kk', _cn(0)), 'S', _apply('plus', 'S', 'add'),
+                   initial='false')])
+_LEVEL_2 = (_DELAYED_TRUE
+            .replace('level3/version1/core" level="3" version="1"',
+                     'level2/version4" level="2" version="4"')
+            .replace(' initialValue="true" persistent="true"', '')
+            .replace(' constant="true"/></listOf', '/></listOf'))
+
+
+def _never_fires(s0, add, k):
+    return s0 * np.exp(-k * T)
+
+
+def _fires_at_zero(s0, add, k):
+    return (s0 + add) * np.exp(-k * T)
+
+
+@pytest.mark.parametrize('text, expected, compared', [
+    (_DELAYED_TRUE, _never_fires, slice(None)),
+    (_UNDELAYED_FALSE, _fires_at_zero, slice(1, None)),
+    (_LEVEL_2, _never_fires, slice(None)),
+], ids=['delayed-initialValue-true', 'undelayed-initialValue-false', 'delayed-level-2'])
+def test_events_that_cannot_fire_from_a_kept_value_are_accepted_and_run_right(
+        write_model, tmp_path, text, expected, compared):
+    path = write_model('accepted', text)
     for result, s0, add, k in _delayed_runs(path, str(tmp_path)):
+        for run, scale in (('t', 1), ('u', 1), ('t_m', 2), ('u_m', 2)):
+            _close(np.asarray(result[run]['S'])[compared],
+                   expected(s0, scale * add, k)[compared])
+
+
+@pytest.mark.parametrize('trigger, delay, expected', [
+    ('initialValue="false" persistent="true"', '<delay><math {m}><cn>2</cn></math></delay>',
+     ['ev']),
+    ('initialValue="0" persistent="true"', '<delay><math {m}><cn>2</cn></math></delay>', ['ev']),
+    ('initialValue="false" persistent="true"', '<delay/>', []),
+    ('initialValue="false" persistent="true"', '', []),
+    ('initialValue="true" persistent="true"', '<delay><math {m}><cn>2</cn></math></delay>', []),
+], ids=['false', 'zero', 'delay-without-math', 'no-delay', 'true'])
+def test_which_events_count_as_delayed_and_able_to_fire_at_time_zero(trigger, delay, expected):
+    # The parser alone, on SBML text RoadRunner never loads. A Level 3 Version 2 delay may
+    # leave out its math, which means no delay.
+    text = ('<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">'
+            f'<model><listOfEvents><event id="ev"><trigger {trigger}><math {_MATH}><true/>'
+            f'</math></trigger>{delay.format(m=_MATH)}</event></listOfEvents></model></sbml>')
+    assert pset._delayed_events_that_can_fire_at_time_zero(text) == expected
+    unnamed = text.replace('<event id="ev">', '<event>')
+    assert pset._delayed_events_that_can_fire_at_time_zero(unnamed) == (
+        ['the event at position 1 in listOfEvents'] if expected else [])
+
+
+# The remedy the refusal names first: bngsim fires the delayed event from each run's values,
+# in the first action, the second and the condition runs alike (closed form above).
+@pytest.mark.bngsim_sbml
+def test_the_bngsim_backend_runs_a_delayed_event_that_fires_at_time_zero_right(
+        write_model, tmp_path):
+    from pybnf.bngsim_sbml_model import BngsimSbmlModelNoTimeout
+    path = write_model('delayed_event', DELAYED_EVENT)
+    for result, s0, add, k in _delayed_runs(path, str(tmp_path), cls=BngsimSbmlModelNoTimeout):
+        _close(np.asarray(result['t']['S'])[_AWAY_FROM_EVENT], _delayed(s0, add, k))
         _close(np.asarray(result['u']['S'])[_AWAY_FROM_EVENT], _delayed(s0, add, k))
         _close(np.asarray(result['t_m']['S'])[_AWAY_FROM_EVENT], _delayed(s0, 2 * add, k))
         _close(np.asarray(result['u_m']['S'])[_AWAY_FROM_EVENT], _delayed(s0, 2 * add, k))
-
-
-# The first action of an evaluation, which lanl main 6b39e0b6 gets wrong too: on RoadRunner
-# 2.12.0 in about half of the evaluations (main and 5bf36b11 alike, so this test fails there),
-# on 2.7.0 and 2.10.0 in all of them or none, depending on the process (so it can pass there).
-@pytest.mark.xfail(strict=False,
-                   reason='review finding 1: a delayed event whose trigger is true at t = 0 '
-                          'fires with the file\'s values in the first action of an evaluation '
-                          '(ADR-0154, "Not fixed here"); lanl main 6b39e0b6 has this too')
-def test_reviewer4_837_a_delayed_event_triggered_at_time_zero_in_the_first_action(
-        write_model, tmp_path):
-    path = write_model('delayed_event', DELAYED_EVENT)
-    for result, s0, add, k in _delayed_runs(path, str(tmp_path)):
-        _close(np.asarray(result['t']['S'])[_AWAY_FROM_EVENT], _delayed(s0, add, k))

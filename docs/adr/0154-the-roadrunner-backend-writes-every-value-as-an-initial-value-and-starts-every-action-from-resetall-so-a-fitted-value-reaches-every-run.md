@@ -84,6 +84,27 @@ fitted floating species back to the file's value, which breaks #924's species pa
    assignment rule defines is left out: the rule gives its value at every time, and
    RoadRunner refuses a write to its initial value. A model with no compartment sized this
    way skips the step.
+6. **A delayed event that can fire at t = 0 is refused at load.** An event with a delay
+   whose trigger has `initialValue="false"` fires at t = 0 when its trigger is true then,
+   and RoadRunner often fires it from the model file's values instead of the run's (in a
+   model whose event adds a fitted amount at t = 2, on 2.7.0, 2.10.0 and 2.12.0). In
+   RoadRunner alone this happens in the first run after a load or a `resetToOrigin()`, in a
+   share of runs that varies from process to process, and no combination of RoadRunner's
+   resets prevents it on every version checked; RoadRunner has no call that clears a pending
+   event. Before this change only the first action of an evaluation started that way (the
+   second time course and both runs under a condition were right in all 2,160 runs
+   measured); with decision 2 every action and condition can be wrong, about half of runs on
+   2.12.0, and on 2.7.0 and 2.10.0 none or all of a process's runs. So `SbmlModelNoTimeout`
+   raises a `PybnfError` naming each such event when it loads the model, and points to
+   `sbml_backend = bngsim`, which ran that model right in all 96 runs checked (bngsim
+   0.19.0), or to `initialValue="true"` for a trigger that cannot be true at t = 0. The
+   refusal reads the trigger's attribute, not its value at t = 0, which depends on the
+   fitted values, so it also refuses a delayed event whose trigger turns true only later,
+   which RoadRunner runs right (one triggered at t = 1: 0 wrong of 192 runs on each of
+   2.7.0, 2.10.0 and 2.12.0). A Level 2 trigger has no `initialValue` and RoadRunner runs it
+   as `initialValue="true"` (2.7.0 and 2.12.0), so a Level 2 model such as
+   `examples/yeast_cell_cycle` is not refused. An event without a delay that fires at t = 0
+   uses the run's values on 2.7.0, 2.10.0 and 2.12.0 and is not refused either.
 
 ## Checked, path by path
 
@@ -112,6 +133,10 @@ tested locally.
   initialAssignment input and an initialAssignment target.
 - **Conditions**: absolute and relative operators, and parameter-valued conditions
   (ADR-0076). A species perturbation is still refused by `Mutation.mutate`.
+- **Events**: an event that changes a parameter (#837) or a compartment; an event
+  without a delay that fires at t = 0, and a delayed event with `initialValue="true"` whose
+  trigger is true from the start, which never fires, both closed form over 24 evaluations;
+  the refusal of decision 6, and the bngsim backend on the refused model.
 - **Integrators**: `cvode`, `euler` and `gillespie` are set per action, after the run's
   writes. A write through the runner itself crashes the process on RoadRunner 2.7.0 and
   2.10.0 once the runner holds an Euler integrator, whichever integrator is selected, and on
@@ -137,6 +162,9 @@ tested locally.
   among them), the input of a compartment size an assignment rule sets, a rate-rule
   parameter's initial value or a boundary species, or that have an event changing a
   parameter, now simulate the model that was fitted. The objectives of these fits change.
+- A model with a delayed event whose trigger has `initialValue="false"` no longer loads
+  on the RoadRunner backend (decision 6). It loads on `sbml_backend = bngsim`, or with
+  `initialValue="true"` when no trigger can be true at t = 0.
 - A fit whose free parameter an initialAssignment defines keeps the fitted value, and a
   condition on one of the assignment's inputs leaves it alone, as before.
 - Cost per evaluation, in process CPU time on RoadRunner 2.12.0: on
@@ -151,24 +179,17 @@ tested locally.
 
 ## Not fixed here
 
-Each of these gives a wrong result before and after this change and is left for an issue of
-its own. The first gives one in more runs after it.
+Each of these gives a wrong result, or ends the run, before and after this change and is
+left for an issue of its own.
 
-- **An event whose trigger is already true at t = 0** with `initialValue="false"` and a
-  delay often fires inside the run with the model file's values instead of the run's. In
-  RoadRunner alone this happens in the first run after a load or a `resetToOrigin()`, in a
-  share of runs that varies from process to process, and no combination of RoadRunner's
-  resets prevents it on every version checked. Before this change only the first action of
-  an evaluation started that way: in a model whose event adds a fitted amount at t = 2, the
-  second time course and both runs under a condition were right in all 2,160 runs measured
-  on 2.7.0, 2.10.0 and 2.12.0. With this change every action starts from `resetToOrigin()`,
-  so every action and condition can be wrong: about half of runs on 2.12.0, and on 2.7.0
-  and 2.10.0 none or all of a process's runs.
 - **On RoadRunner 2.7.0, a steady state that converges** uses conserved-moiety totals that
   do not follow the run's species values, on a new runner as on a reused one. With
   A <-> B, A(0) = 2 and B(0) = 0 in the file, fitting A(0) = 8 and kf = 3 gives B = 1.5,
   the file's total times kf / (kf + kr), where B = 8 kf / (kf + kr) = 6.0. 2.10.0 and
   2.12.0 give 6.0.
+- **With the Euler integrator, a steady state that RoadRunner's solver does not reach**
+  crashes the process in the fallback integration on 2.7.0 and 2.10.0, on lanl main too.
+  On 2.12.0 main's fallback result is wrong and this change's is right.
 - **A write to an assignment-rule target**, as a free parameter or a condition, raises
   RoadRunner's `RuntimeError` instead of a PyBNF error naming the cause.
 
