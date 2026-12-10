@@ -1,2 +1,2 @@
-parameterId	estimate	lowerBound	upperBound	priorDistribution	priorParameters
-k	true	0.01	5	normal	0
+parameterId	estimate	lowerBound	upperBound	nominalValue	priorDistribution	priorParameters
+k	true	0.01	5		normal	0
