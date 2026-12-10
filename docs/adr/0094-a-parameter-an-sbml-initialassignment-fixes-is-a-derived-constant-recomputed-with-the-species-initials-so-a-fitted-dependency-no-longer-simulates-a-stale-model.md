@@ -74,7 +74,10 @@ recompute, and the engine-clone application.
 
 - The **reload** path (`_needs_structural_reload`: an `algebraicRule`, or an amount species in a
   non-constant-volume compartment) — already correct, and now the parity oracle.
-- The **RoadRunner** backend, which evaluates initial assignments itself.
+- The **RoadRunner** backend, which evaluates initial assignments itself. **(Amended by
+  ADR-0154, issue #829: it does so in `resetAll()`, not in the `reset()` PyBNF called, so a
+  fitted input of an initialAssignment did not reach the value it defines on that backend
+  either. It now starts every run from `resetAll()`.)**
 - A parameter `initialAssignment` whose *gradient* column must be composed — that is ADR-0095
   (#530), which reads the same assignments symbolically to build the chain-rule factor.
 

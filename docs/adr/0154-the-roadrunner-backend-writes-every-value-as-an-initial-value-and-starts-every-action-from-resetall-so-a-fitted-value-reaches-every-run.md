@@ -1,0 +1,177 @@
+# The RoadRunner backend writes every value as an initial value and starts every action from `resetAll()`, so a fitted value reaches every run
+
+## Status
+
+Proposed (2026-12-08). Fixes #829, #837 and #924. It changes `SbmlModelNoTimeout` in
+`pybnf/pset.py`, the default SBML backend, and through it `SbmlModel`, its timeout variant.
+It amends the RoadRunner line of ADR-0151's "Checked, path by path" and the RoadRunner line
+of ADR-0094's "Scope".
+
+## The problem
+
+The RoadRunner backend wrote a fitted parameter with `setattr(runner, p, v)`, a condition
+with `setattr` on the value it read back with `getattr`, and a scan point the same way, then
+called `reset()` before each action. `setattr` sets a parameter's *current* value, and
+`reset()` re-initializes the floating species and nothing that depends on a parameter's
+initial value. Checked on RoadRunner 2.7.0, 2.9.2, 2.10.0 and 2.12.0, that loses the
+written value in four ways:
+
+- **A derived parameter (#829).** `reset()` does not evaluate the initialAssignments again,
+  so with `P = 3*k` every fitted `k` simulated with the file's `k`. A compartment whose
+  size an initialAssignment sets kept the file's size the same way. A compartment whose
+  size an assignment rule sets did take the new size, but each species in it kept the
+  amount the file's size gave it, so it started at its concentration scaled by old size /
+  new size.
+- **A rate-rule parameter (#829).** `reset()` sets a rate-rule variable back to its initial
+  value, which the write never touched, so the fitted starting value was lost.
+- **A boundary species (#924).** The species path wrote `init([S])`, but `reset()` leaves a
+  boundary species at the value it holds, so every fit, condition and scan of `S` ran at the
+  file's value. The saved best-fit SBML file carried the file's value too.
+- **An event-changed parameter (#837).** `reset()` does not restore a parameter an event
+  set. With an event that sets `kdeg = 1` at t = 5, every action after the first, every
+  scan point after the first and every condition started from `kdeg = 1`, and a relative
+  condition (`kdeg * 2`) scaled the event's value. A fit of two identical time courses made
+  at `kdeg = 0.2` ended at objective 107.51; with this change it ends at 1.2e-6.
+
+The remedies the issues suggest conflict. `reset(SelectionRecord.ALL)` from #829 puts a
+fitted floating species back to the file's value, which breaks #924's species path.
+
+## The decision
+
+1. **Every value is written as an initial value.** A fitted value, a condition's value and a
+   scan point are written as `init(x)` for a parameter and `init([S])` for a species (a
+   concentration, as before), through `runner.model`. Every run then starts from
+   `resetAll()`, which sets each species, parameter and compartment to its initial value
+   and evaluates the initialAssignments again. A relative condition acts on the value the
+   run would otherwise start from: the fitted value, the file's value, or what an
+   initialAssignment gives.
+2. **Every action of every mutant starts from a freshly prepared runner.** Preparing is
+   `resetToOrigin()` (which discards every write through `runner.model`), the PSet,
+   `resetAll()`, then each mutation followed by `resetAll()`, so a mutation that reads a
+   value derived from an earlier one reads it updated. Nothing is undone and a scanned value
+   is not written back, so no run can leave state for the next. Each scan point is written
+   and followed by `resetAll()`.
+3. **A symbol an initialAssignment defines takes the condition's value.** RoadRunner refuses
+   a `runner.model` write to such a symbol. The write goes through the runner itself
+   (`runner['init(P)'] = v`), which removes the assignment from that runner, so the value
+   replaces the assignment as a PEtab v2 condition does; #865 asks the bngsim backend for
+   the same. `resetToOrigin()` does not put the assignment back (on 2.9.2 and later the
+   symbol keeps the last value written that way; on 2.7.0 it becomes 0), so the module
+   records, for each cached runner, the symbols whose assignment it lost. A cached runner is
+   reused only by a model that writes every such symbol at the start of every run, as it
+   does its free parameters; otherwise it is rebuilt. Once a runner has lost an assignment,
+   later writes to that symbol go through `runner.model` again: about 1 µs against about
+   270 µs for the runner-level write. On RoadRunner 2.9.2 and later the runner-level write
+   edits the model's SBML and compiles it again, which discards every value the run wrote
+   through `runner.model` before it. On 2.7.0 it leaves the parameters listed after another
+   initialAssignment target reading and running shifted values (with a fitted kf = 3 and a
+   condition Q = 2, kf ran at the file's 1 and kz at 1.0 instead of 0.01). So the
+   run keeps a log of the initial values it has written; after each runner-level write it
+   calls `resetToOrigin()`, which keeps the assignment removed and clears the shift, and
+   writes them all again.
+4. **A preparation that fails records what it removed before raising**, so the next
+   evaluation in the same worker does not start from a value written in place of an
+   assignment.
+5. **A species in a compartment that an initialAssignment or an assignment rule sizes
+   keeps its concentration.** `resetAll()` evaluates the compartment's assignment again but
+   keeps each species' initial amount, which RoadRunner fixed at the size the compartment had
+   when the model loaded or the value was written. With `c = V` and a fitted V, a species
+   given by `initialConcentration` would start at that concentration scaled by old size /
+   new size. So after `resetAll()` the concentration of each such species (the value this
+   run wrote, or else the file's) is written again at the new size, and the model is reset
+   once more. A species given by `initialAmount`, or by an initialAssignment of its own,
+   keeps its amount, as SBML defines, unless the run wrote its concentration. A species an
+   assignment rule defines is left out: the rule gives its value at every time, and
+   RoadRunner refuses a write to its initial value. A model with no compartment sized this
+   way skips the step.
+
+## Checked, path by path
+
+Checked through PyBNF on RoadRunner 2.12.0 and, for most items below, also on 2.7.0 and
+2.10.0; with RoadRunner calls alone on 2.9.2. libroadrunner 2.5.0, the CI floor, was not
+tested locally.
+
+- **Time courses**: the uniform grid, explicit points (ADR-0028), `t_start`, the t=0-only
+  observation (#510), which reads the state `resetAll()` produced, and the steady state
+  (ADR-0086). When `steadyState()` fails, as it does for every model with an event, the
+  fallback integrates to `time`. A failed `steadyState()` can switch on conserved-moiety
+  analysis and compile the model again, which discards the run's written values. On 2.7.0 a
+  value written into that model afterwards reads back but is not integrated when a parameter
+  an initialAssignment defines comes before it in the file, the same defect as after the
+  runner-level write of decision 3. So the fallback calls `resetToOrigin()`, as every
+  evaluation does at its start, which clears that without compiling again, then writes the
+  run's values again before its `resetAll()`. The analysis stays on in that cached runner;
+  later evaluations on it start from their own values.
+- **Compartments**: a compartment an initialAssignment or an assignment rule sizes from a
+  fitted, conditioned or scanned parameter, holding species given by concentration, by
+  amount, by their own initialAssignment, by a rate rule, by an assignment rule, and as
+  boundary species. A size set through a chain of rules and initialAssignments, a second
+  compartment sized from the first, and a compartment with no `size` attribute. A rate-rule
+  compartment; an event that changes a compartment.
+- **Parameter scans**: of a parameter, a species (labels keep the `_0` suffix), an
+  initialAssignment input and an initialAssignment target.
+- **Conditions**: absolute and relative operators, and parameter-valued conditions
+  (ADR-0076). A species perturbation is still refused by `Mutation.mutate`.
+- **Integrators**: `cvode`, `euler` and `gillespie` are set per action as before. Two
+  identical stochastic actions in one evaluation still draw different trajectories, as do two
+  evaluations.
+- **Best-fit files**: `model_text`, `save` and `save_all` prepare a runner the same way, so
+  `getCurrentSBML()` writes the fitted values as the initial values, and the file, loaded in
+  a fresh RoadRunner, simulates the fitted model.
+- **`SbmlModel`** runs the same `execute` in its subprocess. Pickling and `copy.deepcopy`
+  carry the new attributes; a model pickled before these attributes existed reads the
+  assignment targets from a fresh build.
+- **Unchanged**: the bngsim SBML and Antimony backends, which build each experiment's engine
+  from a template, and multiple shooting and gradient routing, which use only those.
+
+## Consequences
+
+- Fits on the RoadRunner backend that fit an initialAssignment input (a compartment size
+  among them), the input of a compartment size an assignment rule sets, a rate-rule
+  parameter's initial value or a boundary species, or that have an event changing a
+  parameter, now simulate the model that was fitted. The objectives of these fits change.
+- A fit whose free parameter an initialAssignment defines keeps the fitted value, and a
+  condition on one of the assignment's inputs leaves it alone, as before.
+- Cost per evaluation, in process CPU time on RoadRunner 2.12.0: on
+  `tests/bngl_files/raf.xml` with two time courses, a 10-point scan and two conditions
+  (nine runs), 5.40 to 5.48 ms before and 5.52 to 5.63 ms after. On a one-species model
+  with three time courses whose free parameter is an initialAssignment's input, 0.37 ms
+  before and 0.40 ms after; when the free parameter is the assignment's target, 0.35 ms
+  before and 0.37 ms after. A condition or scan on an initialAssignment target that is not
+  a free parameter rebuilds the runner for the next run, about 3.8 ms on `raf.xml`. On a
+  two-species model with an event, a steady-state action that takes the fallback and a time
+  course, 0.17 to 0.18 ms before and 0.19 to 0.20 ms after.
+
+## Not fixed here
+
+Each of these gives a wrong result before and after this change and is left for an issue of
+its own.
+
+- **An event whose trigger is already true at t = 0** with `initialValue="false"` and a
+  delay is scheduled with the file's values when the runner is reset, then fires inside the
+  run with those values instead of the fitted ones. No combination of RoadRunner's resets
+  fixes this on every version checked. After this change, a run that resets more than once
+  (any condition or scan point, or a compartment an assignment sizes) can also give a
+  different wrong result from one run to the next. RoadRunner alone does the same after two
+  `resetAll()` calls with a write between them, on 2.7.0, 2.10.0 and 2.12.0.
+- **On RoadRunner 2.7.0, a steady state that converges** uses conserved-moiety totals that
+  do not follow the run's species values, on a new runner as on a reused one. With
+  A <-> B, A(0) = 2 and B(0) = 0 in the file, fitting A(0) = 8 and kf = 3 gives B = 1.5,
+  the file's total times kf / (kf + kr), where B = 8 kf / (kf + kr) = 6.0. 2.10.0 and
+  2.12.0 give 6.0.
+- **A write to an assignment-rule target**, as a free parameter or a condition, raises
+  RoadRunner's `RuntimeError` instead of a PyBNF error naming the cause.
+
+## Alternatives rejected
+
+- **`reset(SelectionRecord.ALL)`** (#829's suggestion): it restores floating species from
+  the model file too, which discards a fitted species initial value.
+- **`resetAll()` with the old current-value writes**: `resetAll()` sets every parameter
+  back to its initial value, which the `setattr` writes never set, so every fitted value
+  would be lost.
+- **One runner per mutant, with undo and scan write-back** (the old structure with
+  initial-value writes): undoing a write to an initialAssignment target would fix the
+  symbol at its old value instead of restoring the assignment.
+- **Dropping every runner that lost an assignment**: correct, but a fit whose free parameter
+  an initialAssignment defines would rebuild the runner for every action of every
+  evaluation, 2.31 ms against 0.36 ms per evaluation on the one-species model above.
