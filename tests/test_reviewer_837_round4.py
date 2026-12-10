@@ -411,15 +411,18 @@ def _delayed_runs(path, folder, cls=pset.SbmlModelNoTimeout, **keys):
 def test_the_roadrunner_backend_refuses_a_delayed_event_that_can_fire_at_time_zero(
         write_model, cls):
     path = write_model('delayed_event', DELAYED_EVENT)
-    with pytest.raises(pset.PybnfError, match=r'delayed_event\.xml has events with an execution '
-                       r'delay and a trigger whose initialValue is false: ev\.') as refused:
+    with pytest.raises(pset.PybnfError, match=r'delayed_event\.xml has events with a trigger '
+                       r'whose initialValue is false: ev\. It also has events with an '
+                       r'execution delay: ev\.') as refused:
         _model(path, {'k': 0.3, 'add': 5.0, 'S': 3.0}, (_time_course('t'),), cls=cls)
     assert "sbml_backend = bngsim" in refused.value.message
     assert 'initialValue="true"' in refused.value.message
 
 
-# The refusal names every such event, and only those: ev2 has no delay and ev3 has
-# initialValue="true", so neither can fire from a value RoadRunner kept.
+# The refusal names every event whose trigger has initialValue="false" (first, second, ev2)
+# and every delayed event (first, second, ev3), and no other (ev4: neither). ev2 alone could
+# not misfire, nor ev3 alone, but ev2 firing at t = 0 can trigger a delayed event at t = 0
+# (the fifth review's finding 1), so the two kinds are refused together.
 def test_the_refusal_names_each_delayed_event_that_can_fire_at_time_zero(write_model):
     events = [_event(_apply('gt', 'kk', _cn(0)), 'S', _apply('plus', 'S', 'add'),
                      initial='false', delay=_cn(2)).replace('id="ev"', f'id="{name}"')
@@ -428,10 +431,13 @@ def test_the_refusal_names_each_delayed_event_that_can_fire_at_time_zero(write_m
                   .replace('id="ev"', 'id="ev2"'))
     events.append(_event(_apply('gt', 'kk', _cn(0)), 'S', _cn(1), delay=_cn(2))
                   .replace('id="ev"', 'id="ev3"'))
+    events.append(_event(_apply('gt', 'kk', _cn(0)), 'S', _cn(1))
+                  .replace('id="ev"', 'id="ev4"'))
     path = write_model('several', _sbml(
         [_species('S', 1)], [('k', _K, 'true'), ('add', 1, 'true'), ('kk', 1, 'true')], _DECAY,
         events=events))
-    with pytest.raises(pset.PybnfError, match=r'initialValue is false: first, second\. '):
+    with pytest.raises(pset.PybnfError, match=r'initialValue is false: first, second, ev2\. '
+                       r'It also has events with an execution delay: first, second, ev3\. '):
         _model(path, {'k': 0.3}, (_time_course('t'),))
 
 
@@ -480,24 +486,29 @@ def test_events_that_cannot_fire_from_a_kept_value_are_accepted_and_run_right(
                    expected(s0, scale * add, k)[compared])
 
 
-@pytest.mark.parametrize('trigger, delay, expected', [
-    ('initialValue="false" persistent="true"', '<delay><math {m}><cn>2</cn></math></delay>',
-     ['ev']),
-    ('initialValue="0" persistent="true"', '<delay><math {m}><cn>2</cn></math></delay>', ['ev']),
-    ('initialValue="false" persistent="true"', '<delay/>', []),
-    ('initialValue="false" persistent="true"', '', []),
-    ('initialValue="true" persistent="true"', '<delay><math {m}><cn>2</cn></math></delay>', []),
-], ids=['false', 'zero', 'delay-without-math', 'no-delay', 'true'])
-def test_which_events_count_as_delayed_and_able_to_fire_at_time_zero(trigger, delay, expected):
+_DELAY_2 = '<delay><math {m}><cn>2</cn></math></delay>'
+
+
+@pytest.mark.parametrize('trigger, delay, starter, delayed', [
+    ('initialValue="false" persistent="true"', _DELAY_2, True, True),
+    ('initialValue="0" persistent="true"', _DELAY_2, True, True),
+    ('initialValue="false" persistent="true"', '<delay/>', True, False),
+    ('initialValue="false" persistent="true"', '', True, False),
+    ('initialValue="true" persistent="true"', _DELAY_2, False, True),
+    ('initialValue="true" persistent="true"', '', False, False),
+], ids=['false', 'zero', 'delay-without-math', 'no-delay', 'true', 'true-no-delay'])
+def test_which_events_count_as_delayed_and_able_to_fire_at_time_zero(
+        trigger, delay, starter, delayed):
     # The parser alone, on SBML text RoadRunner never loads. A Level 3 Version 2 delay may
     # leave out its math, which means no delay.
     text = ('<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">'
             f'<model><listOfEvents><event id="ev"><trigger {trigger}><math {_MATH}><true/>'
             f'</math></trigger>{delay.format(m=_MATH)}</event></listOfEvents></model></sbml>')
-    assert pset._delayed_events_that_can_fire_at_time_zero(text) == expected
-    unnamed = text.replace('<event id="ev">', '<event>')
-    assert pset._delayed_events_that_can_fire_at_time_zero(unnamed) == (
-        ['the event at position 1 in listOfEvents'] if expected else [])
+    found = pset._events_that_can_start_a_delay_at_time_zero
+    assert found(text) == (['ev'] if starter else [], ['ev'] if delayed else [])
+    unnamed = found(text.replace('<event id="ev">', '<event>'))
+    name = ['the event at position 1 in listOfEvents']
+    assert unnamed == (name if starter else [], name if delayed else [])
 
 
 # The remedy the refusal names first: bngsim fires the delayed event from each run's values,

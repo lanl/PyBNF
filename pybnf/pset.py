@@ -1893,26 +1893,31 @@ def _species_in_assigned_compartments(runner):
     return sized
 
 
-def _delayed_events_that_can_fire_at_time_zero(sbml):
-    """The events in the SBML text ``sbml`` that have an execution delay and a trigger with
-    ``initialValue="false"``, each named by its id. Such an event fires at t = 0 when its
-    trigger is true then, and RoadRunner fires it from the model file's values, or from an
-    earlier run's, in some runs and not in others, instead of from the values written for the
-    run (ADR-0154). A Level 2 trigger has no initialValue attribute and behaves as
-    ``initialValue="true"``, which never fires at t = 0; so does an event without a delay
-    that fires at t = 0, which RoadRunner fires from the written values."""
+def _events_that_can_start_a_delay_at_time_zero(sbml):
+    """``(starters, delayed)`` for the SBML text ``sbml``: the events whose trigger has
+    ``initialValue="false"``, and the events that have an execution delay, each named by its
+    id. A starter fires at t = 0 when its trigger is true then, and it can trigger a delayed
+    event at t = 0, itself or through a value it assigns. RoadRunner fires a delayed event
+    triggered at t = 0 from the model file's values, or from an earlier run's, in some runs and
+    not in others, instead of from the values written for the run (ADR-0154). Nothing else
+    fires at t = 0: a trigger with ``initialValue="true"`` fires only when it turns true, and
+    only an assignment at t = 0 can turn it true then. A Level 2 trigger has no initialValue
+    attribute and behaves as ``initialValue="true"``. RoadRunner fires an event without a
+    delay at t = 0 from the written values."""
     root = ElementTree.fromstring(sbml)
     ns = root.tag[:root.tag.index('}') + 1] if root.tag.startswith('{') else ''
-    found = []
+    starters, delayed = [], []
     events = root.iterfind(f'{ns}model/{ns}listOfEvents/{ns}event')
     for position, event in enumerate(events, 1):
+        name = event.get('id') or f'the event at position {position} in listOfEvents'
         trigger = event.find(f'{ns}trigger')
         delay = event.find(f'{ns}delay')
+        if trigger is not None and trigger.get('initialValue') in ('false', '0'):
+            starters.append(name)
         # A Level 3 Version 2 delay may leave out its math, which means no delay.
-        if (trigger is not None and trigger.get('initialValue') in ('false', '0')
-                and delay is not None and len(delay)):
-            found.append(event.get('id') or f'the event at position {position} in listOfEvents')
-    return found
+        if delay is not None and len(delay):
+            delayed.append(name)
+    return starters, delayed
 
 
 class SbmlModelNoTimeout(Model):
@@ -1951,20 +1956,23 @@ class SbmlModelNoTimeout(Model):
                 message = 'There were errors in parsing this SBML file. See log for details.'
             raise PybnfError(f'Failed to load model {self.name}.xml - {message}')
 
-        delayed = _delayed_events_that_can_fire_at_time_zero(runner.getSBML())
-        if delayed:
+        starters, delayed = _events_that_can_start_a_delay_at_time_zero(runner.getSBML())
+        if starters and delayed:
             raise PybnfError(
-                f'Model {self.name}.xml has events with an execution delay and a trigger whose '
-                f'initialValue is false: {", ".join(delayed)}. The RoadRunner backend cannot '
-                'run them. When such a trigger is true at t = 0, RoadRunner fires the event '
-                "from the model file's values, or from an earlier run's, in some runs and not "
-                'in others, instead of from the values written for the run.',
+                f'Model {self.name}.xml has events with a trigger whose initialValue is false: '
+                f'{", ".join(starters)}. It also has events with an execution delay: '
+                f'{", ".join(delayed)}. An event of the first kind fires at t = 0 when its '
+                'trigger is true then, and it can trigger a delayed event at t = 0, itself or '
+                'through a value it assigns. The RoadRunner backend cannot run such a model: '
+                "RoadRunner fires a delayed event triggered at t = 0 from the model file's "
+                "values, or from an earlier run's, in some runs and not in others, instead of "
+                'from the values written for the run.',
                 hint=["Set 'sbml_backend = bngsim', which fires these events from the run's "
                       "values.",
-                      'Or, if no trigger of these events can be true at t = 0 for any '
-                      'parameter values the fit tries, set initialValue="true" on them: the '
-                      'events then behave the same, and the RoadRunner backend accepts the '
-                      'model.'])
+                      'Or, if no trigger whose initialValue is false can be true at t = 0 for '
+                      'any parameter values the fit tries, set initialValue="true" on those '
+                      'events: they then behave the same, and the RoadRunner backend accepts '
+                      'the model.'])
 
         self.species_names = set(runner.model.getFloatingSpeciesIds()).union(set(runner.model.getBoundarySpeciesIds()))
         self.global_param_names = tuple(runner.model.getGlobalParameterIds())

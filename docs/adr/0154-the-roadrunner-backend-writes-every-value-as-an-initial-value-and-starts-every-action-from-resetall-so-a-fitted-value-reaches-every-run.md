@@ -84,27 +84,34 @@ fitted floating species back to the file's value, which breaks #924's species pa
    assignment rule defines is left out: the rule gives its value at every time, and
    RoadRunner refuses a write to its initial value. A model with no compartment sized this
    way skips the step.
-6. **A delayed event that can fire at t = 0 is refused at load.** An event with a delay
-   whose trigger has `initialValue="false"` fires at t = 0 when its trigger is true then,
-   and RoadRunner often fires it from the model file's values instead of the run's (in a
-   model whose event adds a fitted amount at t = 2, on 2.7.0, 2.10.0 and 2.12.0). In
-   RoadRunner alone this happens in the first run after a load or a `resetToOrigin()`, in a
-   share of runs that varies from process to process, and no combination of RoadRunner's
-   resets prevents it on every version checked; RoadRunner has no call that clears a pending
-   event. Before this change only the first action of an evaluation started that way (the
-   second time course and both runs under a condition were right in all 2,160 runs
-   measured); with decision 2 every action and condition can be wrong, about half of runs on
-   2.12.0, and on 2.7.0 and 2.10.0 none or all of a process's runs. So `SbmlModelNoTimeout`
-   raises a `PybnfError` naming each such event when it loads the model, and points to
-   `sbml_backend = bngsim`, which ran that model right in all 96 runs checked (bngsim
-   0.19.0), or to `initialValue="true"` for a trigger that cannot be true at t = 0. The
-   refusal reads the trigger's attribute, not its value at t = 0, which depends on the
-   fitted values, so it also refuses a delayed event whose trigger turns true only later,
-   which RoadRunner runs right (one triggered at t = 1: 0 wrong of 192 runs on each of
-   2.7.0, 2.10.0 and 2.12.0). A Level 2 trigger has no `initialValue` and RoadRunner runs it
-   as `initialValue="true"` (2.7.0 and 2.12.0), so a Level 2 model such as
-   `examples/yeast_cell_cycle` is not refused. An event without a delay that fires at t = 0
-   uses the run's values on 2.7.0, 2.10.0 and 2.12.0 and is not refused either.
+6. **A model in which a delayed event can be triggered at t = 0 is refused at load.** An
+   event whose trigger has `initialValue="false"` fires at t = 0 when its trigger is true
+   then, and it can trigger a delayed event at t = 0: itself, or another event whose trigger
+   a value it assigns turns true. RoadRunner often fires such a delayed event from the model
+   file's values instead of the run's (in a model whose event adds a fitted amount at t = 2,
+   on 2.7.0, 2.10.0 and 2.12.0). In RoadRunner alone this happens in the first run after a
+   load or a `resetToOrigin()`, in a share of runs that varies from process to process, and
+   no combination of RoadRunner's resets prevents it on every version checked; RoadRunner has
+   no call that clears a pending event. Where the delayed event is the one with
+   `initialValue="false"`, only the first action of an evaluation started that way before
+   this change (the second time course and both runs under a condition were right in all
+   2,160 runs measured); with decision 2 every action and condition can be wrong, about half
+   of runs on 2.12.0, and on 2.7.0 and 2.10.0 none or all of a process's runs. Where an
+   event without a delay triggers it, lanl main was wrong in all 96 runs checked on each of
+   2.10.0 and 2.12.0. Nothing else fires at t = 0: a trigger with `initialValue="true"` fires
+   only when it turns true, and only an assignment at t = 0 can turn it true then. So
+   `SbmlModelNoTimeout` raises a `PybnfError` when it loads a model that has an event whose
+   trigger has `initialValue="false"` and an event with a delay, the same event or another,
+   naming each. It points to `sbml_backend = bngsim`, which ran both models right in all 96
+   runs checked of each (bngsim 0.19.0), or to `initialValue="true"` where no such trigger
+   can be true at t = 0. The refusal reads attributes, not the triggers' values at t = 0,
+   which depend on the fitted values, so it also refuses models in which no delayed event is
+   triggered at t = 0, which RoadRunner runs right (a delayed event triggered at t = 1: 0
+   wrong of 192 runs on each of 2.7.0, 2.10.0 and 2.12.0). A Level 2 trigger has no
+   `initialValue` and RoadRunner runs it as `initialValue="true"` (2.7.0 and 2.12.0), so a
+   Level 2 model such as `examples/yeast_cell_cycle` is not refused. An event without a
+   delay that fires at t = 0 uses the run's values on 2.7.0, 2.10.0 and 2.12.0, so a model
+   without a delayed event is not refused either.
 
 ## Checked, path by path
 
@@ -136,7 +143,10 @@ tested locally.
 - **Events**: an event that changes a parameter (#837) or a compartment; an event
   without a delay that fires at t = 0, and a delayed event with `initialValue="true"` whose
   trigger is true from the start, which never fires, both closed form over 24 evaluations;
-  the refusal of decision 6, and the bngsim backend on the refused model.
+  the refusal of decision 6, of a delayed event that another event triggers at t = 0 among
+  them, and the bngsim backend on the refused models. Events whose trigger's state at t = 0
+  the fitted values decide, and a delayed event still pending when a run ends, which does
+  not reach the next run.
 - **Integrators**: `cvode`, `euler` and `gillespie` are set per action, after the run's
   writes. A write through the runner itself crashes the process on RoadRunner 2.7.0 and
   2.10.0 once the runner holds an Euler integrator, whichever integrator is selected, and on
@@ -162,9 +172,10 @@ tested locally.
   among them), the input of a compartment size an assignment rule sets, a rate-rule
   parameter's initial value or a boundary species, or that have an event changing a
   parameter, now simulate the model that was fitted. The objectives of these fits change.
-- A model with a delayed event whose trigger has `initialValue="false"` no longer loads
-  on the RoadRunner backend (decision 6). It loads on `sbml_backend = bngsim`, or with
-  `initialValue="true"` when no trigger can be true at t = 0.
+- A model with an event whose trigger has `initialValue="false"` and an event with a delay
+  no longer loads on the RoadRunner backend (decision 6). It loads on
+  `sbml_backend = bngsim`, or with `initialValue="true"` when no such trigger can be true at
+  t = 0.
 - A fit whose free parameter an initialAssignment defines keeps the fitted value, and a
   condition on one of the assignment's inputs leaves it alone, as before.
 - Cost per evaluation, in process CPU time on RoadRunner 2.12.0: on
@@ -187,9 +198,16 @@ left for an issue of its own.
   A <-> B, A(0) = 2 and B(0) = 0 in the file, fitting A(0) = 8 and kf = 3 gives B = 1.5,
   the file's total times kf / (kf + kr), where B = 8 kf / (kf + kr) = 6.0. 2.10.0 and
   2.12.0 give 6.0.
-- **With the Euler integrator, a steady state that RoadRunner's solver does not reach**
-  crashes the process in the fallback integration on 2.7.0 and 2.10.0, on lanl main too.
-  On 2.12.0 main's fallback result is wrong and this change's is right.
+- **On RoadRunner 2.9.2 and 2.10.0, a steady state** runs a written parameter that is
+  listed after an initialAssignment target in the file at the file's value: `steadyState()`
+  puts it back. With `P = 3*kk` and only `kd`, listed after `P`, fitted, the steady state of
+  X is 9.0 for every `kd` where 4.5 / `kd` is right. lanl main gives the same, and carries it
+  into the time course after the steady state. 2.7.0 and 2.12.0 are right.
+- **With the Euler integrator, a steady-state action** crashes the process on 2.7.0 in every
+  run checked and on 2.10.0 in some runs and not others, on lanl main too: in the fallback
+  integration for a steady state RoadRunner's solver does not reach, and in a time course
+  before or after a steady state it reaches. 2.12.0 finishes; there main's fallback result is
+  wrong and this change's is right.
 - **A write to an assignment-rule target**, as a free parameter or a condition, raises
   RoadRunner's `RuntimeError` instead of a PyBNF error naming the cause.
 

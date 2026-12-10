@@ -1683,8 +1683,8 @@ Algorithm Options
   Which simulation engine runs SBML models: ``roadrunner`` (the default, libRoadRunner) or
   ``bngsim`` (the BioNetGen simulator). The ``bngsim`` backend supports a restricted set of
   integrators (see the ``sbml_integrator`` key) and only the ``ode`` and ``ssa`` simulation
-  methods. The ``roadrunner`` backend refuses a model with an event that has a delay and a
-  trigger with ``initialValue="false"``; the ``bngsim`` backend runs it (see
+  methods. The ``roadrunner`` backend refuses a model that has an event whose trigger has
+  ``initialValue="false"`` and an event with a delay; the ``bngsim`` backend runs it (see
   Troubleshooting).
 
   Default: roadrunner
