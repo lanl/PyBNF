@@ -16,6 +16,8 @@ A() -> B() at kdeg = 0.1 from A = 1000, so A(t) = 1000 exp(-0.1 t) and B = 1000 
 """
 
 import ast
+import re
+from importlib.metadata import PackageNotFoundError, version
 
 import numpy as np
 import pytest
@@ -24,6 +26,26 @@ from pybnf.bngsim_model.net_model import _stop_condition_at_output_steps
 
 from .test_bngsim_output_grid import _times
 from .test_stop_state_1010 import MODEL, _both, _exact
+
+
+def _bngsim_release():
+    """bngsim's (major, minor), or None where it is not installed."""
+    try:
+        found = re.match(r'(\d+)\.(\d+)', version('bngsim'))
+    except PackageNotFoundError:
+        return None
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+#: For a test that a condition whose value is not a truth value or a real number (a tuple,
+#: ``None``, a complex number) is refused. bngsim 0.18 and later refuse such a value; 0.17
+#: reads a condition by its truth value and passes over a row it cannot evaluate, so there
+#: the run goes on (or stops) with no error, on main as on this branch.
+_BNGSIM_RELEASE = _bngsim_release()
+needs_bngsim_that_refuses_non_numbers = pytest.mark.skipif(
+    _BNGSIM_RELEASE is not None and _BNGSIM_RELEASE < (0, 18),
+    reason='bngsim < 0.18 does not refuse a stop condition whose value is not a number')
+
 
 #: Conditions over the model's observables that the bridge accepts (``_stop_condition_problem``).
 #: BNG2.pl refuses ``!=``; the bridge runs it.

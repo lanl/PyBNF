@@ -31,6 +31,7 @@ from pybnf.bngsim_model.net_model import _stop_condition_at_output_steps, _stop_
 
 from .test_bngsim_output_grid import _bng2pl, _bngsim_net, _times
 from .test_stop_state_1010 import MODEL, _both
+from .test_stop_if_output_steps import needs_bngsim_that_refuses_non_numbers
 
 
 def _simulate(options, suffix='s'):
@@ -211,17 +212,19 @@ def _with_observable(name, amount):
 @pytest.mark.bngsim
 @pytest.mark.parametrize('name, amount, condition', [
     ('None', 0, 'None'),        # BNG2.pl: the observable, 0, never met: 21 rows
-    ('j', 0, '1j'),             # BNG2.pl refuses it
-    ('j', 0, 'Atot*0j'),        # BNG2.pl refuses it
+    # BNG2.pl refuses these two.
+    pytest.param('j', 0, '1j', marks=needs_bngsim_that_refuses_non_numbers),
+    pytest.param('j', 0, 'Atot*0j', marks=needs_bngsim_that_refuses_non_numbers),
 ])
 def test_a_condition_python_reads_as_none_or_complex_does_not_run_to_another_result(
         tmp_path, name, amount, condition):
     """With an observable named ``None`` at 0, BNG2.pl reads ``stop_if=>"None"`` as that
     observable and runs to t_end. With one named ``j``, BNG2.pl refuses ``1j`` and
     ``Atot*0j``. On main with bngsim 0.19 the bridge refuses all three when the action runs
-    ("gives NoneType", "gives complex"). Here it stops the first two at t = 0 with one row,
-    and runs the third to t_end, with no error. The bridge must refuse the condition, or
-    write BNG2.pl's rows. Oracle: BNG2.pl."""
+    ("gives NoneType", "gives complex"). Wrapped as ``(condition) != 0`` (4e93625c), it
+    stopped the first two at t = 0 with one row and ran the third to t_end, with no error. The
+    bridge must refuse the condition, or write BNG2.pl's rows. Oracle: BNG2.pl. (bngsim 0.17
+    reads ``None`` as the constant, which is false, so that case runs to t_end there too.)"""
     model_text = _with_observable(name, amount)
     action = _simulate('t_end=>20,n_steps=>20,stop_if=>"%s"' % condition)
     code, _log = _bng2pl(tmp_path, 'm', model_text, ['generate_network({overwrite=>1})', action])

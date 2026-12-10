@@ -27,6 +27,7 @@ import numpy as np
 import pytest
 
 from .test_bngsim_output_grid import _bngsim_net, _times
+from .test_stop_if_output_steps import needs_bngsim_that_refuses_non_numbers
 from .test_stop_state_1010 import MODEL, _both, _exact
 
 pytestmark = pytest.mark.bngsim
@@ -322,6 +323,7 @@ def test_a_scans_stopped_points_and_their_derivatives_are_the_closed_forms(tmp_p
 # Found by this review: a condition whose value is a tuple
 # ---------------------------------------------------------------------------------------------
 
+@needs_bngsim_that_refuses_non_numbers
 @pytest.mark.parametrize('condition', ['()', '()*2', '()+()'])
 def test_a_condition_that_is_an_empty_tuple_is_refused_not_met(tmp_path, condition):
     """``()`` is Python's empty tuple, and ``_stop_condition_problem`` lets it through (it is
