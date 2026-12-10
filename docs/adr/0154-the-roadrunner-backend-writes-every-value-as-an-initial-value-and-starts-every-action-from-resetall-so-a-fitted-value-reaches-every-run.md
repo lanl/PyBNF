@@ -130,13 +130,20 @@ fitted floating species back to the file's value, which breaks #924's species pa
    `_load_runner` builds a runner for every run of a model with a delayed event (as decision
    6 counts one) and never caches it, and a scan of such a model builds one for each point.
    All three cases above are then right in every evaluation on 2.7.0, 2.10.0 and 2.12.0. A
-   build costs about 1 ms on a one-species model (1.80 to 2.06 ms of CPU time per
-   evaluation with two time courses on 2.12.0, against 0.13 to 0.14 ms on main); a model
-   without a delayed event keeps the cached runner. Under the Euler and Gillespie
-   integrators a fresh runner does not help: RoadRunner then fires a delayed event whose
-   trigger has `initialValue="true"` and is true at t = 0 on a freshly built runner, so in
-   every run (on main, in the first run of each process), and on a reused runner the pending
-   event carries over (Euler, a scan point before a time course: 7 of 20 evaluations wrong
+   build's cost grows with the model: in process CPU time on 2.12.0, a median of 1.6 ms for
+   `tests/bngl_files/raf.xml` (6 species, 6 reactions), 3.7 ms for
+   `examples/raf_sbml/Romano2014.xml` (21 species, 31 reactions) and 9.1 ms for
+   `examples/yeast_cell_cycle/yeast.xml` (32 species, 39 reactions), for RoadRunner's build
+   alone. Through PyBNF a one-species model took 1.80 to 2.06 ms per evaluation of two time
+   courses, against 0.13 to 0.14 ms on main. A model without a delayed event keeps the cached
+   runner. The delayed events are recorded at load; a model pickled before they were (a fit
+   resumed from an older backup) reads them from a fresh build when it first needs them, and
+   is checked then as a load checks it, so a model this backend now refuses raises before its
+   first run. Under the Euler and Gillespie integrators a fresh runner does not help:
+   RoadRunner then fires an event whose trigger has `initialValue="true"` and is true at
+   t = 0 on a freshly built runner, with or without a delay, so a delayed event of that kind
+   would be wrong in every run (on main, in the first run on each built runner), and on a
+   reused runner a pending delayed event carries over (Euler, a scan point before a time course: 7 of 20 evaluations wrong
    on main, 2.12.0, where the same model's control was right in all 20). So
    `SbmlModelNoTimeout` refuses a model with a delayed event under
    `sbml_integrator = euler` or `gillespie`, or with an action whose method is `ssa`,
@@ -194,7 +201,8 @@ tested locally.
   a fresh RoadRunner, simulates the fitted model.
 - **`SbmlModel`** runs the same `execute` in its subprocess. Pickling and `copy.deepcopy`
   carry the new attributes; a model pickled before these attributes existed reads the
-  assignment targets from a fresh build.
+  assignment targets and the delayed events from a fresh build, and is then checked for
+  decisions 6 and 7 before its first run.
 - **Unchanged**: the bngsim SBML and Antimony backends, which build each experiment's engine
   from a template, and multiple shooting and gradient routing, which use only those.
 
@@ -208,9 +216,10 @@ tested locally.
   no longer loads on the RoadRunner backend (decision 6). It loads on
   `sbml_backend = bngsim`, or with `initialValue="true"` when no such trigger can be true at
   t = 0. A delay that is the number 0 does not count.
-- A model with a delayed event is built for every run on the RoadRunner backend, about 1 ms
-  a run on a small model, and no longer loads there under the Euler or Gillespie integrator
-  or with an `ssa` action (decision 7). No model in the repository has a delay other than 0.
+- A model with a delayed event is built for every run on the RoadRunner backend, from about
+  2 ms a run on a small model to about 10 ms on a 30-species one, and no longer loads there
+  under the Euler or Gillespie integrator or with an `ssa` action (decision 7). No model in
+  the repository has a delay other than 0.
 - A fit whose free parameter an initialAssignment defines keeps the fitted value, and a
   condition on one of the assignment's inputs leaves it alone, as before.
 - Cost per evaluation, in process CPU time on RoadRunner 2.12.0: on
@@ -248,6 +257,12 @@ left for an issue of its own.
 - **With the Euler integrator on RoadRunner 2.7.0 and 2.10.0, an event** takes effect one
   output step late: a trigger `time >= 1.5` with output every 1 shows the change at t = 3,
   not t = 2, on lanl main too. 2.12.0 shows it at t = 2.
+- **Under the Euler and Gillespie integrators, an event without a delay (or with a delay of
+  0) whose trigger has `initialValue="true"` and is true at t = 0** fires in the first run on
+  each freshly built runner: the first run of each process, and with `SbmlModel`
+  (`wall_time_sim`) the first action of every evaluation. On lanl main too. Decision 7
+  refuses only the delayed events, which a fresh runner for every run would make wrong in
+  every run.
 - **With the RK4 integrator, no event fires**, with or without a delay, on 2.7.0, 2.10.0 and
   2.12.0, on lanl main too. A delayed event therefore cannot be left pending under RK4, and
   decision 7 does not refuse it.

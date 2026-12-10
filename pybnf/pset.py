@@ -1976,22 +1976,7 @@ class SbmlModelNoTimeout(Model):
             raise PybnfError(f'Failed to load model {self.name}.xml - {message}')
 
         starters, delayed = _events_that_can_start_a_delay_at_time_zero(runner.getSBML())
-        if starters and delayed:
-            raise PybnfError(
-                f'Model {self.name}.xml has events with a trigger whose initialValue is false: '
-                f'{", ".join(starters)}. It also has events with an execution delay: '
-                f'{", ".join(delayed)}. An event of the first kind fires at t = 0 when its '
-                'trigger is true then, and it can trigger a delayed event at t = 0, itself or '
-                'through a value it assigns. The RoadRunner backend cannot run such a model: '
-                "RoadRunner fires a delayed event triggered at t = 0 from the model file's "
-                "values, or from an earlier run's, in some runs and not in others, instead of "
-                'from the values written for the run.',
-                hint=["Set 'sbml_backend = bngsim', which fires these events from the run's "
-                      "values.",
-                      'Or, if no trigger whose initialValue is false can be true at t = 0 for '
-                      'any parameter values the fit tries, set initialValue="true" on those '
-                      'events: they then behave the same, and the RoadRunner backend accepts '
-                      'the model.'])
+        self._refuse_events(starters, delayed)
 
         self.species_names = set(runner.model.getFloatingSpeciesIds()).union(set(runner.model.getBoundarySpeciesIds()))
         self.global_param_names = tuple(runner.model.getGlobalParameterIds())
@@ -2001,13 +1986,7 @@ class SbmlModelNoTimeout(Model):
         self._run_pins = None  # keys whose assignment this run removed; None between runs
         self._run_values = None  # every initial value this run wrote; None between runs
         # A delayed event can still be pending when a run ends; see _load_runner.
-        self._fresh_runner_each_run = bool(delayed)
         self._delayed_events = tuple(delayed)
-        if integrator in ('euler', 'gillespie'):
-            self._refuse_delays_off_cvode(f'sbml_integrator = {integrator}')
-        for act in self.actions:
-            if act.method == 'ssa':
-                self._refuse_delays_off_cvode(f"the '{act.suffix}' action's method ssa")
 
         logger.debug(f'Loaded model {self.name} with Roadrunner')
 
@@ -2056,7 +2035,7 @@ class SbmlModelNoTimeout(Model):
         ``reset(SelectionRecord.ALL)`` alike), so on a reused runner it would fire in the
         next run with the earlier run's values (ADR-0154). A fresh build has none pending.
         """
-        if self._fresh_runner_each_run:
+        if self._delayed_event_names():
             return self._build_runner()
         key = self.abs_file_path
         runner = _RUNNER_CACHE.get(key)
@@ -2094,32 +2073,76 @@ class SbmlModelNoTimeout(Model):
             with open(f'{file_prefix}{mut.suffix}.xml', 'w') as out:
                 out.write(self.model_text(mut=mut))
 
-    def _refuse_delays_off_cvode(self, what):
-        """Refuse to run a model with a delayed event under an integrator other than CVODE.
+    def _refuse_events(self, starters, delayed):
+        """Refuse, at load, a model whose events the RoadRunner backend cannot run right
+        (ADR-0154 decisions 6 and 7): ``starters`` and ``delayed`` are
+        :func:`_events_that_can_start_a_delay_at_time_zero`'s lists for this model."""
+        if starters and delayed:
+            raise PybnfError(
+                f'Model {self.name}.xml has events with a trigger whose initialValue is false: '
+                f'{", ".join(starters)}. It also has events with an execution delay: '
+                f'{", ".join(delayed)}. An event of the first kind fires at t = 0 when its '
+                'trigger is true then, and it can trigger a delayed event at t = 0, itself or '
+                'through a value it assigns. The RoadRunner backend cannot run such a model: '
+                "RoadRunner fires a delayed event triggered at t = 0 from the model file's "
+                "values, or from an earlier run's, in some runs and not in others, instead of "
+                'from the values written for the run.',
+                hint=["Set 'sbml_backend = bngsim', which fires these events from the run's "
+                      "values.",
+                      'Or, if no trigger whose initialValue is false can be true at t = 0 for '
+                      'any parameter values the fit tries, set initialValue="true" on those '
+                      'events: they then behave the same, and the RoadRunner backend accepts '
+                      'the model.'])
+        if self.integrator in ('euler', 'gillespie'):
+            self._refuse_delays_off_cvode(delayed, f'sbml_integrator = {self.integrator}')
+        for act in self.actions:
+            if act.method == 'ssa':
+                self._refuse_delays_off_cvode(delayed, f"the '{act.suffix}' action's method ssa")
+
+    def _refuse_delays_off_cvode(self, delayed, what):
+        """Refuse to run a model with the delayed events ``delayed`` under an integrator other
+        than CVODE.
 
         A fresh runner for every run (:meth:`_load_runner`) keeps a pending delayed event out
         of the next run under CVODE. Under the Euler and Gillespie integrators RoadRunner
-        fires, on a freshly built runner, a delayed event whose trigger is true at t = 0 even
-        when its initialValue is true, so a fresh runner is wrong there in every run, and a
-        reused one carries the pending event (ADR-0154)."""
-        if not self._delayed_events:
+        fires, on a freshly built runner, an event whose trigger is true at t = 0 even when
+        its initialValue is true, so with a fresh runner for every run a delayed event of
+        that kind would fire wrongly in every run, and a reused runner carries a pending
+        delayed event into the next run (ADR-0154)."""
+        if not delayed:
             return
         raise PybnfError(
             f'Model {self.name}.xml has events with an execution delay: '
-            f'{", ".join(self._delayed_events)}, and {what} runs it with an integrator other '
+            f'{", ".join(delayed)}, and {what} runs it with an integrator other '
             'than CVODE. The RoadRunner backend runs a model with a delayed event only with '
-            'CVODE: under the Euler and Gillespie integrators RoadRunner fires a delayed event '
+            'CVODE: under the Euler and Gillespie integrators RoadRunner fires an event '
             'whose trigger is true at t = 0 on a freshly built model even when its trigger\'s '
             'initialValue is true, and on a reused model a delayed event still pending when a '
             'run ends fires in the next run.',
             hint=["Use 'sbml_integrator = cvode' and method ode for this model's actions."])
+
+    def _delayed_event_names(self):
+        """The events of the model that have an execution delay (as
+        :func:`_events_that_can_start_a_delay_at_time_zero` counts one), read when the model
+        loads. A model pickled before this attribute existed (a fit resumed from an older
+        backup) reads them from a fresh build of the same file, and is checked then as a load
+        checks it (:meth:`_refuse_events`), so a model this backend now refuses raises before
+        its first run."""
+        delayed = getattr(self, '_delayed_events', None)
+        if delayed is None:
+            starters, found = _events_that_can_start_a_delay_at_time_zero(
+                self._build_runner().getSBML())
+            self._refuse_events(starters, found)
+            delayed = self._delayed_events = tuple(found)
+        return delayed
 
     def add_action(self, action):
         if action.method not in ('ode', 'ssa'):
             raise PybnfError(f'time_course or param_scan method {action.method} is not possible with an SBML model. Options are '
                              'ode or ssa.')
         if action.method == 'ssa':
-            self._refuse_delays_off_cvode(f"the '{action.suffix}' action's method ssa")
+            self._refuse_delays_off_cvode(self._delayed_event_names(),
+                                          f"the '{action.suffix}' action's method ssa")
         if getattr(action, 'preequilibrate', False):
             # New-era pre-equilibration (ADR-0052, #440) needs state carried over between the
             # equilibration and measurement phases. The RoadRunner/SBML backend resets every
@@ -2464,7 +2487,7 @@ class SbmlModelNoTimeout(Model):
             res_array = None
             labels = None
             for i, x in enumerate(points):
-                if i > 0 and self._fresh_runner_each_run:
+                if i > 0 and self._delayed_event_names():
                     # A delayed event still pending when the previous point's run ended
                     # would fire in this one (_load_runner), so each point gets a runner
                     # built for it. Such a runner is never cached, so execute's release of
@@ -2475,7 +2498,7 @@ class SbmlModelNoTimeout(Model):
                 # the previous point's run changed carries over (#837).
                 self._write_initial_value(runner, act.param, x)
                 self._reset(runner)
-                if i == 0 or self._fresh_runner_each_run:
+                if i == 0 or self._delayed_event_names():
                     # After the first point's write, which goes through the runner itself
                     # for a symbol an initialAssignment defines; later points' writes do
                     # not (the assignment is gone), so the integrator is selected once, or
