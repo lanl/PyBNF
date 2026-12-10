@@ -615,6 +615,8 @@ def _bng2pl_nfsim_refusal(params):
 def bng2pl_network_free_refusals(action_lines):
     """``[(kind, suffix, BNG2.pl's message, cause)]`` for each network-free action among
     ``action_lines`` that BNG2.pl refuses to run (BNG2.pl 2.9.3, ``Perl2/BNGAction.pm``; #999).
+    BioNetGen 2.9.4 and later, with NFsim 2, also run ``sample_times`` when the action gives no
+    ``t_end``; this still refuses it, as 2.9.3 needs.
     ``cause`` is one of :data:`BNG2PL_NF_GRID`, :data:`BNG2PL_NF_METHOD`,
     :data:`BNG2PL_NF_CONTINUE`.
 

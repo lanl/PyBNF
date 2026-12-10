@@ -101,7 +101,7 @@ PEtab bundle on demand; generated copies are deliberately not committed in this 
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Salazar-Cavazos-2019/egfr_simpull
 pybnf -c egfr_simpull.conf                # raise population_size/max_iterations for a full fit
 python make_petab.py                      # generate and validate a local PEtab bundle

@@ -64,7 +64,7 @@ in this gallery.
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Monine-2010/tlbr
 pybnf -c tlbr.conf
 # reproduction figure (NFsim at Monine's Table-1 fit vs. Fig 2a):

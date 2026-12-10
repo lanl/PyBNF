@@ -1,3 +1,4 @@
+from ._bionetgen import BIONETGEN_2_9_4, bionetgen_version
 from .context import pset, raises
 from os import environ
 from os import mkdir
@@ -704,10 +705,12 @@ class TestRequireNoProtocolActions:
 
     @pytest.mark.bionetgen
     def test_bng2_reads_a_bare_value_or_a_quote_inside_a_string_as_code(self, tmp_path):
-        # Review addition, the oracle for refusing these two shapes: BNG2.pl does not read
-        # either as the data it looks like. A bare value aborts under `use strict` (so a bare
-        # value it does accept is a call), and the " -> ' swap of an action-block line makes
-        # Perl parse a string's text. The quoted value is the one it reads.
+        # Review addition, the oracle for refusing these two shapes: BNG2.pl 2.9.3 does not
+        # read either as the data it looks like. A bare value aborts under `use strict` (so a
+        # bare value it does accept is a call), and the " -> ' swap of an action-block line
+        # makes Perl parse a string's text. The quoted value is the one it reads. BioNetGen
+        # 2.9.4 reads a bare word as the string it spells and refuses the quote. The refusal
+        # stays, since 2.9.3 reads the bare value otherwise.
         import shutil
         import subprocess
         bng2 = shutil.which('BNG2.pl')
@@ -720,11 +723,17 @@ class TestRequireNoProtocolActions:
                 _ACTIONS_MODEL + f'begin actions\n{line}\nend actions\n')
             runs[name] = subprocess.run([bng2, f'{name}.bngl'], cwd=tmp_path,
                                         capture_output=True, text=True)
-        assert runs['bare'].returncode != 0
-        assert 'Bareword "unlimited" not allowed' in runs['bare'].stdout + runs['bare'].stderr
-        assert runs['quote'].returncode != 0
-        assert "Nauty'" in runs['quote'].stdout + runs['quote'].stderr
         assert runs['quoted'].returncode == 0 and (tmp_path / 'quoted.net').exists()
+        assert runs['quote'].returncode != 0
+        if bionetgen_version(bng2) >= BIONETGEN_2_9_4:
+            assert runs['bare'].returncode == 0, runs['bare'].stdout
+            assert ((tmp_path / 'bare.net').read_text().split('begin species')[1]
+                    == (tmp_path / 'quoted.net').read_text().split('begin species')[1])
+            assert 'Unterminated quoted string' in runs['quote'].stdout + runs['quote'].stderr
+        else:
+            assert runs['bare'].returncode != 0
+            assert 'Bareword "unlimited" not allowed' in runs['bare'].stdout + runs['bare'].stderr
+            assert "Nauty'" in runs['quote'].stdout + runs['quote'].stderr
 
     @pytest.mark.parametrize('line', [
         'generate_network({overwrite=>1}); $model->setParameter("k",5)',

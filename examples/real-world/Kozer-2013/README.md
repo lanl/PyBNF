@@ -68,7 +68,7 @@ edited by Eshan D. Mitra for PyBioNetFit, and upgraded to the edition-2 surface 
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Kozer-2013/<slug>
 pybnf -c <slug>.conf
 ```

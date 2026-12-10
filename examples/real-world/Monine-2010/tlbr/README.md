@@ -126,7 +126,7 @@ bundle on demand; generated copies are deliberately not committed in this galler
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Monine-2010/tlbr
 pybnf -c tlbr.conf                    # raise population_size for a full fit (the fit is sloppy; see VALIDATION.md)
 python make_petab.py                 # generate and validate a local PEtab bundle

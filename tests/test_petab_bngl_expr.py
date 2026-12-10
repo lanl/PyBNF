@@ -29,6 +29,8 @@ from pybnf._bngl_expr import (
     evaluate_parameters_partial,
 )
 
+from ._bionetgen import BIONETGEN_2_9_4, bionetgen_version
+
 #: ``(expression, value BNG2.pl computes)``. Self-contained, so each one can be
 #: dropped straight into a parameters block.
 BNG_VERIFIED = [
@@ -61,7 +63,7 @@ BNG_VERIFIED = [
     ('1==1', 1.0),
     ('1!=1', 0.0),
     ('1~=2', 1.0),                # ~= is BNG2.pl's alias for !=
-    ('2&&3', 1.0),                # normalised, unlike Perl's own &&
+    ('2&&3', 1.0),                # normalised, unlike Perl's own && (but see below)
     ('0&&3', 0.0),
     ('0||5', 1.0),                # 1.0, not 5
     ('1+2>2', 1.0),               # + binds tighter than >
@@ -165,6 +167,11 @@ def test_bng_verified_table_still_matches_bng2pl(tmp_path):
     names = {f'p{i}': text for i, (text, _) in enumerate(BNG_VERIFIED)}
     block = '\n'.join(f'  {name}  {text}' for name, text in names.items())
     (tmp_path / 'probe.bngl').write_text(_PROBE_MODEL.format(block=block))
+    # BioNetGen 2.9.4 and later return the last operand of an && whose operands are all
+    # nonzero (RuleWorld/bionetgen#377). The table keeps 1, which run_network and bngsim
+    # give and 2.9.3 gave.
+    regressed = ({'2&&3': 3.0} if bionetgen_version(shutil.which('BNG2.pl')) >= BIONETGEN_2_9_4
+                 else {})
 
     proc = subprocess.run([shutil.which('BNG2.pl'), 'probe.bngl'], check=False,
                           cwd=tmp_path, capture_output=True, text=True, timeout=300)
@@ -185,6 +192,7 @@ def test_bng_verified_table_still_matches_bng2pl(tmp_path):
 
     mismatched = []
     for i, (text, expected) in enumerate(BNG_VERIFIED):
+        expected = regressed.get(text, expected)
         actual = computed.get(f'p{i}')
         if actual is None or actual != pytest.approx(expected):
             mismatched.append(f'  {text!r}: table says {expected!r}, BNG2.pl says {actual!r}')

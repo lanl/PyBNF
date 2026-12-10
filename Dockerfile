@@ -22,12 +22,15 @@
 #
 
 ARG PYTHON_VERSION=3.13
-ARG BIONETGEN_VERSION=BioNetGen-2.9.3
+ARG BIONETGEN_VERSION=BioNetGen-2.9.5
+# The digest GitHub publishes for the release asset ${BIONETGEN_VERSION}-linux.tar.gz.
+ARG BIONETGEN_SHA256=857aae078d30e02c47a54db02f1d94c565abb96c0c0b9dc2a582eba91ee2deca
 
 
 ### BioNetGen: fetch the prebuilt Linux release (no from-source compile)
 FROM python:${PYTHON_VERSION}-slim AS bionetgen
 ARG BIONETGEN_VERSION
+ARG BIONETGEN_SHA256
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -44,8 +47,11 @@ WORKDIR /usr/src
 RUN curl -fsSL \
       "https://github.com/RuleWorld/bionetgen/releases/download/${BIONETGEN_VERSION}/${BIONETGEN_VERSION}-linux.tar.gz" \
       -o bionetgen.tar.gz && \
-    tar -xzf bionetgen.tar.gz && \
-    rm bionetgen.tar.gz
+    echo "${BIONETGEN_SHA256}  bionetgen.tar.gz" | sha256sum -c - && \
+    mkdir unpacked && \
+    tar -xzf bionetgen.tar.gz -C unpacked && \
+    mv "$(dirname "$(find unpacked -name BNG2.pl -print -quit)")" BioNetGen && \
+    rm -rf bionetgen.tar.gz unpacked
 
 
 ### PyBNF wheel build container
@@ -61,8 +67,6 @@ RUN python -m pip wheel --no-cache-dir --no-deps --wheel-dir /wheels .
 ### Runtime container
 FROM python:${PYTHON_VERSION}-slim
 
-ARG BIONETGEN_VERSION
-
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -70,7 +74,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     perl && \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=bionetgen /usr/src/${BIONETGEN_VERSION} /usr/BioNetGen
+COPY --from=bionetgen /usr/src/BioNetGen /usr/BioNetGen
 COPY --from=pybnf-build /wheels /tmp/wheels
 
 # Install PyBNF's PUBLIC runtime dependencies explicitly, then install the wheel

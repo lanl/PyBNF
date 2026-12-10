@@ -56,6 +56,8 @@ from pybnf.petab.parameters import (
 from pybnf.printing import PybnfError
 from pybnf.pset import FreeParameter
 
+from ._bionetgen import BIONETGEN_2_9_4, bionetgen_version
+
 DEMO_DIR = Path(__file__).resolve().parents[1] / 'examples' / 'demo'
 # The new-era (edition 2) demo conf: the PEtab v2 exporter requires a modern config and
 # reads the new-era data surface (model: / experiment: / data:), not the legacy linkage
@@ -5463,20 +5465,29 @@ class TestEdition2ModelActionsRule:
 
     def test_a_directive_line_with_a_second_statement_is_refused_at_load_and_export(
             self, tmp_path, monkeypatch):
-        # #969 review. BNG2.pl evaluates a loose setOption line as Perl, so the second statement
-        # runs: the oracle is BNG2.pl running the model file as written (plus a network and a
-        # simulation), which decays at the L = 5 closed form. The rule refuses the line, naming
-        # it, at load and at export alike.
-        _bng2_or_skip()
+        # #969 review. BNG2.pl 2.9.3 evaluates a loose setOption line as Perl, so the second
+        # statement runs: the oracle is BNG2.pl running the model file as written (plus a
+        # network and a simulation), which decays at the L = 5 closed form. BioNetGen 2.9.4
+        # refuses a second statement in the line. The rule refuses the line, naming it, at
+        # load and at export alike.
+        import subprocess
+        bng2 = _bng2_or_skip()
         compound = 'setOption("NumberPerQuantityUnit",1); $model->setParameter("L",5)'
         conf = _decay_job(tmp_path / 'job', f'{compound}\n{_block(self.GEN)}')
         text = (conf.parent / 'decay.bngl').read_text()
-        as_written = _run_bng2(text + 'simulate({method=>"ode",t_end=>4,n_steps=>4,suffix=>"tc"})\n',
-                               tmp_path / 'bng', 'as_written')
-        run = Data(file_name=str(as_written / 'as_written_tc.gdat'))
-        t = run.data[:, run.cols['time']]
-        np.testing.assert_allclose(run.data[:, run.cols['A_tot']],
-                                   100 * np.exp(-0.5 * 5.0 * t), rtol=1e-5)
+        simulate = 'simulate({method=>"ode",t_end=>4,n_steps=>4,suffix=>"tc"})\n'
+        if bionetgen_version(bng2) >= BIONETGEN_2_9_4:
+            (tmp_path / 'as_written.bngl').write_text(text + simulate)
+            refused = subprocess.run([str(bng2), 'as_written.bngl'], cwd=tmp_path,
+                                     capture_output=True, text=True)
+            assert refused.returncode != 0
+            assert 'forbidden characters' in refused.stdout + refused.stderr
+        else:
+            as_written = _run_bng2(text + simulate, tmp_path / 'bng', 'as_written')
+            run = Data(file_name=str(as_written / 'as_written_tc.gdat'))
+            t = run.data[:, run.cols['time']]
+            np.testing.assert_allclose(run.data[:, run.cols['A_tot']],
+                                       100 * np.exp(-0.5 * 5.0 * t), rtol=1e-5)
         number = self._line_of(conf, compound)
         at_load = self._load_error(conf, monkeypatch)
         assert (f'-- line {number}: {compound}. In an edition-2' in at_load

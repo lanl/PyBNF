@@ -15,9 +15,10 @@ The oracle throughout is BNG2.pl 2.9.3 itself:
   installed, so the table cannot drift from BioNetGen.
 * An unquoted action argument is Perl to BNG2.pl, where ``^`` is XOR (``10^3`` is 9). Nobody
   means that, so PyBNF refuses an unquoted ``^`` or ``**`` when it loads the model.
-* A negative number raised to a power is read two ways inside BioNetGen itself.
+* A negative number raised to a power is read two ways inside BioNetGen 2.9.3 and earlier.
   ``test_bionetgen_reads_a_minus_before_a_power_two_ways`` shows it: BNG2.pl's arithmetic gives
-  ``-2^2`` as 4, but it copies the text into the network file, where the simulators give -4.
+  ``-2^2`` as 4, but it copies the text into the network file, where the simulators give -4
+  (2.9.4 writes it in parentheses).
   PyBNF cannot know which the author meant, so it refuses the expression and asks for
   parentheses. BNG2.pl brackets every other signed or chained power when it writes the file,
   so those are read as BNG2.pl reads them, except in text taken from a network file, which is
@@ -38,6 +39,7 @@ from pybnf.bngsim_model import expressions, net_model, parsing
 from pybnf.printing import PybnfError
 from pybnf.pset import BNGLModel, FailedSimulationError, FreeParameter, ModelError, PSet
 
+from ._bionetgen import BIONETGEN_2_9_4, bionetgen_version
 from ._bngl_differential import _locate_bng2
 
 FIXTURES = Path(__file__).resolve().parent / 'bngl_files'
@@ -393,11 +395,14 @@ def test_initial_amount_refresh_fails_loudly(initializers, params, refuse, error
 
 # ------------------------------------------ a minus sign directly before a power
 def test_bionetgen_reads_a_minus_before_a_power_two_ways(tmp_path):
-    """Why PyBNF refuses ``-2^2`` where it evaluates BNGL itself: BioNetGen has two answers.
+    """Why PyBNF refuses ``-2^2`` where it evaluates BNGL itself: BioNetGen 2.9.3 has two
+    answers.
 
-    BNG2.pl's own arithmetic (its XML ``value``) gives (-2)^2 = 4. The network file it writes
-    for a run keeps the text ``-2^2``, and run_network, which simulates that file, starts the
-    species at -(2^2) = -4.
+    BNG2.pl's own arithmetic (its XML ``value``) gives (-2)^2 = 4. The network file 2.9.3
+    writes for a run keeps the text ``-2^2``, and run_network, which simulates that file,
+    starts the species at -(2^2) = -4. BioNetGen 2.9.4 writes ``(-2)^2`` there
+    (RuleWorld/bionetgen#341), so both give 4. The refusal stays for users of an earlier
+    release, and because bngsim reads ``-2^2`` in a network file as -4.
     """
     bng2 = _locate_bng2()
     if bng2 is None:
@@ -412,7 +417,8 @@ def test_bionetgen_reads_a_minus_before_a_power_two_ways(tmp_path):
     subprocess.run(['perl', bng2, 'minus.bngl'], cwd=tmp_path, check=True,
                    capture_output=True, timeout=120)
     assert _bng2pl_parameter_values(tmp_path / 'minus.xml')['a'] == 4.0
-    assert np.loadtxt(tmp_path / 'minus.cdat', ndmin=2)[0, 1] == -4.0
+    simulated = 4.0 if bionetgen_version(bng2) >= BIONETGEN_2_9_4 else -4.0
+    assert np.loadtxt(tmp_path / 'minus.cdat', ndmin=2)[0, 1] == simulated
 
 
 @pytest.mark.parametrize('text', ['"-2^2"', '2*-3^2', '-2.5^2', 'exp(-1^2)'])
