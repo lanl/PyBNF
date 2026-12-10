@@ -1669,7 +1669,7 @@ Algorithm Options
     * ``refine_method = gntr``
 
 **sbml_integrator**
-  Which integrator to use for SBML models. Options are ``cvode``, ``rk4``, ``gillespie``, or ``euler``, and are described in the `libroadrunner documentation <https://libroadrunner.readthedocs.io/en/latest/>`_. If your ``time_course`` or ``param_scan`` key specifies ``method: ssa``, then ``gillespie`` is used for that action, overriding this setting. 
+  Which integrator to use for SBML models. Options are ``cvode``, ``rk4``, ``gillespie``, or ``euler``, and are described in the `libroadrunner documentation <https://libroadrunner.readthedocs.io/en/latest/>`_. If your ``time_course`` or ``param_scan`` key specifies ``method: ssa``, then ``gillespie`` is used for that action, overriding this setting. On the default ``roadrunner`` backend a model with a delayed event is refused under ``euler`` and ``gillespie`` and with an ``ssa`` action, and no event fires under ``rk4`` (see Troubleshooting). 
   
   Default: cvode
   
@@ -1683,7 +1683,11 @@ Algorithm Options
   Which simulation engine runs SBML models: ``roadrunner`` (the default, libRoadRunner) or
   ``bngsim`` (the BioNetGen simulator). The ``bngsim`` backend supports a restricted set of
   integrators (see the ``sbml_integrator`` key) and only the ``ode`` and ``ssa`` simulation
-  methods.
+  methods. The ``roadrunner`` backend refuses a model that has an event whose trigger has
+  ``initialValue="false"`` and an event with a delay; the ``bngsim`` backend runs it (see
+  Troubleshooting). On the ``roadrunner`` backend a model with a delayed event (a delay other
+  than the number 0) runs only with ``sbml_integrator = cvode`` and ``ode`` actions, and is
+  built afresh for every run.
 
   Default: roadrunner
 

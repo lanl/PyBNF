@@ -15,6 +15,7 @@ from .priors import TruncatedPrior, build_prior
 import heapq
 import time
 import traceback
+from xml.etree import ElementTree
 import roadrunner as rr
 import pickle
 import os
@@ -1826,9 +1827,13 @@ class NetModel(BNGLModel):
 # absolute file path. A RoadRunner depends only on the model *structure* (the
 # compiled SBML), not on FreeParameter values -- those are applied per
 # evaluation by SbmlModelNoTimeout._modify_params. Compiling one from XML
-# costs ~3.8 ms on raf.xml; reusing one and re-applying parameters via
-# setattr/init + reset is ~0.01 ms (a ~400x per-evaluation saving on the
-# default SBML backend). The runner is not picklable and the model is
+# costs ~3.8 ms on raf.xml; reusing one and re-applying parameters as the
+# model's initial values + resetAll is ~0.01 ms (a ~400x per-evaluation saving
+# on the default SBML backend). Those writes go through ``runner.model``, which
+# ``resetToOrigin()`` discards; a write through the runner itself (the one a
+# symbol defined by an initialAssignment needs) survives ``resetToOrigin()``,
+# so a runner that took one is dropped from the cache (#829, #837, #924).
+# The runner is not picklable and the model is
 # unpickled fresh in each dask worker per evaluation, so an instance attribute
 # would rebuild the runner every evaluation; the cache lives at module scope
 # (one per worker process) to amortize across the fit -- mirroring the
@@ -1845,6 +1850,93 @@ class NetModel(BNGLModel):
 # exists once the runner is reused, so loadState would buy nothing and risk
 # corrupting results.
 _RUNNER_CACHE = {}
+# For each cached runner, the initial-value keys of the initialAssignments a write through
+# the runner itself has removed from it; ``resetToOrigin()`` does not restore them
+# (SbmlModelNoTimeout._write_initial_value).
+_RUNNER_PINS = {}
+
+
+def _holds_other_integrator(runner):
+    """Whether ``runner`` holds an integrator other than CVODE, which an earlier run on it
+    selected. A write through the runner itself (SbmlModelNoTimeout._write_initial_value)
+    then crashes the process on RoadRunner 2.7.0 and 2.10.0 if one is Euler, whichever is
+    selected, and raises on 2.5.0 while Gillespie is selected."""
+    existing = getattr(runner, 'getExistingIntegratorNames', None)
+    return existing is None or any(name != 'cvode' for name in existing())
+
+
+def _species_in_assigned_compartments(runner):
+    """``{species: initial concentration or None}`` for every species in a compartment whose
+    size an initialAssignment or an assignment rule sets (SbmlModelNoTimeout._reset), read
+    from a freshly loaded ``runner``. The concentration is the model file's, for a species
+    the file gives by ``initialConcentration``; None for one given by ``initialAmount`` or by
+    an initialAssignment of its own, whose amount RoadRunner keeps. A species an assignment
+    rule defines is left out: the rule gives its value at every time, and RoadRunner refuses
+    a write to its initial value. Empty when no compartment's size is assigned, which is the
+    common case and costs nothing per run."""
+    elements = [(element.tag.rsplit('}', 1)[-1], element)
+                for element in ElementTree.fromstring(runner.getSBML()).iter()]
+    assigned = set(runner.getInitialAssignmentIds())
+    ruled = {element.get('variable') for tag, element in elements if tag == 'assignmentRule'}
+    compartments = set(runner.model.getCompartmentIds()) & (assigned | ruled)
+    if not compartments:
+        return {}
+    sized = {}
+    for tag, element in elements:
+        if tag != 'species' or element.get('compartment') not in compartments:
+            continue
+        species = element.get('id')
+        if species is None or species in ruled:
+            continue
+        given_as_concentration = element.get('initialConcentration') is not None and species not in assigned
+        sized[species] = runner.model[f'init([{species}])'] if given_as_concentration else None
+    return sized
+
+
+_MATHML = '{http://www.w3.org/1998/Math/MathML}'
+
+
+def _is_literal_zero(math):
+    """Whether the MathML element ``math`` is the number 0 written as a single ``<cn>``
+    (any type: for ``e-notation`` and ``rational`` the text before ``<sep/>`` is the
+    mantissa or the numerator)."""
+    nodes = list(math)
+    if len(nodes) != 1 or nodes[0].tag != f'{_MATHML}cn':
+        return False
+    try:
+        return float((nodes[0].text or '').strip()) == 0.0
+    except ValueError:
+        return False
+
+
+def _events_that_can_start_a_delay_at_time_zero(sbml):
+    """``(starters, delayed)`` for the SBML text ``sbml``: the events whose trigger has
+    ``initialValue="false"``, and the events that have an execution delay, each named by its
+    id. A starter fires at t = 0 when its trigger is true then, and it can trigger a delayed
+    event at t = 0, itself or through a value it assigns. RoadRunner fires a delayed event
+    triggered at t = 0 from the model file's values, or from an earlier run's, in some runs and
+    not in others, instead of from the values written for the run (ADR-0154). Under the CVODE
+    integrator nothing else fires at t = 0: a trigger with ``initialValue="true"`` fires only
+    when it turns true, and only an assignment at t = 0 can turn it true then. A Level 2
+    trigger has no initialValue attribute and behaves as ``initialValue="true"``. RoadRunner
+    fires an event without a delay at t = 0 from the written values, and runs a delay that is
+    the number 0 as no delay, so neither counts as delayed. A delayed event is also the one
+    RoadRunner can leave pending when a run ends (:meth:`SbmlModelNoTimeout._load_runner`)."""
+    root = ElementTree.fromstring(sbml)
+    ns = root.tag[:root.tag.index('}') + 1] if root.tag.startswith('{') else ''
+    starters, delayed = [], []
+    events = root.iterfind(f'{ns}model/{ns}listOfEvents/{ns}event')
+    for position, event in enumerate(events, 1):
+        name = event.get('id') or f'the event at position {position} in listOfEvents'
+        trigger = event.find(f'{ns}trigger')
+        delay = event.find(f'{ns}delay')
+        if trigger is not None and trigger.get('initialValue') in ('false', '0'):
+            starters.append(name)
+        # A Level 3 Version 2 delay may leave out its math, which means no delay.
+        math = delay.find(f'{_MATHML}math') if delay is not None else None
+        if math is not None and not _is_literal_zero(math):
+            delayed.append(name)
+    return starters, delayed
 
 
 class SbmlModelNoTimeout(Model):
@@ -1883,11 +1975,54 @@ class SbmlModelNoTimeout(Model):
                 message = 'There were errors in parsing this SBML file. See log for details.'
             raise PybnfError(f'Failed to load model {self.name}.xml - {message}')
 
+        starters, delayed = _events_that_can_start_a_delay_at_time_zero(runner.getSBML())
+        self._refuse_events(starters, delayed)
+
         self.species_names = set(runner.model.getFloatingSpeciesIds()).union(set(runner.model.getBoundarySpeciesIds()))
         self.global_param_names = tuple(runner.model.getGlobalParameterIds())
         self.param_names = self.species_names.union(set(self.global_param_names))
+        self._initial_assignment_ids = frozenset(runner.getInitialAssignmentIds())
+        self._sized_species = _species_in_assigned_compartments(runner)
+        self._run_pins = None  # keys whose assignment this run removed; None between runs
+        self._run_values = None  # every initial value this run wrote; None between runs
+        # A delayed event can still be pending when a run ends; see _load_runner.
+        self._delayed_events = tuple(delayed)
 
         logger.debug(f'Loaded model {self.name} with Roadrunner')
+
+    def __setstate__(self, state):
+        """Restore a pickled model. A model pickled before the records a load makes existed
+        (a fit resumed with ``pybnf -r`` from an older backup) gets them here, from one fresh
+        build of its file, so the copies each evaluation makes inherit them instead of each
+        reading them from fresh builds, and it is checked as a load checks it
+        (:meth:`_refuse_events`), so a model this backend now refuses stops the resumed fit
+        while its backup loads, before any simulation. If the file cannot be loaded now, the
+        records are left for the readers that need them (:meth:`_delayed_event_names`,
+        :meth:`_initial_assignment_targets`, :meth:`_species_sized_by_assignment`), which
+        raise RoadRunner's error at the first run as before."""
+        self.__dict__.update(state)
+        if all(state.get(name) is not None
+               for name in ('_delayed_events', '_initial_assignment_ids', '_sized_species')):
+            return
+        try:
+            runner = self._build_runner()
+        except RuntimeError:
+            return
+        if state.get('_initial_assignment_ids') is None:
+            self._initial_assignment_ids = frozenset(runner.getInitialAssignmentIds())
+        if state.get('_sized_species') is None:
+            self._sized_species = _species_in_assigned_compartments(runner)
+        if state.get('_delayed_events') is None:
+            starters, delayed = _events_that_can_start_a_delay_at_time_zero(runner.getSBML())
+            try:
+                self._refuse_events(starters, delayed)
+            except PybnfError as refusal:
+                raise PybnfError(refusal.log_message, hint=refusal.hints + [
+                    'This model comes from a saved fit, which keeps the settings of the '
+                    'configuration file it started with: editing that file does not change '
+                    'them, so a remedy that changes a setting needs a new fit. An edit to the '
+                    'model file does take effect when the fit resumes.']) from None
+            self._delayed_events = tuple(delayed)
 
     def copy_with_param_set(self, pset):
 
@@ -1902,8 +2037,8 @@ class SbmlModelNoTimeout(Model):
         per process and reused, so the per-evaluation reload that a saved
         compiled state would speed up no longer happens, and ``loadState``
         would poison other cached runners (see the ``_RUNNER_CACHE`` note).
-        ``setattr`` on an XML-loaded runner is PyBNF's long-standing,
-        always-correct parameter-mutation path.
+        Parameters are then written as initial values
+        (:meth:`_write_initial_value`).
         """
         return rr.RoadRunner(self.abs_file_path)
 
@@ -1914,18 +2049,37 @@ class SbmlModelNoTimeout(Model):
         per evaluation by :meth:`_modify_params`), so it is built once per
         worker process and reused across evaluations via ``_RUNNER_CACHE``.
         Before each reuse it is restored to its freshly-loaded baseline with
-        ``resetToOrigin()``, which resets global parameters and species initial
-        values to the loaded XML state -- making a reused runner bit-identical
-        to a fresh load (verified on raf.xml) while skipping the ~3.8 ms
-        rebuild. RoadRunner builds that predate ``resetToOrigin()`` are never
-        cached, so they fall back to rebuilding a fresh runner each call
-        (prior behavior).
+        ``resetToOrigin()``, which discards every initial value written through
+        ``runner.model`` -- making a reused runner bit-identical to a fresh load
+        (verified on raf.xml) while skipping the ~3.8 ms rebuild. An
+        initialAssignment that a write through the runner itself removed stays
+        removed (#829), so such a runner is reused only by a model whose every
+        run writes that symbol again first (:meth:`_rewritten_keys`); otherwise
+        it is rebuilt. A runner that holds an integrator other than CVODE is also
+        rebuilt unless every such symbol a run of mine may write is already removed
+        from it (:meth:`_written_targets`), so that no write through the runner itself
+        reaches it (:func:`_holds_other_integrator`). RoadRunner builds that predate
+        ``resetToOrigin()`` are never cached, so they fall back to rebuilding a fresh
+        runner each call (prior behavior).
+
+        A model with an event that has an execution delay gets a fresh runner for every
+        run, never a cached one, and so does each point of a scan (:meth:`_run_action`).
+        RoadRunner keeps a delayed event that is still pending when a run ends, and no
+        reset removes it (``reset``, ``resetAll``, ``resetToOrigin`` and
+        ``reset(SelectionRecord.ALL)`` alike), so on a reused runner it would fire in the
+        next run with the earlier run's values (ADR-0154). A fresh build has none pending.
         """
+        if self._delayed_event_names():
+            return self._build_runner()
         key = self.abs_file_path
         runner = _RUNNER_CACHE.get(key)
-        if runner is not None:
+        pins = _RUNNER_PINS.get(key, frozenset())
+        if runner is not None and pins <= self._rewritten_keys() and (
+                not _holds_other_integrator(runner) or pins >= self._written_targets()):
             runner.resetToOrigin()
             return runner
+        _RUNNER_CACHE.pop(key, None)
+        _RUNNER_PINS.pop(key, None)
         runner = self._build_runner()
         if hasattr(runner, 'resetToOrigin'):
             _RUNNER_CACHE[key] = runner
@@ -1938,12 +2092,11 @@ class SbmlModelNoTimeout(Model):
         :return:
         """
         logger.info(f'Generating model text for {self.name}')
-        runner = self._load_runner()
-        self._modify_params(runner)
-        if mut:
-            self._apply_mutant(mut, runner)
-        runner.reset()
-        return runner.getCurrentSBML()
+        runner = self._prepare_runner(mut)
+        try:
+            return runner.getCurrentSBML()
+        finally:
+            self._release_runner(runner)
 
     def save(self, file_prefix):
         with open(f'{file_prefix}.xml', 'w') as out:
@@ -1954,10 +2107,77 @@ class SbmlModelNoTimeout(Model):
             with open(f'{file_prefix}{mut.suffix}.xml', 'w') as out:
                 out.write(self.model_text(mut=mut))
 
+    def _refuse_events(self, starters, delayed):
+        """Refuse, at load, a model whose events the RoadRunner backend cannot run right
+        (ADR-0154 decisions 6 and 7): ``starters`` and ``delayed`` are
+        :func:`_events_that_can_start_a_delay_at_time_zero`'s lists for this model."""
+        if starters and delayed:
+            raise PybnfError(
+                f'Model {self.name}.xml has events with a trigger whose initialValue is false: '
+                f'{", ".join(starters)}. It also has events with an execution delay: '
+                f'{", ".join(delayed)}. An event of the first kind fires at t = 0 when its '
+                'trigger is true then, and it can trigger a delayed event at t = 0, itself or '
+                'through a value it assigns. The RoadRunner backend cannot run such a model: '
+                "RoadRunner fires a delayed event triggered at t = 0 from the model file's "
+                "values, or from an earlier run's, in some runs and not in others, instead of "
+                'from the values written for the run.',
+                hint=["Set 'sbml_backend = bngsim', which fires these events from the run's "
+                      "values.",
+                      'Or, if no trigger whose initialValue is false can be true at t = 0 for '
+                      'any parameter values the fit tries, set initialValue="true" on those '
+                      'events: they then behave the same, and the RoadRunner backend accepts '
+                      'the model.'])
+        if self.integrator in ('euler', 'gillespie'):
+            self._refuse_delays_off_cvode(delayed, f'sbml_integrator = {self.integrator}')
+        for act in self.actions:
+            if act.method == 'ssa':
+                self._refuse_delays_off_cvode(delayed, f"the '{act.suffix}' action's method ssa")
+
+    def _refuse_delays_off_cvode(self, delayed, what):
+        """Refuse to run a model with the delayed events ``delayed`` under an integrator other
+        than CVODE.
+
+        A fresh runner for every run (:meth:`_load_runner`) keeps a pending delayed event out
+        of the next run under CVODE. Under the Euler and Gillespie integrators RoadRunner
+        fires, on a freshly built runner, an event whose trigger is true at t = 0 even when
+        its initialValue is true, so with a fresh runner for every run a delayed event of
+        that kind would fire wrongly in every run, and a reused runner carries a pending
+        delayed event into the next run (ADR-0154)."""
+        if not delayed:
+            return
+        raise PybnfError(
+            f'Model {self.name}.xml has events with an execution delay: '
+            f'{", ".join(delayed)}, and {what} runs it with an integrator other '
+            'than CVODE. The RoadRunner backend runs a model with a delayed event only with '
+            'CVODE: under the Euler and Gillespie integrators RoadRunner fires an event '
+            'whose trigger is true at t = 0 on a freshly built model even when its trigger\'s '
+            'initialValue is true, and on a reused model a delayed event still pending when a '
+            'run ends fires in the next run.',
+            hint=["Use 'sbml_integrator = cvode' and method ode for this model's actions."])
+
+    def _delayed_event_names(self):
+        """The events of the model that have an execution delay (as
+        :func:`_events_that_can_start_a_delay_at_time_zero` counts one), read when the model
+        loads, or, for a model pickled before this attribute existed (a fit resumed from an
+        older backup), when it is unpickled (:meth:`__setstate__`). Only if the file could not
+        be loaded then are they read here, from a fresh build of the same file, and the model
+        checked as a load checks it (:meth:`_refuse_events`), so a model this backend now
+        refuses raises before its first run."""
+        delayed = getattr(self, '_delayed_events', None)
+        if delayed is None:
+            starters, found = _events_that_can_start_a_delay_at_time_zero(
+                self._build_runner().getSBML())
+            self._refuse_events(starters, found)
+            delayed = self._delayed_events = tuple(found)
+        return delayed
+
     def add_action(self, action):
         if action.method not in ('ode', 'ssa'):
             raise PybnfError(f'time_course or param_scan method {action.method} is not possible with an SBML model. Options are '
                              'ode or ssa.')
+        if action.method == 'ssa':
+            self._refuse_delays_off_cvode(self._delayed_event_names(),
+                                          f"the '{action.suffix}' action's method ssa")
         if getattr(action, 'preequilibrate', False):
             # New-era pre-equilibration (ADR-0052, #440) needs state carried over between the
             # equilibration and measurement phases. The RoadRunner/SBML backend resets every
@@ -1987,34 +2207,184 @@ class SbmlModelNoTimeout(Model):
                 result.append(s[1]+mut.suffix)
         return result
 
+    def _initial_value_key(self, name):
+        """RoadRunner's selector for the initial value of ``name``: a species' initial
+        concentration, or a global parameter's initial value."""
+        return f'init([{name}])' if name in self.species_names else f'init({name})'
+
+    def _write_initial_value(self, runner, name, value):
+        """Make ``value`` the value ``name`` takes at the start of every later run.
+
+        Every run starts from ``resetAll()``, which sets each species, parameter and
+        compartment to its initial value and evaluates the initialAssignments again. So a
+        value is written as the initial value, never as the current one (#829, #837,
+        #924): a current value is lost by the next reset for a rate-rule parameter or a
+        boundary species, is not passed on to the initialAssignments that read it, and,
+        once an event changes it, is not restored for the next run.
+
+        The write goes through ``runner.model``, which ``resetToOrigin()`` discards, so
+        the cached runner carries none of it into the next evaluation. RoadRunner refuses
+        that write for a symbol an initialAssignment still defines; for one, the value is
+        written through the runner itself, which removes the assignment from this runner,
+        as a PEtab v2 condition replaces it (#865). ``resetToOrigin()`` does not put the
+        assignment back, so the key is recorded for :meth:`_release_runner`, and later
+        writes to the symbol on this runner take the ``runner.model`` route, which costs
+        about 1 µs against about 270 µs. The write through the runner edits the model's
+        SBML and, on RoadRunner 2.9.2 and later, compiles it again, which discards every
+        value written through ``runner.model`` before it; those are written again
+        (:meth:`_rewrite_run_values`) after a ``resetToOrigin()``, which keeps the
+        assignment removed and clears what the write leaves wrong on RoadRunner 2.7.0."""
+        key = self._initial_value_key(name)
+        self._run_values[key] = value
+        if name in runner.getInitialAssignmentIds():
+            runner[key] = value
+            self._run_pins.add(key)
+            # On RoadRunner 2.7.0 this write leaves the parameters listed after another
+            # initialAssignment target reading and running shifted values.
+            if hasattr(runner, 'resetToOrigin'):
+                runner.resetToOrigin()
+            self._rewrite_run_values(runner)
+        else:
+            runner.model[key] = value
+
+    def _rewrite_run_values(self, runner):
+        """Write every initial value this run has written again, through ``runner.model``.
+
+        For use after RoadRunner compiled the model again from its SBML (a write through the
+        runner itself, or a failed ``steadyState()``), which keeps the SBML's edits and
+        discards the values written through ``runner.model``."""
+        for key, value in self._run_values.items():
+            runner.model[key] = value
+
+    def _reset(self, runner):
+        """``resetAll()``, and put each species in a compartment an initialAssignment sizes
+        at its intended initial concentration.
+
+        ``resetAll()`` evaluates a compartment's initialAssignment again but keeps each
+        species' initial amount, fixed from its concentration at the size the compartment had
+        when the model loaded or the value was written. So with ``c = V`` and V written, a
+        species given by ``initialConcentration`` would start at the file's concentration
+        scaled by old size / new size. Its concentration (written this run, or the file's) is
+        written again at the new size and the model reset once more. A species given by
+        ``initialAmount``, or by an initialAssignment of its own, keeps the amount, as SBML
+        says, unless this run wrote its concentration."""
+        runner.resetAll()
+        sized = self._species_sized_by_assignment()
+        if not sized:
+            return
+        for species, file_concentration in sized.items():
+            key = f'init([{species}])'
+            value = self._run_values.get(key, file_concentration)
+            if value is not None:
+                runner.model[key] = value
+        runner.resetAll()
+
+    def _species_sized_by_assignment(self):
+        """:func:`_species_in_assigned_compartments` of my model, read when it loaded or, for a
+        model pickled before this attribute existed, when it was unpickled
+        (:meth:`__setstate__`); read here from a fresh build only if the file could not be
+        loaded then."""
+        sized = getattr(self, '_sized_species', None)
+        if sized is None:
+            sized = _species_in_assigned_compartments(self._build_runner())
+            self._sized_species = sized
+        return sized
+
+    def _read_initial_value(self, runner, name):
+        """The value ``name`` starts every run from: its written or model-file initial value,
+        or what its initialAssignment gives after the last ``resetAll()``. Not the current
+        value, which an event may have changed (#837)."""
+        return runner.model[self._initial_value_key(name)]
+
+    def _initial_assignment_targets(self):
+        """The ids an initialAssignment in the model file defines.
+
+        Read when the model loads or, for a model pickled before this attribute existed, when
+        it is unpickled (:meth:`__setstate__`); read here from a fresh build of the same file
+        only if the file could not be loaded then."""
+        targets = getattr(self, '_initial_assignment_ids', None)
+        if targets is None:
+            targets = frozenset(self._build_runner().getInitialAssignmentIds())
+            self._initial_assignment_ids = targets
+        return targets
+
     def _modify_params(self, runner):
-        """Modify the parameters in this runner instance according to my current PSet"""
+        """Write my current PSet into this runner as initial values"""
         for p in self.param_set.keys():
-            if p in self.species_names:
-                # Initial condition
-                runner.model[f'init([{p}])'] = self.param_set[p]
-            elif p in self.param_names:
-                setattr(runner, p, self.param_set[p])
+            if p in self.param_names:
+                self._write_initial_value(runner, p, self.param_set[p])
             # else The parameter does not appear in this model (might appear in another model, so not an error)
 
     def _apply_mutant(self, mut, runner):
-        """Modify the parameters in this runner instance according to the MutationSet mut"""
+        """Write the MutationSet mut into this runner as initial values.
+
+        A relative operator (``*``, ``+``, ...) acts on the value the run would otherwise
+        start from (:meth:`_read_initial_value`). The ``resetAll()`` after each write
+        evaluates the initialAssignments again, so a later mutation in the set that reads a
+        value derived from an earlier one reads it updated."""
         param_values = {p: self.param_set[p] for p in self.param_set.keys()}
         for mi in mut:
-            if mi.name in self.species_names:
-                runner.model[f'init([{mi.name}])'] = mi.mutate(
-                    runner.model[f'init([{mi.name}])'], param_values)
-            elif mi.name in self.param_names:
-                setattr(runner, mi.name, mi.mutate(getattr(runner, mi.name), param_values))
+            if mi.name in self.param_names:
+                self._write_initial_value(
+                    runner, mi.name, mi.mutate(self._read_initial_value(runner, mi.name), param_values))
+                self._reset(runner)
 
-    def _undo_mutant(self, mut, runner):
-        """ Undo the application of the MutationSet mut. Should only be called after previously calling
-        _apply_mutant()"""
-        for mi in mut:
-            if mi.name in self.species_names:
-                runner.model[f'init([{mi.name}])'] = mi.undo()
-            elif mi.name in self.param_names:
-                setattr(runner, mi.name, mi.undo())
+    def _prepare_runner(self, mut=None):
+        """A runner holding my PSet and, if given, the MutationSet mut, reset to start a run.
+
+        Each mutant starts from :meth:`_load_runner` again rather than undoing the previous
+        mutant's writes, because undoing a write to a symbol an initialAssignment defines
+        would fix that symbol at its old value instead of restoring the assignment."""
+        if getattr(self, '_run_pins', None) is not None:
+            raise RuntimeError('SbmlModelNoTimeout._prepare_runner called before the '
+                               'previous runner was released')
+        runner = self._load_runner()
+        self._run_pins = set()
+        self._run_values = {}
+        try:
+            self._modify_params(runner)
+            self._reset(runner)
+            if mut:
+                self._apply_mutant(mut, runner)
+        except BaseException:
+            # Record what the writes so far removed before raising, so the next evaluation
+            # in this process does not start from a value written in place of an assignment.
+            self._release_runner(runner)
+            raise
+        return runner
+
+    def _release_runner(self, runner):
+        """End the run on ``runner`` and record, for the cached runner, the initialAssignments
+        this run removed from it (:meth:`_write_initial_value`). :meth:`_load_runner` reads
+        the record, so no later run or evaluation starts from the value written in place of
+        an assignment unless that run writes the symbol again first."""
+        run_pins, self._run_pins = self._run_pins, None
+        self._run_values = None
+        key = self.abs_file_path
+        if run_pins and _RUNNER_CACHE.get(key) is runner:
+            _RUNNER_PINS[key] = _RUNNER_PINS.get(key, frozenset()) | frozenset(run_pins)
+
+    def _rewritten_keys(self):
+        """The initial-value keys every run of mine writes through the runner before anything
+        reads them: my free parameters that an initialAssignment defines, which
+        :meth:`_modify_params` writes first in every run."""
+        if self.param_set is None:
+            return frozenset()
+        targets = self._initial_assignment_targets()
+        return frozenset(self._initial_value_key(p) for p in self.param_set.keys()
+                         if p in self.param_names and p in targets)
+
+    def _written_targets(self):
+        """The initial-value keys of every symbol an initialAssignment defines that a run of
+        mine may write: my free parameters, the symbols my conditions change and the
+        parameters my scans sweep."""
+        names = set(self.param_set.keys()) if self.param_set is not None else set()
+        for mut in self.mutants:
+            names.update(mi.name for mi in mut)
+        names.update(act.param for act in self.actions if isinstance(act, ParamScan))
+        targets = self._initial_assignment_targets()
+        return frozenset(self._initial_value_key(n) for n in names
+                         if n in self.param_names and n in targets)
 
     def _steady_state_data(self, act, runner, selection):
         """The equilibrium of an SBML model as a baseline + steady-state :class:`~pybnf.data.Data`
@@ -2043,7 +2413,16 @@ class SbmlModelNoTimeout(Model):
                 'SBML model %s: the RoadRunner steady-state solver did not converge for '
                 'action %s (%s); scoring the state reached by integrating to t=%s instead.',
                 self.name, act.suffix, exc, act.time)
-            runner.reset()
+            # A failed steadyState() can switch on conserved-moiety analysis, which compiles
+            # the model again and discards the values written through runner.model. On
+            # RoadRunner 2.7.0 a value written into that model afterwards reads back but is
+            # not integrated when a parameter an initialAssignment defines comes before it in
+            # the file. resetToOrigin(), as at the start of every evaluation, clears that
+            # without compiling again; then the run's values are written again and reset.
+            if hasattr(runner, 'resetToOrigin'):
+                runner.resetToOrigin()
+            self._rewrite_run_values(runner)
+            self._reset(runner)
             res_array = runner.simulate(act.t_start, act.time, steps=1, selections=selection)
             equilibrium = list(np.asarray(res_array)[-1, :])
         else:
@@ -2053,124 +2432,139 @@ class SbmlModelNoTimeout(Model):
         return Data.from_columns(np.asarray([baseline, equilibrium], dtype=float), headers)
 
     def execute(self, folder, filename, timeout):
-        runner = self._load_runner()
-
-        # Do parameter modifications
-        self._modify_params(runner)
-
-        # Run the model actions
         result_dict = dict()
         selection = ['time'] + [f'[{s}]' for s in self.species_names]
         for mut in self.mutants:
-            # Apply all mutations
-            self._apply_mutant(mut, runner)
-
             for act in self.actions:
-                runner.reset()
-                if act.method == 'ssa' or self.integrator == 'gillespie':
-                    runner.setIntegrator('gillespie')
-                    runner.getIntegrator().setValue('variable_step_size', False)
-                else:
-                    runner.setIntegrator(self.integrator)
-                    if self.integrator == 'euler':
-                        runner.integrator.subdivision_steps = act.subdivisions
-                if isinstance(act, TimeCourse):
-                    # Set when this branch builds its own Data (rather than wrapping a
-                    # RoadRunner NamedArray below): the t=0-only observation and the
-                    # steady state both read model state directly.
-                    res = None
-                    try:
-                        if act.initial_state_only:
-                            # A PEtab condition may legitimately measure only the initialized
-                            # state at t=0 (#510). RoadRunner requires simulate(times=...) to
-                            # contain at least two values, so read the already-reset model state
-                            # directly instead of inventing a positive integration endpoint.
-                            headers = [s.strip('[]') for s in selection]
-                            values = [float(runner.getValue(s)) for s in selection]
-                            res = Data.from_columns(
-                                np.asarray([values], dtype=float), headers)
-                            res_array = res.data
-                        elif act.steady_state:
-                            # A steady-state measurement (ADR-0086, #521): the datum is at
-                            # PEtab time=inf, so score the equilibrium rather than a point on
-                            # a time grid.
-                            res = self._steady_state_data(act, runner, selection)
-                            res_array = res.data
-                        elif act.explicit_points is not None:
-                            # New-era explicit output points (ADR-0028): output at exactly
-                            # the data's time points. RoadRunner's times= overrides
-                            # start/end/points and integrates from the first listed time --
-                            # explicit_points always includes t=0 (TimeCourse) so this
-                            # starts at the model baseline.
-                            res_array = runner.simulate(times=act.explicit_points, selections=selection)
-                        else:
-                            t_start = getattr(act, 't_start', 0.)
-                            res_array = runner.simulate(t_start, act.time, steps=act.stepnumber, selections=selection)
-                    except RuntimeError:
-                        # Rethrow simulation errors as something more specific to be caught
-                        raise FailedSimulationError
-                    built_own_data = res is not None
-                    if not built_own_data:
-                        res = Data(named_arr=res_array)
-                    result_dict[act.suffix + mut.suffix] = res
-                    if self.save_files:
-                        np.savetxt(f'{folder}/{filename}_{act.suffix}{mut.suffix}.gdat', res_array,
-                                   header=(' '.join(res.headers[i] for i in range(res.data.shape[1]))
-                                           if built_own_data
-                                           else ' '.join(res_array.colnames)))
-                elif isinstance(act, ParamScan):
-                    # Manually run parameter scan with several simulate commands
-                    if act.param not in self.param_names:
-                        raise PybnfError(f'Parameter_scan parameter {act.param} was not found in model {self.name}')
-                    if act.param in self.species_names:
-                        icscan = True
-                        init_val = runner.model[f'init([{act.param}])']
-                    else:
-                        icscan = False
-                        init_val = getattr(runner, act.param)
-                    # New-era explicit scan values (ADR-0028): sweep exactly the data's
-                    # swept-parameter values instead of a uniform np.linspace grid.
-                    if act.explicit_points is not None:
-                        points = act.explicit_points
-                    else:
-                        points = np.linspace(act.min, act.max, act.stepnumber + 1)
-                    res_array = None
-                    labels = None
-                    for i, x in enumerate(points):
-                        if icscan:
-                            runner.model[f'init([{act.param}])'] = x
-                        else:
-                            setattr(runner, act.param, x)
-                        runner.reset()  # Reset concentrations to current ICs
-                        try:
-                            i_array = runner.simulate(0., act.time, steps=1, selections=selection)
-                        except RuntimeError:
-                            raise FailedSimulationError
-                        if res_array is None:  # First iteration
-                            res_array = np.zeros((len(points), 1+i_array.shape[1]))
-                            if icscan:
-                                # is an initial condition
-                                labels = [act.param + '_0'] + i_array.colnames
-                            else:
-                                labels = [act.param] + i_array.colnames
-                        res_array[i, 0] = x
-                        res_array[i, 1:] = i_array[1, :]
-                    # Restore the original value of the scanned param, for any future actions / models
-                    if icscan:
-                        runner.model[f'init([{act.param}])'] = init_val
-                    else:
-                        setattr(runner, act.param, init_val)
-                    res = Data(arr=res_array)
-                    res.load_rr_header(labels)
-                    result_dict[act.suffix + mut.suffix] = res
-                    if self.save_files:
-                        np.savetxt(f'{folder}/{filename}_{act.suffix}{mut.suffix}.scan', res_array,
-                                   header=' '.join([act.param] + i_array.colnames))
-                else:
-                    raise NotImplementedError('Unknown action type')
-            # Undo all mutations
-            self._undo_mutant(mut, runner)
+                # Every action of every mutant starts from the model file with my PSet and
+                # the mutant written in, so nothing one run changes (an event, a scan
+                # value) reaches the next (#837; ADR-0151).
+                runner = self._prepare_runner(mut)
+                try:
+                    result_dict[act.suffix + mut.suffix] = self._run_action(
+                        runner, act, mut, selection, folder, filename)
+                finally:
+                    self._release_runner(runner)
         return result_dict
+
+    def _select_integrator(self, runner, act):
+        """Select the integrator ``act`` runs with.
+
+        Called only after the run's last write through the runner itself
+        (:meth:`_write_initial_value`): on RoadRunner 2.7.0 and 2.10.0 that write crashes the
+        process once the runner holds an Euler integrator, and on 2.5.0 it raises while
+        Gillespie is selected. :meth:`_load_runner` keeps such writes off a cached runner
+        that already holds one (:func:`_holds_other_integrator`)."""
+        if act.method == 'ssa' or self.integrator == 'gillespie':
+            runner.setIntegrator('gillespie')
+            runner.getIntegrator().setValue('variable_step_size', False)
+        else:
+            runner.setIntegrator(self.integrator)
+            if self.integrator == 'euler':
+                runner.integrator.subdivision_steps = act.subdivisions
+
+    def _run_action(self, runner, act, mut, selection, folder, filename):
+        """Run the action ``act`` on ``runner``, which :meth:`_prepare_runner` set up for
+        the MutationSet ``mut``, and return its result."""
+        if isinstance(act, TimeCourse):
+            self._select_integrator(runner, act)
+            # Set when this branch builds its own Data (rather than wrapping a
+            # RoadRunner NamedArray below): the t=0-only observation and the
+            # steady state both read model state directly.
+            res = None
+            try:
+                if act.initial_state_only:
+                    # A PEtab condition may legitimately measure only the initialized
+                    # state at t=0 (#510). RoadRunner requires simulate(times=...) to
+                    # contain at least two values, so read the already-reset model state
+                    # directly instead of inventing a positive integration endpoint.
+                    headers = [s.strip('[]') for s in selection]
+                    values = [float(runner.getValue(s)) for s in selection]
+                    res = Data.from_columns(
+                        np.asarray([values], dtype=float), headers)
+                    res_array = res.data
+                elif act.steady_state:
+                    # A steady-state measurement (ADR-0086, #521): the datum is at
+                    # PEtab time=inf, so score the equilibrium rather than a point on
+                    # a time grid.
+                    res = self._steady_state_data(act, runner, selection)
+                    res_array = res.data
+                elif act.explicit_points is not None:
+                    # New-era explicit output points (ADR-0028): output at exactly
+                    # the data's time points. RoadRunner's times= overrides
+                    # start/end/points and integrates from the first listed time --
+                    # explicit_points always includes t=0 (TimeCourse) so this
+                    # starts at the model baseline.
+                    res_array = runner.simulate(times=act.explicit_points, selections=selection)
+                else:
+                    t_start = getattr(act, 't_start', 0.)
+                    res_array = runner.simulate(t_start, act.time, steps=act.stepnumber, selections=selection)
+            except RuntimeError:
+                # Rethrow simulation errors as something more specific to be caught
+                raise FailedSimulationError
+            built_own_data = res is not None
+            if not built_own_data:
+                res = Data(named_arr=res_array)
+            if self.save_files:
+                np.savetxt(f'{folder}/{filename}_{act.suffix}{mut.suffix}.gdat', res_array,
+                           header=(' '.join(res.headers[i] for i in range(res.data.shape[1]))
+                                   if built_own_data
+                                   else ' '.join(res_array.colnames)))
+            return res
+        elif isinstance(act, ParamScan):
+            # Manually run parameter scan with several simulate commands
+            if act.param not in self.param_names:
+                raise PybnfError(f'Parameter_scan parameter {act.param} was not found in model {self.name}')
+            icscan = act.param in self.species_names
+            # New-era explicit scan values (ADR-0028): sweep exactly the data's
+            # swept-parameter values instead of a uniform np.linspace grid.
+            if act.explicit_points is not None:
+                points = act.explicit_points
+            else:
+                points = np.linspace(act.min, act.max, act.stepnumber + 1)
+            res_array = None
+            labels = None
+            for i, x in enumerate(points):
+                if i > 0 and self._delayed_event_names():
+                    # A delayed event still pending when the previous point's run ended
+                    # would fire in this one (_load_runner), so each point gets a runner
+                    # built for it. Such a runner is never cached, so execute's release of
+                    # the runner it passed in only ends this run's record.
+                    self._release_runner(runner)
+                    runner = self._prepare_runner(mut)
+                # Each point starts from the model with the scan value written in; nothing
+                # the previous point's run changed carries over (#837).
+                self._write_initial_value(runner, act.param, x)
+                self._reset(runner)
+                if i == 0 or self._delayed_event_names():
+                    # After the first point's write, which goes through the runner itself
+                    # for a symbol an initialAssignment defines; later points' writes do
+                    # not (the assignment is gone), so the integrator is selected once, or
+                    # on each point's own runner.
+                    self._select_integrator(runner, act)
+                try:
+                    i_array = runner.simulate(0., act.time, steps=1, selections=selection)
+                except RuntimeError:
+                    raise FailedSimulationError
+                if res_array is None:  # First iteration
+                    res_array = np.zeros((len(points), 1+i_array.shape[1]))
+                    if icscan:
+                        # is an initial condition
+                        labels = [act.param + '_0'] + i_array.colnames
+                    else:
+                        labels = [act.param] + i_array.colnames
+                res_array[i, 0] = x
+                res_array[i, 1:] = i_array[1, :]
+            # The scanned value is not written back: the next action starts from a freshly
+            # prepared runner (execute).
+            res = Data(arr=res_array)
+            res.load_rr_header(labels)
+            if self.save_files:
+                np.savetxt(f'{folder}/{filename}_{act.suffix}{mut.suffix}.scan', res_array,
+                           header=' '.join([act.param] + i_array.colnames))
+            return res
+        else:
+            raise NotImplementedError('Unknown action type')
 
 
 class SbmlModel(SbmlModelNoTimeout):

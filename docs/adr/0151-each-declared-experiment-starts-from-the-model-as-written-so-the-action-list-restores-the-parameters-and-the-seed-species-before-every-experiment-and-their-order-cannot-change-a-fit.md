@@ -89,7 +89,10 @@ equilibrated state and its conditions carry into its measured phase.
 - **bngsim network-free**: decision 4.
 - **SBML and Antimony** (`bngsim_sbml_model.py`) build every experiment's engine afresh from
   the template, and RoadRunner resets before every action, undoes each mutation and restores a
-  scanned parameter, so neither carries state between experiments. Unchanged.
+  scanned parameter, so neither carries state between experiments. Unchanged. **(Amended by
+  ADR-0154, issue #837: RoadRunner's `reset()` does not restore a parameter an SBML event
+  changed, so that value did carry over to every later action, condition and scan point.
+  Every action of every condition now starts from a freshly prepared runner.)**
 - **Multiple shooting** (`job_type = ms`) builds each lane from the declared parameters and
   seed species and replays none of the list's lines, so it already treated each experiment
   as independent (its separate problem, replaying none of an experiment's own protocol, is
