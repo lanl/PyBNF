@@ -1990,6 +1990,39 @@ class SbmlModelNoTimeout(Model):
 
         logger.debug(f'Loaded model {self.name} with Roadrunner')
 
+    def __setstate__(self, state):
+        """Restore a pickled model. A model pickled before the records a load makes existed
+        (a fit resumed with ``pybnf -r`` from an older backup) gets them here, from one fresh
+        build of its file, so the copies each evaluation makes inherit them instead of each
+        reading them from fresh builds, and it is checked as a load checks it
+        (:meth:`_refuse_events`), so a model this backend now refuses stops the resumed fit
+        while its backup loads, before any simulation. If the file cannot be loaded now, the
+        records are left for the readers that need them (:meth:`_delayed_event_names`,
+        :meth:`_initial_assignment_targets`, :meth:`_species_sized_by_assignment`), which
+        raise RoadRunner's error at the first run as before."""
+        self.__dict__.update(state)
+        if all(state.get(name) is not None
+               for name in ('_delayed_events', '_initial_assignment_ids', '_sized_species')):
+            return
+        try:
+            runner = self._build_runner()
+        except RuntimeError:
+            return
+        if state.get('_initial_assignment_ids') is None:
+            self._initial_assignment_ids = frozenset(runner.getInitialAssignmentIds())
+        if state.get('_sized_species') is None:
+            self._sized_species = _species_in_assigned_compartments(runner)
+        if state.get('_delayed_events') is None:
+            starters, delayed = _events_that_can_start_a_delay_at_time_zero(runner.getSBML())
+            try:
+                self._refuse_events(starters, delayed)
+            except PybnfError as refusal:
+                raise PybnfError(refusal.log_message, hint=refusal.hints + [
+                    'This model comes from a saved fit, which keeps the settings it started '
+                    'with: changing the configuration file does not change them, so start a '
+                    'new fit.']) from None
+            self._delayed_events = tuple(delayed)
+
     def copy_with_param_set(self, pset):
 
         newmodel = copy.deepcopy(self)

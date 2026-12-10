@@ -233,10 +233,10 @@ def test_reviewer7_837_a_model_pickled_before_the_change_still_runs(write_model,
         _close(old.execute(str(tmp_path), 'x', 100)['b']['S'], _no_event(k, s0))
 
 
-# Author's addition (sixth commit). A model pickled before the delayed events were recorded is
-# checked as a load checks it when it first reads them: the switched model, pickled as above
-# with the Euler integrator it was started with, raises the off-CVODE refusal before its first
-# run, naming the delayed event; the same object under CVODE runs to its closed form.
+# Author's addition (sixth commit; seventh: the check runs when the model is unpickled). A model
+# pickled before the delayed events were recorded is checked as a load checks it: the switched
+# model, pickled as above with the Euler integrator it was started with, raises the off-CVODE
+# refusal, naming the delayed event; the same object under CVODE runs to its closed form.
 def test_reviewer7_837_a_model_pickled_before_the_change_is_checked_before_its_first_run(
         write_model, tmp_path):
     path = write_model('switched', _SWITCHED)
@@ -244,9 +244,8 @@ def test_reviewer7_837_a_model_pickled_before_the_change_is_checked_before_its_f
     values = {'k': k, 'add': add, 'S': s0, 'on': 0.0}
     model = _model(path, values, (_time_course('b', time='8'),))
     model.integrator = 'euler'
-    old = _as_pickled_before_the_change(model)
     with pytest.raises(pset.PybnfError, match='execution delay: ev, and sbml_integrator = euler'):
-        old.execute(str(tmp_path), 'x', 100)
+        _as_pickled_before_the_change(model)
     model = _model(path, values, (_time_course('b', time='8'),))
     old = _as_pickled_before_the_change(model)
     _close(old.execute(str(tmp_path), 'x', 100)['b']['S'], _no_event(k, s0))

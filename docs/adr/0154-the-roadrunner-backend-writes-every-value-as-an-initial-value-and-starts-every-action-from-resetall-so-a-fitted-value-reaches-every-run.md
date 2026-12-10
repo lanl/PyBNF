@@ -133,13 +133,16 @@ fitted floating species back to the file's value, which breaks #924's species pa
    build's cost grows with the model: in process CPU time on 2.12.0, a median of 1.6 ms for
    `tests/bngl_files/raf.xml` (6 species, 6 reactions), 3.7 ms for
    `examples/raf_sbml/Romano2014.xml` (21 species, 31 reactions) and 9.1 ms for
-   `examples/yeast_cell_cycle/yeast.xml` (32 species, 39 reactions), for RoadRunner's build
+   `examples/yeast_cell_cycle/yeast.xml` (44 species, 32 of them floating, and 39 reactions), for RoadRunner's build
    alone. Through PyBNF a one-species model took 1.80 to 2.06 ms per evaluation of two time
    courses, against 0.13 to 0.14 ms on main. A model without a delayed event keeps the cached
-   runner. The delayed events are recorded at load; a model pickled before they were (a fit
-   resumed from an older backup) reads them from a fresh build when it first needs them, and
-   is checked then as a load checks it, so a model this backend now refuses raises before its
-   first run. Under the Euler and Gillespie integrators a fresh runner does not help:
+   runner. The delayed events are recorded at load. A model pickled before they were (a fit
+   resumed from an older backup) gets them, with the other records a load makes, from one
+   fresh build while it is unpickled (`__setstate__`), so the copies each evaluation makes
+   inherit them, and it is checked then as a load checks it: a model this backend now
+   refuses stops the resumed fit while its backup loads, before any simulation, with or
+   without `wall_time_sim`, and the message adds that a saved fit keeps the settings it
+   started with, so the remedy is a new fit. Under the Euler and Gillespie integrators a fresh runner does not help:
    RoadRunner then fires an event whose trigger has `initialValue="true"` and is true at
    t = 0 on a freshly built runner, with or without a delay, so a delayed event of that kind
    would be wrong in every run (on main, in the first run on each built runner), and on a
@@ -200,9 +203,12 @@ tested locally.
   `getCurrentSBML()` writes the fitted values as the initial values, and the file, loaded in
   a fresh RoadRunner, simulates the fitted model.
 - **`SbmlModel`** runs the same `execute` in its subprocess. Pickling and `copy.deepcopy`
-  carry the new attributes; a model pickled before these attributes existed reads the
-  assignment targets and the delayed events from a fresh build, and is then checked for
-  decisions 6 and 7 before its first run.
+  carry the new attributes; a model pickled before these attributes existed gets them from
+  one fresh build while it is unpickled, and is checked then for decisions 6 and 7. Backups
+  written by lanl main and resumed with `pybnf -r`: a model without an event and one with a
+  delayed event under CVODE resume and finish; one under Euler, with the configuration file
+  changed to CVODE, stops with the refusal while the backup loads, with and without
+  `wall_time_sim`.
 - **Unchanged**: the bngsim SBML and Antimony backends, which build each experiment's engine
   from a template, and multiple shooting and gradient routing, which use only those.
 
@@ -217,7 +223,7 @@ tested locally.
   `sbml_backend = bngsim`, or with `initialValue="true"` when no such trigger can be true at
   t = 0. A delay that is the number 0 does not count.
 - A model with a delayed event is built for every run on the RoadRunner backend, from about
-  2 ms a run on a small model to about 10 ms on a 30-species one, and no longer loads there
+  2 ms a run on a small model to about 10 ms on one with about 40 species, and no longer loads there
   under the Euler or Gillespie integrator or with an `ssa` action (decision 7). No model in
   the repository has a delay other than 0.
 - A fit whose free parameter an initialAssignment defines keeps the fitted value, and a
