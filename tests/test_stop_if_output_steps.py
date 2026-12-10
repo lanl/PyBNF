@@ -91,13 +91,15 @@ def test_a_condition_that_is_not_python_is_handed_over_as_written():
     '()', '()*2', '()+()', '(Atot<500)+()',           # a tuple: (()) != 0 is True
     'None', '(None)', '1j', '-1j', 'Atot*0j', 'Atot+2j',  # with an observable named None or j
     'True', 'False', 'Atot()<5', 'not Atot',
+    '(0-1)**0.5', 'Atot*(-8)**(1/3)', 'Atot**0.5<3', 'Atot**2<250000',  # ** (BNG2.pl refuses)
 ])
 def test_a_condition_outside_real_arithmetic_is_handed_over_as_written(condition):
     """Each is made of tokens the bridge accepts (given an observable named ``None`` or ``j``),
-    or is Python that does not read as a real number or a truth value. Wrapped, ``(()) != 0``
-    and ``(None) != 0`` are True and ``(Atot*0j) != 0`` is False, so the run would stop or go
-    on with no error. Handed over as written, bngsim 0.18 and later refuse the value, as on
-    main."""
+    or is Python that need not read as a real number or a truth value. Wrapped, ``(()) != 0``,
+    ``(None) != 0`` and ``((0-1)**0.5) != 0`` are True and ``(Atot*0j) != 0`` is False, so the
+    run would stop or go on with no error. Handed over as written, bngsim 0.18 and later
+    refuse the value, as on main. ``**`` is handed over as written whatever its value, since
+    over real numbers it can be complex (``Atot**0.5`` is, for a negative Python float)."""
     assert _stop_condition_at_output_steps(condition) == condition
 
 

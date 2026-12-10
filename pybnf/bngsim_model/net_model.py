@@ -435,9 +435,11 @@ def _stop_condition_problem(condition, observables):
 
 #: What :func:`_stop_condition_at_output_steps` rewrites: arithmetic and comparisons over names,
 #: with each constant a real number (checked apart, as ``ast.Constant`` also holds ``None``,
-#: ``True`` and ``1j``).
+#: ``True`` and ``1j``). ``**`` is left out: it is the one operator here whose value over real
+#: numbers can be complex (``(0-1)**0.5``).
 _REAL_ARITHMETIC = (ast.Expression, ast.Compare, ast.BinOp, ast.UnaryOp, ast.Name,
-                    ast.expr_context, ast.operator, ast.cmpop, ast.USub, ast.UAdd)
+                    ast.expr_context, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv,
+                    ast.cmpop, ast.USub, ast.UAdd)
 
 
 def _stop_condition_at_output_steps(condition):
@@ -460,9 +462,10 @@ def _stop_condition_at_output_steps(condition):
     Only arithmetic and comparisons over names and real numbers are rewritten. Any other
     condition is handed over as written, as on main: one that is not Python, and one that
     holds a tuple (``()``), ``None``, a complex or boolean constant (``1j`` with an observable
-    named ``j``), a call or ``not``. Each of these reads as something else once wrapped:
-    ``(()) != 0`` and ``(None) != 0`` are True, where bngsim 0.18 and later refuse a value
-    that is not a truth value or a real number.
+    named ``j``), ``**``, a call or ``not``. Each of these can read as something else once
+    wrapped: ``(()) != 0``, ``(None) != 0`` and ``((0-1)**0.5) != 0`` are True, where bngsim
+    0.18 and later refuse a value that is not a truth value or a real number. (BNG2.pl
+    refuses ``**`` in any case, so there is no row of its to match.)
     """
     try:
         tree = ast.parse(condition, mode='eval')

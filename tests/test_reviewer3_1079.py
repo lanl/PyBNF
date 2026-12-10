@@ -114,11 +114,14 @@ def test_every_real_valued_condition_is_handed_as_run_networks_reading_of_it(swe
     """For a condition whose value is a truth value or a real number, the handed form must be
     a truth value at every point, and the one run_network's rule gives: bngsim reads a truth
     value as itself on 0.17, 0.18 and 0.19, and asks no root of it. Oracle: Python's own value
-    of the condition as written, read by the rule above."""
+    of the condition as written, read by the rule above. (A condition that holds ``**`` is
+    handed over as written instead: the test below.)"""
     real, _other = sweep
     wrong = []
     with np.errstate(all='ignore'):
         for condition, readings in real:
+            if _holds_a_power(condition):
+                continue   # handed over as written: the next test
             handed = _stop_condition_at_output_steps(condition)
             for env, met in readings:
                 got = eval(handed, {'__builtins__': {}}, dict(env))   # noqa: S307
@@ -126,6 +129,20 @@ def test_every_real_valued_condition_is_handed_as_run_networks_reading_of_it(swe
                     wrong.append((condition, handed, env, got, met))
                     break
     assert not wrong, wrong[:5]
+
+
+def _holds_a_power(condition):
+    return any(isinstance(n, ast.Pow) for n in ast.walk(ast.parse(condition, mode='eval')))
+
+
+def test_a_condition_that_holds_a_power_is_handed_over_as_written(sweep):
+    """``**`` over real numbers can be complex (``(0-1)**0.5``; review 4 of #1079), and BNG2.pl
+    refuses it, so a condition that holds one is handed over as written, as on main, even
+    where its value in the sweep is real (``Atot**2``)."""
+    real, other = sweep
+    powers = [c for c, _r in real if _holds_a_power(c)] + [c for c in other if _holds_a_power(c)]
+    assert len(powers) > 10
+    assert [c for c in powers if _stop_condition_at_output_steps(c) != c] == []
 
 
 def _holds_a_tuple(condition):
