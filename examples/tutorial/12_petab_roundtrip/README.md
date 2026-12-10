@@ -17,7 +17,7 @@ Lesson 2's Bateman fit:
 | File | Contents |
 | --- | --- |
 | [`petab/problem.yaml`](petab/problem.yaml) | ties the tables together; declares the model with `language: bngl`. |
-| [`petab/parameters.tsv`](petab/parameters.tsv) | the free parameters (`k1`, `k2`), bounds, `estimate` flag. |
+| [`petab/parameters.tsv`](petab/parameters.tsv) | the free parameters (`k1`, `k2`), bounds, `estimate` flag, and a `nominalValue` column, empty here because the fit declares no start point. |
 | [`petab/observables.tsv`](petab/observables.tsv) | one row per observable (`Obs_A/B/C`), its formula and noise model. |
 | [`petab/measurements.tsv`](petab/measurements.tsv) | the data, in PEtab's long format. |
 | [`petab/bateman_chain.bngl`](petab/bateman_chain.bngl) | the model, carried verbatim. |

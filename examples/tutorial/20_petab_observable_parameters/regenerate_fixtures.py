@@ -65,12 +65,12 @@ def _measurements_tsv():
 
 
 def _parameters_tsv():
-    rows = ['parameterId\testimate\tlowerBound\tupperBound']
+    rows = ['parameterId\testimate\tlowerBound\tupperBound\tnominalValue']
     for p in OBS_PARAM_MODEL_RATES:               # the model rates
-        rows.append(f'{p}\ttrue\t0.01\t5')
+        rows.append(f'{p}\ttrue\t0.01\t5\t')
     for c in OBS_PARAM_CASES:                     # each channel's gain + noise level
-        rows.append(f'{c.scale_param}\ttrue\t0.1\t10')
-        rows.append(f'{c.sigma_param}\ttrue\t0.001\t100')
+        rows.append(f'{c.scale_param}\ttrue\t0.1\t10\t')
+        rows.append(f'{c.sigma_param}\ttrue\t0.001\t100\t')
     return '\n'.join(rows) + '\n'
 
 

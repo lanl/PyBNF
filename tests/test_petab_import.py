@@ -1464,22 +1464,24 @@ def _relax_closed_form(k):
 
 
 def _write_relax_problem(root, experiments, conditions='cond_meas\tflag\t2\n',
-                         parameters='k\ttrue\t0.1\t10\n', measured='relax'):
+                         parameters='k\ttrue\t0.1\t10\t\n', measured='relax'):
     """The issue's PEtab v2 problem, with the experiments/conditions/parameters rows given."""
     root.mkdir(parents=True, exist_ok=True)
     (root / 'relax.bngl').write_text(_RELAX_BNGL)
+    # The model id is not `relax`: PEtab ids are global, and the experiment is `relax`
+    # (libpetab-python 0.11.0 reports the clash as CheckGloballyUniqueIds, #1083).
     (root / 'problem.yaml').write_text(
         'format_version: 2.0.0\nparameter_files:\n  - parameters.tsv\nobservable_files:\n'
         '  - observables.tsv\nmeasurement_files:\n  - measurements.tsv\ncondition_files:\n'
-        '  - conditions.tsv\nexperiment_files:\n  - experiments.tsv\nmodel_files:\n  relax:\n'
-        '    location: relax.bngl\n    language: bngl\n')
+        '  - conditions.tsv\nexperiment_files:\n  - experiments.tsv\nmodel_files:\n'
+        '  relax_model:\n    location: relax.bngl\n    language: bngl\n')
     (root / 'experiments.tsv').write_text('experimentId\ttime\tconditionId\n' + experiments)
     (root / 'conditions.tsv').write_text('conditionId\ttargetId\ttargetValue\n' + conditions)
     (root / 'observables.tsv').write_text(
         'observableId\tobservableFormula\tnoiseFormula\tnoiseDistribution\n'
         'obs_A_tot\tA_tot\t1\tnormal\n')
     (root / 'parameters.tsv').write_text(
-        'parameterId\testimate\tlowerBound\tupperBound\n' + parameters)
+        'parameterId\testimate\tlowerBound\tupperBound\tnominalValue\n' + parameters)
     (root / 'measurements.tsv').write_text(
         'observableId\texperimentId\ttime\tmeasurement\n' + ''.join(
             f'obs_A_tot\t{measured}\t{t}\t{v:.7f}\n'
@@ -1589,7 +1591,7 @@ class TestImportUnperturbedEquilibration:
         # A(t) = 1/(2k) + (a_start/k - 1/(2k)) exp(-2kt).
         yaml = _write_relax_problem(
             tmp_path / 'problem', f'relax\t-inf\t{equilibration}\nrelax\t0\tcond_meas\n',
-            conditions=conditions, parameters='k__REF\ttrue\t0.1\t10\n')
+            conditions=conditions, parameters='k__REF\ttrue\t0.1\t10\t\n')
         pytest.importorskip('petab.v2')
         from petab.v2 import Problem
         from petab.v2.lint import lint_problem
@@ -1624,7 +1626,7 @@ class TestImportUnperturbedEquilibration:
         yaml = _write_relax_problem(
             tmp_path / 'problem', 'relax\t-inf\t\nrelax\t0\tcond_meas\n',
             conditions='cond_meas\tflag\t2\ncond_meas\tk\tk__REF\n',
-            parameters='k__REF\ttrue\t0.1\t10\n')
+            parameters='k__REF\ttrue\t0.1\t10\t\n')
         with pytest.raises(NotImplementedError,
                            match=r"(?s)Experiment 'relax' starts with a period that applies no "
                                  r"condition \(a blank conditionId\).*k at the fitted value.*"
@@ -1664,7 +1666,7 @@ class TestImportUnperturbedEquilibration:
             tmp_path / 'problem',
             'relax\t-inf\tcond_basal\nrelax\t0\tcond_meas\nplain\t0\tcond_basal\n',
             conditions=('cond_basal\tk\tk__REF\ncond_meas\tflag\t2\ncond_meas\tk\tk__REF\n'),
-            parameters='k__REF\ttrue\t0.1\t10\n')
+            parameters='k__REF\ttrue\t0.1\t10\t\n')
         with open(tmp_path / 'problem' / 'measurements.tsv', 'a') as fh:
             fh.write('obs_A_tot\tplain\t0\t10\nobs_A_tot\tplain\t1\t4.3\n'
                      'obs_A_tot\tplain\t2\t2.2\n')
@@ -4062,9 +4064,9 @@ def _split_tutorial_problem(root, flow=False):
     (root / 'measurements2.tsv').write_text(
         '\n'.join([head] + [r for r in rows if r.split('\t')[0] != 'obs_Obs_A']) + '\n')
     (root / 'parameters.tsv').write_text(
-        'parameterId\testimate\tlowerBound\tupperBound\nk1\ttrue\t0.05\t3\n')
+        'parameterId\testimate\tlowerBound\tupperBound\tnominalValue\nk1\ttrue\t0.05\t3\t\n')
     (root / 'parameters2.tsv').write_text(
-        'parameterId\testimate\tlowerBound\tupperBound\nk2\ttrue\t0.02\t2\n')
+        'parameterId\testimate\tlowerBound\tupperBound\tnominalValue\nk2\ttrue\t0.02\t2\t\n')
     if flow:
         lists = ('parameter_files: [parameters.tsv, parameters2.tsv]\n'
                  'measurement_files: [measurements.tsv, measurements2.tsv]\n')
@@ -4154,13 +4156,14 @@ class TestSplitTableFiles:
 
     def test_files_with_different_columns_import_like_one_file(self, tmp_path):
         # Review of #902. Each file of a split table has its own header: the second file may
-        # order its columns differently and leave out an optional column that is blank
-        # anyway. Here tutorial 20 (per-row observableParameters and noiseParameters) is
-        # split so that the second measurement file drops the empty experimentId column and
-        # reorders the rest, the second parameter file reorders its columns, and the second
-        # measurement file also repeats a row of the first with another value (a replicate
-        # across files). Oracles: libpetab reads the split problem as the same measurements
-        # and free parameters as the one-file problem, and the import is byte-identical.
+        # order its columns differently. Here tutorial 20 (per-row observableParameters and
+        # noiseParameters) is split so that the second measurement file reorders its columns
+        # (it keeps the blank experimentId column, which PEtab 2.0 requires and
+        # libpetab-python 0.11.0 enforces, #1083), the second parameter file reorders its
+        # columns, and the second measurement file also repeats a row of the first with
+        # another value (a replicate across files). Oracles: libpetab reads the split problem
+        # as the same measurements and free parameters as the one-file problem, and the
+        # import is byte-identical.
         petab_v2 = pytest.importorskip('petab.v2')
         src = (Path(__file__).resolve().parents[1] / 'examples' / 'tutorial'
                / '20_petab_observable_parameters')
@@ -4186,10 +4189,11 @@ class TestSplitTableFiles:
         shutil.copytree(src, split)
         write(split / 'measurements.tsv', m_cols, first)
         write(split / 'measurements2.tsv', ['measurement', 'noiseParameters', 'time',
-                                            'observableParameters', 'observableId'], second)
+                                            'observableParameters', 'experimentId',
+                                            'observableId'], second)
         write(split / 'parameters.tsv', p_cols, p_rows[:3])
-        write(split / 'parameters2.tsv', ['upperBound', 'parameterId', 'lowerBound', 'estimate'],
-              p_rows[3:])
+        write(split / 'parameters2.tsv',
+              ['upperBound', 'nominalValue', 'parameterId', 'lowerBound', 'estimate'], p_rows[3:])
         (split / 'problem.yaml').write_text((src / 'problem.yaml').read_text().replace(
             '  - measurements.tsv\n', '  - measurements.tsv\n  - measurements2.tsv\n').replace(
             '  - parameters.tsv\n', '  - parameters.tsv\n  - parameters2.tsv\n'))
@@ -4284,9 +4288,9 @@ class TestSplitTableFiles:
     # A repeated id: each is a duplicate libpetab's lint_problem reports as an error, and the
     # import used to either never see it (it sat in a later file) or let one row silently win.
     @pytest.mark.parametrize('table, edit, match', [
-        ('parameters2.tsv', 'k1\ttrue\t0.05\t3\n',
+        ('parameters2.tsv', 'k1\ttrue\t0.05\t3\t\n',
          r"parameterId 'k1' more than once \(in both parameters.tsv and parameters2.tsv\)"),
-        ('parameters.tsv', 'k1\ttrue\t0.05\t3\n',
+        ('parameters.tsv', 'k1\ttrue\t0.05\t3\t\n',
          r"parameterId 'k1' more than once \(twice in parameters.tsv\)"),
     ])
     def test_repeated_parameter_is_refused(self, tmp_path, table, edit, match):

@@ -27,7 +27,7 @@ defect. The **How** column says whether the linter *errors* (rejects), only
 | --- | --- | --- | --- |
 | [`clean`](clean) | *(none — the baseline)* | *lints clean* | — |
 | [`undefined_observable`](undefined_observable) | a measurement references an observable the table never defines | `CheckMeasuredObservablesDefined` | error |
-| [`observable_shadows_entity`](observable_shadows_entity) | an observable id collides with a model species/observable name | `CheckObservablesDoNotShadowModelEntities` | error |
+| [`observable_shadows_entity`](observable_shadows_entity) | an observable id collides with a model species/observable name | `CheckGloballyUniqueIds` (`CheckObservablesDoNotShadowModelEntities` before libpetab-python 0.11.0) | error |
 | [`missing_parameter`](missing_parameter) | an observable formula uses a symbol declared nowhere | `CheckAllParametersPresentInParameterTable` | error |
 | [`override_placeholder_mismatch`](override_placeholder_mismatch) | a formula placeholder has no matching measurement override | `CheckOverridesMatchPlaceholders` | error |
 | [`bad_condition_target`](bad_condition_target) | a condition perturbs a symbol that is not a model entity | `CheckValidConditionTargets` | error |

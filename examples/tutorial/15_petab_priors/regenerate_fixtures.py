@@ -96,15 +96,16 @@ def _parameters_tsv():
     """The parameters table, written from ``PRIOR_CASES`` (the manifest is truth).
 
     Every PEtab v2 parameters table has parameterId / estimate / lowerBound /
-    upperBound; this one adds the optional priorDistribution / priorParameters
+    upperBound / nominalValue (blank here: each parameter is estimated, and has
+    no declared start); this one adds the optional priorDistribution / priorParameters
     columns. A blank prior cell (the ``L0`` dose) is PEtab's way of saying "no
     explicit prior" -- the validator defaults it to a uniform over the bounds.
     """
-    header = ("parameterId\testimate\tlowerBound\tupperBound"
+    header = ("parameterId\testimate\tlowerBound\tupperBound\tnominalValue"
               "\tpriorDistribution\tpriorParameters\n")
     rows = [header]
     for c in PRIOR_CASES:
-        rows.append(f"{c.param}\ttrue\t{c.lower:g}\t{c.upper:g}"
+        rows.append(f"{c.param}\ttrue\t{c.lower:g}\t{c.upper:g}\t"
                     f"\t{c.distribution}\t{c.prior_params}\n")
     return ''.join(rows)
 

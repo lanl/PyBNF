@@ -98,8 +98,8 @@ def main():
     truth = _simulate_truth()
 
     (_HERE / 'parameters.tsv').write_text(
-        'parameterId\testimate\tlowerBound\tupperBound\n'
-        'k\ttrue\t0.1\t5\n')
+        'parameterId\testimate\tlowerBound\tupperBound\tnominalValue\n'
+        'k\ttrue\t0.1\t5\t\n')
     (_HERE / 'observables.tsv').write_text(
         'observableId\tobservableFormula\tnoiseFormula\tnoiseDistribution\n'
         + ''.join(f'obs_{s}\t{s}\t1\tnormal\n' for s in OBSERVABLES))
@@ -110,7 +110,7 @@ def main():
     # No experimental perturbations: a single time course under the model's own
     # initial state, so conditions/experiments carry only their headers (Lessons 9
     # and 29 show these tables filled in for dose-response and washout protocols).
-    (_HERE / 'conditions.tsv').write_text('conditionId\n')
+    (_HERE / 'conditions.tsv').write_text('conditionId\ttargetId\ttargetValue\n')
     (_HERE / 'experiments.tsv').write_text('experimentId\ttime\tconditionId\n')
     (_HERE / 'problem.yaml').write_text(_YAML)
     print(f'wrote cycle.xml + PEtab v2 problem [{len(GRID)} pts, obs {OBSERVABLES}]')

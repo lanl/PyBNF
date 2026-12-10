@@ -1225,18 +1225,23 @@ class TestStartPointRoundTrip:
         assert back == row                       # the whole row, not just the nominal
         assert free_parameter_from_row(back).value == 0.5
 
-    def test_no_nominal_keeps_the_four_column_shape(self, tmp_path):
-        # The column is optional in PEtab v2 and stays absent when nothing declares a
-        # start, so a job with no start point exports byte-for-byte as it did before.
+    def test_no_nominal_writes_the_required_column_blank(self, tmp_path):
+        # PEtab 2.0 requires the nominalValue column, and libpetab-python refuses a table
+        # without it from 0.11.0 (#1083). A row with no declared start writes an empty
+        # cell, which the spec allows for an estimated parameter. The expected text is the
+        # spec's five required columns in the writer's order, written out by hand.
         row = petab_parameter_row(FreeParameter('v1', 'uniform_var', 0.0, 10.0))
         path = tmp_path / 'parameters.tsv'
         write_parameter_table([row], path)
-        assert path.read_text() == 'parameterId\testimate\tlowerBound\tupperBound\nv1\ttrue\t0\t10\n'
+        assert path.read_text() == ('parameterId\testimate\tlowerBound\tupperBound\tnominalValue\n'
+                                    'v1\ttrue\t0\t10\t\n')
+        assert read_parameter_table(path)[0].nominal_value is None
 
     def test_partial_nominals_write_blank_cells(self, tmp_path):
         # A start point is partial by design (ADR-0117): declaring one parameter's start
-        # must not invent a nominal for the others. The column appears once any row needs
-        # it, and the rows that do not carry one write an empty cell, which reads back None.
+        # must not invent a nominal for the others. The column is always written (PEtab 2.0
+        # requires it, #1083), and the rows that do not carry one write an empty cell,
+        # which reads back None.
         rows = [PetabParameterRow('a', True, 0., 10., nominal_value=None),
                 PetabParameterRow('b', True, 0., 10., nominal_value=4.),
                 PetabParameterRow('c', True, 0., 10., nominal_value=None)]
@@ -1245,8 +1250,8 @@ class TestStartPointRoundTrip:
         assert [r.nominal_value for r in read_parameter_table(path)] == [None, 4.0, None]
 
     def test_nominal_and_prior_columns_coexist(self, tmp_path):
-        # Both optional chunks at once: nominalValue precedes the prior pair (PEtab v2's
-        # own column order), and neither displaces the other's cells.
+        # nominalValue with the optional prior pair: nominalValue precedes the prior pair
+        # (PEtab v2's own column order), and neither displaces the other's cells.
         fp = FreeParameter('k', 'loguniform_var', 1e-3, 1e3, value=1.0)
         path = tmp_path / 'parameters.tsv'
         write_parameter_table([petab_parameter_row(fp)], path)
@@ -1268,11 +1273,12 @@ class TestStartPointRoundTrip:
                    for r in _tsv_rows(tmp_path / 'out' / 'parameters.tsv')}
         assert nominal == {'v1': '0.7', 'v2': '', 'v3': ''}
 
-    def test_conf_without_a_start_point_writes_no_nominal_column(self, tmp_path):
-        # The unchanged path: the demo conf declares no start, so the exported table keeps
-        # its four-column shape rather than gaining a column of blanks.
+    def test_conf_without_a_start_point_writes_a_blank_nominal_column(self, tmp_path):
+        # The demo conf declares no start, so every row's nominalValue cell is empty; the
+        # column itself is still written, because PEtab 2.0 requires it (#1083).
         export_job(DEMO_CONF, tmp_path / 'out')
-        assert 'nominalValue' not in (tmp_path / 'out' / 'parameters.tsv').read_text()
+        rows = _tsv_rows(tmp_path / 'out' / 'parameters.tsv')
+        assert rows and all(r['nominalValue'] == '' for r in rows)
 
     def test_out_of_box_start_point_is_refused(self, tmp_path):
         # PEtab cannot express a nominalValue outside the row's own bounds either -- the

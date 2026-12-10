@@ -167,7 +167,9 @@ class LintCase:
     ``outcome`` selects the expectation:
       * ``'clean'``   -- ``lint_problem`` reports no errors;
       * ``'error'``   -- ``lint_problem`` reports errors, and ``task`` (a
-        ``petab.v2.lint`` Check class name) is among the flagging tasks;
+        ``petab.v2.lint`` Check class name, or a tuple of names when libpetab
+        versions differ in which default task catches the defect) is among the
+        flagging tasks;
       * ``'warning'`` -- ``lint_problem`` reports NO errors, but ``task`` is among
         the WARNING-level items (some petab checks advise rather than reject);
       * ``'raises'``  -- the defect is structural, so ``Problem.from_yaml`` itself
@@ -175,7 +177,7 @@ class LintCase:
     """
     folder: str                  # subdir under 13_petab_lint_clinic/
     outcome: str                 # 'clean' | 'error' | 'raises'
-    task: str = ''               # expected Check class in the report (outcome='error')
+    task: str | tuple[str, ...] = ''   # expected Check class(es) in the report
     needs_bng2: bool = False     # CheckModel shells out to `BNG2.pl --check`
     blurb: str = ''              # one-line description (README + test id)
 
@@ -189,8 +191,11 @@ LINT_CASES = (
              blurb='a valid BNGL-native PEtab v2 problem (baseline)'),
     LintCase('undefined_observable', 'error', task='CheckMeasuredObservablesDefined',
              blurb='a measurement references an observable the table never defines'),
+    # libpetab-python 0.11.0 dropped CheckObservablesDoNotShadowModelEntities from its
+    # default tasks for CheckGloballyUniqueIds, which reports the same clash; exactly one
+    # of the two runs under any one libpetab version (#1083).
     LintCase('observable_shadows_entity', 'error',
-             task='CheckObservablesDoNotShadowModelEntities',
+             task=('CheckObservablesDoNotShadowModelEntities', 'CheckGloballyUniqueIds'),
              blurb='an observable id collides with a model species/observable name'),
     LintCase('missing_parameter', 'error', task='CheckAllParametersPresentInParameterTable',
              blurb='an observable formula uses a symbol declared nowhere'),

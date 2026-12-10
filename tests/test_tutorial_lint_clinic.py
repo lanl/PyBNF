@@ -63,6 +63,12 @@ def _params():
     return out
 
 
+def _expected_tasks(case):
+    """The Check class names any one of which may flag ``case`` (``task`` is one name or a
+    tuple of them, for a defect libpetab versions catch with differently named tasks)."""
+    return {case.task} if isinstance(case.task, str) else set(case.task)
+
+
 @pytest.mark.parametrize('case', _params())
 def test_lint_clinic_fixture(case):
     """Each committed fixture provokes exactly the linter reaction the manifest
@@ -93,12 +99,12 @@ def test_lint_clinic_fixture(case):
             f'{[str(i) for i in report if i.level >= ValidationIssueSeverity.ERROR]}')
         warned = {getattr(i, 'task', None) for i in report
                   if i.level == ValidationIssueSeverity.WARNING}
-        assert case.task in warned, (
+        assert _expected_tasks(case) & warned, (
             f'{case.folder}: expected task {case.task!r} to warn, got {sorted(warned)}')
         return
 
     # outcome == 'error'
     assert report.has_errors(), f'{case.folder}: expected lint errors, got none'
     flagged = {getattr(i, 'task', None) for i in report}
-    assert case.task in flagged, (
+    assert _expected_tasks(case) & flagged, (
         f'{case.folder}: expected task {case.task!r} to flag it, got {sorted(flagged)}')
