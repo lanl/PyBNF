@@ -249,7 +249,10 @@ measurement row is tagged with the experiment of its own dose, as `Objective._si
 pairs a row with the simulation at its own dose. A single file of ascending, distinct doses
 exports byte for byte as before. A replicate with no swept-parameter column, a non-finite
 dose, and two distinct doses within the fitter's matching tolerance (relative 1e-5, which the
-fitter may score against one simulation) are refused.
+fitter may score against one simulation) are refused. Two doses at most four units in the last
+place apart are the exception (#963): they are one number written two ways (`0.3`, and
+`0.1 + 0.2` as `0.30000000000000004`) and the fitter scans both, so both stay on the axis, one
+experiment each. For a model continuous in the dose, the two simulations agree to rounding.
 
 **Round trip.** The importer detects a dose point by a Condition that sets exactly one
 numeric target. A pinned dose Condition therefore imports as one conditioned experiment per

@@ -6,6 +6,7 @@ package + capability flags through the _runtime seam (ADR-0018).
 """
 
 
+import ast
 import concurrent.futures
 import copy
 import logging
@@ -430,6 +431,64 @@ def _stop_condition_problem(condition, observables):
     if comparisons > 1:
         return 'chains comparisons, which Python and BNGL group differently'
     return None
+
+
+#: What :func:`_stop_condition_at_output_steps` rewrites: arithmetic and comparisons over names,
+#: with each constant a real number (checked apart, as ``ast.Constant`` also holds ``None``,
+#: ``True`` and ``1j``). ``**`` is left out: it is the one operator here whose value over real
+#: numbers can be complex (``(0-1)**0.5``).
+_REAL_ARITHMETIC = (ast.Expression, ast.Compare, ast.BinOp, ast.UnaryOp, ast.Name,
+                    ast.expr_context, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv,
+                    ast.cmpop, ast.USub, ast.UAdd)
+
+
+def _stop_condition_at_output_steps(condition):
+    """``condition`` written as ``(condition) != 0``, which bngsim asks at the output steps alone
+    and reads as run_network reads the condition.
+
+    run_network stops a run at an output step, and reads a comparison as 1 or 0 and a number as
+    met where it is nonzero, NaN included (``500-Atot`` from Atot = 1000 stops at t = 0).
+    bngsim 0.19 also ends an ODE run where a condition of the form ``lhs < rhs`` (``<=``,
+    ``>``, ``>=``), or a number, starts to hold between two output steps, with a last row at
+    that crossing (lanl/bngsim#2018): ``Atot<500`` stopped at t = 6.93 where BNG2.pl stops at
+    7. And since 0.18 bngsim reads a number as met only where it is > 0 (lanl/bngsim#1509). A
+    comparison by ``!=`` is asked at the output steps alone and gives a truth value, which
+    every bngsim reads as itself, so the handed form stops the run at the first output step at
+    which run_network reads the condition as met, wherever numpy can evaluate the condition.
+    (run_network can stop rows before that one: :meth:`BngsimModel._settle_after_run`.) The
+    result's label keeps the condition as written; bngsim's own warnings and errors quote the
+    handed form.
+
+    Only arithmetic and comparisons over names and real numbers are rewritten. Any other
+    condition is handed over as written, as on main: one that is not Python, and one that
+    holds a tuple (``()``), ``None``, a complex or boolean constant (``1j`` with an observable
+    named ``j``), ``**``, a call or ``not``. Each of these can read as something else once
+    wrapped: ``(()) != 0``, ``(None) != 0`` and ``((0-1)**0.5) != 0`` are True, where bngsim
+    0.18 and later refuse a value that is not a truth value or a real number. (BNG2.pl
+    refuses ``**`` in any case, so there is no row of its to match.)
+
+    The condition is wrapped without its redundant outer parentheses, so that a condition at
+    Python's nesting limit (200 pairs around ``Atot<500``) is not taken past it. A wrapped form
+    Python still cannot read (the nesting is inside the condition) is not handed over: the
+    condition is, as written, as on main.
+    """
+    try:
+        tree = ast.parse(condition, mode='eval')
+    except SyntaxError:
+        return condition
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            real = isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+        else:
+            real = isinstance(node, _REAL_ARITHMETIC)
+        if not real:
+            return condition
+    wrapped = '(%s) != 0' % (ast.get_source_segment(condition, tree.body) or condition)
+    try:
+        ast.parse(wrapped, mode='eval')
+    except (SyntaxError, RecursionError, MemoryError):
+        return condition
+    return wrapped
 
 
 # The species a setConcentration or addConcentration action names (its first, quoted argument).
@@ -1940,7 +1999,7 @@ class BngsimModel(NetModel):
             run_kwargs['carry_sensitivities'] = True
 
         if stop_if:
-            state.sim.add_stop_condition(stop_if, label=stop_if)
+            state.sim.add_stop_condition(_stop_condition_at_output_steps(stop_if), label=stop_if)
 
         run_timeout = _normalize_sim_timeout(timeout, method=method)
         if run_timeout is not None:
@@ -1965,15 +2024,20 @@ class BngsimModel(NetModel):
         That row is the grid's end (``plan.t_end``) unless the run stopped early.
 
         * ``stop_if``: bngsim cuts its result at the first output row at which the condition
-          holds, but it checks the condition only after integrating the whole interval, so
-          it leaves the model at ``t_end``. Every species is put back at the cut row
+          holds (:func:`_stop_condition_at_output_steps`). Before 0.19 it checks the condition
+          only after integrating the whole interval, so it leaves the model at ``t_end``.
+          Every species is put back at the cut row
           (``Result.species`` holds every species of a network model,
-          :meth:`_put_back_stop_row`) and the clock at its time. On a regular grid that is
-          the row run_network stops an ODE run at. It is not always: run_network checks the
-          condition against CVODE's internal state, which can be past the output time it
-          writes, so on a coarse, irregular grid it can stop one row earlier (with
-          ``sample_times=>[0.5,3.3,6.9,7.25,20]`` and a crossing at 6.93, at 6.9 where the
-          bridge stops at 7.25). That depends on CVODE's steps and is not emulated. A
+          :meth:`_put_back_stop_row`) and the clock at its time. run_network can stop one or
+          more rows earlier, on a regular grid too: it checks the condition against CVODE's
+          internal state, which can be past the output time it writes by up to one of CVODE's
+          own steps (lanl/PyBNF#1080). From A = 1000 at kdeg = 0.1 with ``t_end=>20`` and
+          ``n_steps=>20``, ``Atot<520`` first holds at t = 6.54 and BNG2.pl's last row is t = 6,
+          where the bridge's is 7; ``Atot<500`` first holds at 6.93 and both stop at 7. With
+          ``n_steps=>200`` BNG2.pl stops ``Atot<500`` at 6.6, four rows before the bridge's 7.
+          With ``sample_times=>[0.5,3.3,6.9,7.25,20]`` and a crossing at 6.93, BNG2.pl stops at
+          6.9 where the bridge stops at 7.25. That depends on CVODE's steps and is not
+          emulated. A
           stochastic method's ``stop_if`` never reaches here: BNG2.pl stops it between output
           times, and the bridge does not run it (grid.UNREAD_GRID_OPTIONS).
         * ``steady_state``: bngsim stops the run at steady state and holds that state; the
@@ -2462,7 +2526,7 @@ class BngsimModel(NetModel):
         which BNG2.pl's simulate at that point writes last and reads its row from."""
         if not s.stop_if:
             return run(), False
-        sim.add_stop_condition(s.stop_if, label=s.stop_if)
+        sim.add_stop_condition(_stop_condition_at_output_steps(s.stop_if), label=s.stop_if)
         try:
             return run(), False
         except _runtime.bngsim.StopConditionMet as exc:

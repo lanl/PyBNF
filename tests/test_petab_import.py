@@ -70,6 +70,7 @@ from pybnf.petab.measurements import (
 # The #894 column-mean fixture and its three objective oracles live with the exporter tests.
 from .test_petab_export import (
     _COLUMN_MEAN_SPELLINGS,
+    _TIME_COMPONENT_MODEL,
     _DECAY_MODEL,
     _DECAY_TIMES,
     _decay_series,
@@ -1217,6 +1218,33 @@ class TestImportFixedDurationEquilibrationRoundTrip:
         with pytest.raises(NotImplementedError,
                            match="Experiment 'relax'.*reads the simulation time"):
             import_job(petab1 / 'problem.yaml', petab1.parent / 'imported_time')
+
+    def test_a_component_named_time_round_trips(self, tmp_path_factory, monkeypatch):
+        # #963 item 2, import side: the importer runs the same time detector as the export, so
+        # a model whose rule patterns name a component `time` imports with its fixed duration
+        # instead of being refused, re-exports byte for byte, and its imported job simulates the
+        # native job's trajectory, which is the hand-derived closed form for A (T does not
+        # touch A): A(0) = 2.5 + 7.5*exp(-0.2) at k = 1, then relaxation to 5.
+        import math
+        from .recovery_harness import require_bng2pl
+        petab1, _, petab2, conf = _roundtrip(
+            tmp_path_factory.mktemp('fixed_equil_time_component'), _FIXED_EQUIL_CONF,
+            extra_files={'m.bngl': _TIME_COMPONENT_MODEL, 'relax.exp': _FIXED_EQUIL_EXP},
+            model_name='m.bngl')
+        _assert_problem_round_trips(petab1, petab2)
+        assert ('experiment: relax, preequilibrate: pre, condition: meas, method: ode, '
+                'equil_t_end: 0.1, data: relax.exp') in conf.read_text()
+        require_bng2pl()
+        native_a, native_obj = _simulate_and_score(petab1.parent / 'src' / 'job.conf', 1.0,
+                                                   monkeypatch)
+        imported_a, imported_obj = _simulate_and_score(conf, 1.0, monkeypatch)
+        a0 = 2.5 + 7.5 * math.exp(-0.2)
+        # rtol=1e-5: BNG2.pl's CVODE at its default tolerances against the exact closed form.
+        np.testing.assert_allclose(native_a, [5 + (a0 - 5) * math.exp(-t) for t in (0, 1, 2)],
+                                   rtol=1e-5)
+        # rtol=1e-12: the same simulator on the same protocol; any difference is a changed job.
+        np.testing.assert_allclose(imported_a, native_a, rtol=1e-12)
+        assert imported_obj == pytest.approx(native_obj, rel=1e-12)
 
     def test_scan_with_a_finite_leading_period_not_followed_by_time_zero_is_not_a_scan(self):
         # Only the exporter's -T / 0 shape is a fixed-duration pre-equilibrated scan; a leading

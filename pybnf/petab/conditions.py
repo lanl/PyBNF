@@ -394,6 +394,17 @@ def refuse_measurements_inside_fixed_equilibration(experiment, equil_t_end, time
 _BNGL_EXPRESSION_BLOCKS = ('parameters', 'functions', 'reaction rules', 'compartments')
 _BNGL_TIME = re.compile(r'\btime\b')
 _BNGL_TFUN_CALL = re.compile(r'\btfun\s*\(')
+# A reaction rule's arrow, and the rule modifiers whose arguments are patterns
+# (``exclude_reactants(1, A(b))``). Rule syntax: ``[label:] reactants (-> | <->) products
+# rate_law[, rate_law] [modifiers]``.
+_BNGL_RULE_ARROW = re.compile(r'<->|->')
+_BNGL_PATTERN_MODIFIER = re.compile(r'\b(?:include|exclude)_(?:reactants|products)\s*\(')
+# One molecule of a pattern: a name (``0`` for the null product), optionally a constant ``$``
+# before it, and any ``%tag`` and ``@compartment`` before or after its component list
+# (BNG2.pl reads ``T%1(time~1)`` and ``T(time~1)%1`` alike).
+_BNGL_MOLECULE_NAME = re.compile(r'\$?(?:[A-Za-z_]\w*|\d+)')
+_BNGL_MOLECULE_SUFFIX = re.compile(r'(?:[%@]\w+)*')
+_BNGL_SPECIES_PREFIX = re.compile(r'(?:@\w+::?|%\w+:)*')
 # An SBML ``<csymbol>`` for the simulation time (Level 2 and Level 3 share the URL).
 _SBML_TIME_CSYMBOL = re.compile(
     r'definitionURL\s*=\s*["\']http://www\.sbml\.org/sbml/symbols/time["\']')
@@ -419,6 +430,69 @@ def _tfun_arguments(text, start):
     return None
 
 
+def _after_parenthesis(text, start):
+    """The index just past the ``)`` that closes the ``(`` at ``text[start]``, or ``len(text)``
+    when it is unterminated."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == '(':
+            depth += 1
+        elif text[i] == ')':
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return len(text)
+
+
+def _after_species(text, i):
+    """The index just past the species pattern that starts at ``text[i]``: any species
+    ``@compartment:`` (or ``::``) and ``%tag:`` prefixes, then molecules joined by ``.``, each a
+    name with an optional component list and any ``%tag`` / ``@compartment`` suffixes before or
+    after it."""
+    i = _BNGL_SPECIES_PREFIX.match(text, i).end()
+    while True:
+        m = _BNGL_MOLECULE_NAME.match(text, i)
+        if not m:
+            return i
+        i = _BNGL_MOLECULE_SUFFIX.match(text, m.end()).end()
+        if i < len(text) and text[i] == '(':
+            i = _after_parenthesis(text, i)
+        i = _BNGL_MOLECULE_SUFFIX.match(text, i).end()
+        if i < len(text) and text[i] == '.':
+            i += 1
+            continue
+        return i
+
+
+def _rule_expression_text(line):
+    """The part of a reaction-rule line that is expression text: its rate law(s) and modifiers,
+    without the reactant and product patterns or the patterns an ``include_``/``exclude_``
+    modifier takes.
+
+    A pattern names molecules, components and states, so a component or state called ``time``
+    there (``T(time~0) -> T(time~1) kf``) is not a read of the clock (#963). The reactant side is
+    everything before the arrow; the product side is the species after it, joined by ``+``, and
+    the rate law starts at the first token that does not continue them. A line with no arrow is
+    returned whole, so it is still scanned."""
+    arrow = _BNGL_RULE_ARROW.search(line)
+    if not arrow:
+        return line
+    rest = line[arrow.end():]
+    i = len(rest) - len(rest.lstrip())
+    while True:
+        i = _after_species(rest, i)
+        gap = len(rest) - i - len(rest[i:].lstrip())
+        if rest[i + gap:i + gap + 1] != '+':
+            break
+        i += gap + 1
+        i += len(rest[i:]) - len(rest[i:].lstrip())
+    expression = rest[i:]
+    for m in reversed(list(_BNGL_PATTERN_MODIFIER.finditer(expression))):
+        expression = (expression[:m.start()]
+                      + expression[_after_parenthesis(expression, m.end() - 1):])
+    return expression
+
+
 def model_time_reads(text, language):
     """How a model reads the simulation time, as a list of short descriptions (empty when it
     does not): what makes it **non-autonomous**, so that shifting its clock changes its result.
@@ -429,17 +503,20 @@ def model_time_reads(text, language):
     ``-T`` runs on ``[-T, 0]``. The two are the same simulation exactly when nothing in the model
     reads the time (#896), which is what this checks:
 
-    * **BNGL** -- the ``time`` symbol in a parameters, functions, reaction rules, or compartments
-      block (``time()`` in a function or rate law, or the index of a ``tfun(..., time)`` table
-      function), and a lowercase ``tfun`` call with no index at all (bngsim indexes it by time by
-      default). The legacy uppercase ``TFUN(counter, 'file')`` is indexed by an observable, so it
-      is a state read, not a time read.
+    * **BNGL** -- the ``time`` symbol in a parameters, functions, or compartments block or in a
+      reaction rule's rate law or modifiers (``time()`` in a function or rate law, or the index of
+      a ``tfun(..., time)`` table function), and a lowercase ``tfun`` call with no index at all
+      (bngsim indexes it by time by default). A rule's reactant and product patterns are not
+      read: a component or state named ``time`` there is not the clock (#963). The legacy
+      uppercase ``TFUN(counter, 'file')`` is indexed by an observable, so it is a state read, not
+      a time read.
     * **SBML** -- a ``<csymbol>`` for time anywhere in the document (a kinetic law, rule,
       initial assignment, or event trigger).
     """
     if language == 'sbml':
         return ['a <csymbol> for time'] if _SBML_TIME_CSYMBOL.search(text) else []
-    body = '\n'.join(line for block in _BNGL_EXPRESSION_BLOCKS
+    body = '\n'.join(_rule_expression_text(line) if block == 'reaction rules' else line
+                     for block in _BNGL_EXPRESSION_BLOCKS
                      for line in bngl_block_lines(text, block))
     reads = []
     if _BNGL_TIME.search(body):

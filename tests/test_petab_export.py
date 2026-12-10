@@ -1845,6 +1845,94 @@ class TestExportDoseResponse:
         with pytest.raises(PybnfError, match=match):
             export_job(src / 'job.conf', src / 'out')
 
+    def test_one_dose_written_two_ways_exports_both_doses(self, tmp_path_factory):
+        # #963 item 1. One file writes the dose 0.3, the other 0.1 + 0.2 = 0.30000000000000004,
+        # one unit in the last place above it. The fitter scans both; the export keeps both on
+        # the axis (one experiment each) instead of refusing them as near-duplicates, and each
+        # measurement stays with its own dose.
+        from pybnf.petab.import_ import import_job
+        ulp_dose = repr(0.1 + 0.2)
+        assert ulp_dose == '0.30000000000000004'
+        rep1 = '# L resp\n0.3\t0.07\n1\t0.21\n'
+        rep2 = f'# L resp\n{ulp_dose}\t0.05\n'
+        src = self._src(tmp_path_factory, 'dr_ulp')
+        (src / 'rep1.exp').write_text(rep1)
+        (src / 'rep2.exp').write_text(rep2)
+        (src / 'job.conf').write_text(
+            self._HEAD + 'experiment: dr, data: rep1.exp, rep2.exp\n' + self._PARAMS)
+        out = src / 'petab'
+        export_job(src / 'job.conf', out)
+        assert [(c['conditionId'], c['targetValue']) for c in _tsv_rows(out / 'conditions.tsv')] \
+            == [('cond_dr_0', '0.3'), ('cond_dr_1', ulp_dose), ('cond_dr_2', '1')]
+        assert _dose_pairs_by_hand(out, 'L') == _exp_pairs_by_hand(rep1, rep2)
+        # The oracle: at steady state resp = L/kd, so at kd = 5 the residuals are
+        # 0.07 - 0.3/5 = 0.01, 0.21 - 1/5 = 0.01 and 0.05 - 0.3/5 = -0.01, and half their
+        # squares sum to 1.5e-4. rel=1e-9: the one-ulp dose moves its prediction by ~1e-17.
+        assert _half_sse_by_hand(out, {'kd': 5.0}, {'L': 1.0, 'kd': 5.0},
+                                 _dr_birth_death) == pytest.approx(1.5e-4, rel=1e-9)
+        _assert_petab_clean(out)
+        # The import gives back every (dose, value) pair, both spellings of the dose included.
+        import_job(out / 'problem.yaml', src / 'imported')
+        back = [p.read_text() for p in sorted((src / 'imported').glob('*.exp'))]
+        assert _exp_pairs_by_hand(*back) == _exp_pairs_by_hand(rep1, rep2)
+
+    @pytest.mark.parametrize('ulps, refused', [(1, False), (4, False), (5, True)])
+    def test_doses_more_than_four_ulps_apart_are_still_refused(
+            self, tmp_path_factory, ulps, refused):
+        # The allowance for one number written two ways is four units in the last place: a
+        # second dose that many representable doubles above 2.0 exports, one more is refused as
+        # before (it is still within the fitter's relative 1e-5 of 2.0). Counted with
+        # np.nextafter, so the doses are exact and independent of the code's own count.
+        high = 2.0
+        for _ in range(ulps):
+            high = float(np.nextafter(high, np.inf))
+        src = self._src(tmp_path_factory, f'dr_ulps_{ulps}')
+        (src / 'rep1.exp').write_text(self._REP1)
+        (src / 'rep2.exp').write_text(f'# L resp\n{high!r}\t1.1\n')
+        (src / 'job.conf').write_text(
+            self._HEAD + 'experiment: dr, data: rep1.exp, rep2.exp\n' + self._PARAMS)
+        if refused:
+            with pytest.raises(PybnfError, match=rf"L = 2\.0 \(in 'rep1\.exp'\) and "
+                                                 rf"L = {re.escape(repr(high))} \(in 'rep2\.exp'\)"):
+                export_job(src / 'job.conf', src / 'out')
+        else:
+            out = export_job(src / 'job.conf', src / 'out')
+            doses = [float(c['targetValue']) for c in _tsv_rows(out / 'conditions.tsv')]
+            assert doses == [1.0, 2.0, high, 5.0]
+
+    def test_a_fixed_endpoint_scan_with_a_dose_spelled_one_ulp_low_keeps_every_row(
+            self, tmp_path_factory):
+        # Reviewer's test (#963 item 1). The odd spelling is BELOW the plain
+        # one (0.7 + 0.1 is 0.7999999999999999, one unit in the last place under 0.8), it is in
+        # the same file as a repeat of the plain spelling, the plain spelling is also in a
+        # second replicate, and the scan has a fixed endpoint (t_end: 0.4) rather than a steady
+        # state. The export must keep every measurement, each at a dose that is 0.8 to rounding.
+        # Oracle: numpy by hand on the numbers typed below, never the exported tables or any
+        # PyBNF code: resp(t) = L/kd * (1 - exp(-kd t)) from resp(0) = 0, half the sum of
+        # squared residuals. It is compared with libpetab's reading of the exported problem.
+        low = repr(0.7 + 0.1)
+        assert low == '0.7999999999999999' and float(np.nextafter(0.7 + 0.1, np.inf)) == 0.8
+        typed = [(1.0, 0.21), (0.7 + 0.1, 0.15), (0.8, 0.14), (0.8, 0.17)]
+        src = self._src(tmp_path_factory, 'dr_ulp_low_fixed')
+        (src / 'rep1.exp').write_text(f'# L resp\n1\t0.21\n{low}\t0.15\n0.8\t0.14\n')
+        (src / 'rep2.exp').write_text('# L resp\n0.8\t0.17\n')
+        (src / 'job.conf').write_text(
+            self._HEAD + 'experiment: dr, type: parameter_scan, t_end: 0.4, '
+            'data: rep1.exp, rep2.exp\n' + self._PARAMS)
+        out = export_job(src / 'job.conf', src / 'petab')
+        assert sorted(float(c['targetValue']) for c in _tsv_rows(out / 'conditions.tsv')) \
+            == [0.7 + 0.1, 0.8, 1.0]
+        assert all(m['time'] == '0.4' for m in _tsv_rows(out / 'measurements.tsv'))
+        assert _dose_pairs_by_hand(out, 'L') == sorted(typed)
+        for kd in (5.0, 2.0):
+            by_hand = 0.5 * sum((y - dose / kd * (1.0 - np.exp(-kd * 0.4))) ** 2
+                                for dose, y in typed)
+            # rel=1e-12: both sides are the same closed form in double precision; the one-ulp
+            # dose moves one prediction by one part in 1e16.
+            assert _half_sse_by_hand(out, {'kd': kd}, {'L': 1.0, 'kd': 5.0},
+                                     _dr_birth_death) == pytest.approx(by_hand, rel=1e-12)
+        _assert_petab_clean(out)
+
     def test_a_file_that_repeats_a_dose_round_trips(self, tmp_path_factory):
         # Reviewer's test. One data file measures L = 1 and L = 2 twice (technical replicates
         # written as repeated rows). The export is the same fit either way. Before #895 each row
@@ -3102,6 +3190,46 @@ end reaction rules
 end model
 """
 
+# #963 item 2: the #896 model plus a molecule T with a component named ``time``, flipped by a
+# rule whose patterns name that component. Nothing reads the clock, and T does not touch A, so
+# A follows the same closed form as in _FIXED_EQUIL_MODEL.
+_TIME_COMPONENT_RULE = 'T(time~0) -> T(time~1) kf'
+_TIME_COMPONENT_MODEL = """begin model
+begin parameters
+  kp    5
+  k     1.0
+  flag  1
+  kf    1
+end parameters
+begin molecule types
+  A()
+  T(time~0~1)
+end molecule types
+begin seed species
+  A() 10
+  T(time~0) 1
+end seed species
+begin observables
+  Molecules A_tot A()
+end observables
+begin functions
+  deg() k*flag
+end functions
+begin reaction rules
+  0 -> A() kp
+  A() -> 0 deg()
+  T(time~0) -> T(time~1) kf
+end reaction rules
+end model
+"""
+
+
+def _time_component_model(rule):
+    """``_TIME_COMPONENT_MODEL`` with its ``T`` rule replaced by ``rule``."""
+    assert _TIME_COMPONENT_MODEL.count(_TIME_COMPONENT_RULE) == 1
+    return _TIME_COMPONENT_MODEL.replace(_TIME_COMPONENT_RULE, rule)
+
+
 _FIXED_EQUIL_CONF = (
     'edition = 2\njob_type = de\nobjective = sos\nmodel: m.bngl\n'
     'condition: pre,  perturbations: flag = 2\n'
@@ -3181,15 +3309,20 @@ class TestExportFixedDurationEquilibration:
     def test_full_petab_validation_is_clean(self, exported):
         assert _petab_validation_errors(exported / 'problem.yaml') == []
 
-    def test_pybnf_simulation_matches_the_exported_protocol(self, tmp_path_factory, monkeypatch):
+    @pytest.mark.parametrize('model', [_FIXED_EQUIL_MODEL, _TIME_COMPONENT_MODEL],
+                             ids=['autonomous', 'component_named_time'])
+    def test_pybnf_simulation_matches_the_exported_protocol(self, tmp_path_factory, monkeypatch,
+                                                            model):
         # The fit-preservation statement itself: PyBNF's own simulation of the job (BNG2.pl, the
         # fitter's equilibrate-for-T-then-measure action block) equals the independent
         # integration of the exported problem, and both equal the closed form, at two k values.
+        # The second model is #963 item 2's: a component named time, which the export used to
+        # take for a read of the clock.
         from .recovery_harness import require_bng2pl
         from pybnf.parse import load_config
         from pybnf.pset import PSet
         require_bng2pl()
-        src = self._src(tmp_path_factory, 'fixed_equil_sim')
+        src = self._src(tmp_path_factory, 'fixed_equil_sim', model=model)
         out = export_job(src / 'job.conf', src / 'petab')
         (src / 'sim.conf').write_text(_FIXED_EQUIL_CONF
                                       + 'population_size = 4\nmax_iterations = 1\n')
@@ -3255,6 +3388,20 @@ class TestExportFixedDurationEquilibration:
         with pytest.raises(NotImplementedError,
                            match="Experiment 'relax'.*m.bngl.*reads the simulation time"):
             export_job(src / 'job.conf', src / 'out')
+
+    def test_a_component_named_time_does_not_block_the_export(self, tmp_path_factory):
+        # #963 item 2: T(time~0~1) names a component, and no expression reads the clock, so the
+        # fixed-duration equilibration exports; integrating the exported periods independently
+        # still gives the hand-derived closed form for A (T does not touch A).
+        src = self._src(tmp_path_factory, 'time_component', model=_TIME_COMPONENT_MODEL)
+        out = export_job(src / 'job.conf', src / 'petab')
+        assert [(r['experimentId'], r['time'], r['conditionId'])
+                for r in _tsv_rows(out / 'experiments.tsv')] == [
+            ('relax', '-0.1', 'cond_pre'), ('relax', '0', 'cond_meas')]
+        # rtol=1e-8: scipy integrates at rtol 1e-11, the closed form is exact.
+        np.testing.assert_allclose(_simulate_exported_protocol(out, 'relax'),
+                                   _fixed_equil_closed_form([0, 1, 2]), rtol=1e-8)
+        assert _petab_validation_errors(out / 'problem.yaml') == []
 
     def test_multi_model_refusal_follows_each_experiments_own_model(self, tmp_path_factory):
         # Only the model the fixed-duration experiment simulates matters: a time-reading second
@@ -3513,10 +3660,71 @@ _SBML_TIME_CSYMBOL = ('<csymbol encoding="text" '
      + 'simulate({method=>"ode",t_end=>5,n_steps=>5,suffix=>"time"})\n', 'bngl', False),
     (_SBML_TIME_TEMPLATE.replace('RATE_EXTRA', ''), 'sbml', False),
     (_SBML_TIME_TEMPLATE.replace('RATE_EXTRA', _SBML_TIME_CSYMBOL), 'sbml', True),
+    # #963: a component or state named time in a rule's patterns is not a read of the clock;
+    # the same rule reading time() in a rate law is
+    (_TIME_COMPONENT_MODEL, 'bngl', False),
+    (_time_component_model('flip: T(time~0) <-> T(time~1) kf, kf'), 'bngl', False),
+    (_time_component_model('T(time~0) + A() -> A() + T(time~1) kf'), 'bngl', False),
+    (_time_component_model('%x:T(time~0) -> @c::A() + %y:T(time~1)@c kf'), 'bngl', False),
+    (_time_component_model('T(time~0)%x -> T(time~1)%x kf include_reactants(1,T(time~0))'),
+     'bngl', False),
+    # A %tag before the component list, as BNG2.pl also accepts (it reads this rule as written).
+    (_time_component_model('T%1(time~0) -> T%1(time~1) kf'), 'bngl', False),
+    (_time_component_model('T(time~0) -> T(time~1) kf*time()'), 'bngl', True),
+    (_time_component_model('T(time~0) <-> T(time~1) kf, kf*time()'), 'bngl', True),
+    (_time_component_model('T(time~0) -> T(time~1) + A() kf*(1 + time())'), 'bngl', True),
+    (_time_component_model('T(time~0) -> 0 kf*time()'), 'bngl', True),
+    (_time_component_model('T(time~0) -> T(time~1) kf*tfun([0,1],[1,2], time)'), 'bngl', True),
+    # Reviewer's cases (#963 item 2). BNG2.pl joins a line that ends in a
+    # backslash to the next one before it reads the rule, and accepts a line index in front of
+    # a rule. So a pattern continued onto a second line is still a pattern, and a rate law on a
+    # continuation line is still a rate law. Expected values are by hand from BNGL's grammar.
+    (_time_component_model('7 T(time~0) -> \\\n      T(time~1) kf'), 'bngl', False),
+    (_time_component_model('T(time~0) + \\\n  A() -> A() + T(time~1) \\\n  kf  # not time()'),
+     'bngl', False),
+    (_time_component_model('T(time~0) -> T(time~1) \\\n      kf*time()'), 'bngl', True),
 ])
 def test_model_time_reads(text, language, time_dependent):
     from pybnf.petab.conditions import model_time_reads
     assert bool(model_time_reads(text, language)) is time_dependent
+
+
+@pytest.mark.parametrize('products', [
+    'T%1(time~1)',
+    'T@c(time~1)',
+    'T@c%1(time~1)',
+    'T%1@c(time~1)',
+    '@c:T%1(time~1)',
+    'T%time(time~1)',
+    'T%1(time~1) + A%2',
+    'A@c + T%1(time~1)',
+    'T%1(time~1)+A@c',
+])
+@pytest.mark.parametrize('rate_law, time_dependent', [
+    ('kf', False),
+    ('kf*time()', True),
+    ('(1 + time())*kf', True),
+    ('time()*kf exclude_reactants(1,T%2(time~1))', True),
+])
+def test_a_tag_or_compartment_before_the_component_list_leaves_the_rate_law_whole(
+        products, rate_law, time_dependent):
+    # Reviewer's test, round 2 (#963 item 2). A %tag or @compartment written between a
+    # molecule's name and its component list is part of the pattern, and the rate law after
+    # it must come back whole: nothing of it skipped with the pattern (a missed time() would
+    # let a time-dependent model through), and nothing of the pattern left in it (a component
+    # named ``time`` would refuse an autonomous one).
+    # Oracle: construction. Each line is ``reactant -> products rate_law`` put together here,
+    # so the rate law is the string typed above, and whether it reads the clock is by hand
+    # from that string. No tolerance: the comparison is of text. BNG2.pl 2.9.3 accepts each
+    # product form (the @c ones in a model that declares compartment c) and puts time() in
+    # the network's rate law exactly for the rows marked True; that was checked by running
+    # it for this review, and is not run here.
+    from pybnf.petab.conditions import _rule_expression_text, model_time_reads
+    rule = f'T%1(time~0) -> {products} {rate_law}'
+    expression = _rule_expression_text(rule).strip()
+    assert expression.startswith(rate_law.split(' exclude_')[0])
+    assert 'time~' not in expression
+    assert bool(model_time_reads(_time_component_model(rule), 'bngl')) is time_dependent
 
 
 def test_fixed_duration_equilibration_on_a_time_dependent_sbml_model_is_refused(tmp_path):
