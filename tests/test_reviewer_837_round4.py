@@ -487,16 +487,43 @@ def test_events_that_cannot_fire_from_a_kept_value_are_accepted_and_run_right(
 
 
 _DELAY_2 = '<delay><math {m}><cn>2</cn></math></delay>'
+_FALSE = 'initialValue="false" persistent="true"'
+
+
+def _delay(math):
+    return '<delay><math {m}>' + math + '</math></delay>'
 
 
 @pytest.mark.parametrize('trigger, delay, starter, delayed', [
-    ('initialValue="false" persistent="true"', _DELAY_2, True, True),
+    (_FALSE, _DELAY_2, True, True),
     ('initialValue="0" persistent="true"', _DELAY_2, True, True),
-    ('initialValue="false" persistent="true"', '<delay/>', True, False),
-    ('initialValue="false" persistent="true"', '', True, False),
+    (_FALSE, '<delay/>', True, False),
+    (_FALSE, '', True, False),
     ('initialValue="true" persistent="true"', _DELAY_2, False, True),
     ('initialValue="true" persistent="true"', '', False, False),
-], ids=['false', 'zero', 'delay-without-math', 'no-delay', 'true', 'true-no-delay'])
+    # A delay that is the number 0, in each spelling MathML allows for it, is no delay
+    # (fifth commit): the value of each <cn> below is 0 by the MathML 2 definition of its
+    # type (an e-notation's value is mantissa * 10^exponent, a rational's numerator /
+    # denominator).
+    (_FALSE, _delay('<cn>0</cn>'), True, False),
+    (_FALSE, _delay('<cn type="integer"> 0 </cn>'), True, False),
+    (_FALSE, _delay('<cn type="real">0.0</cn>'), True, False),
+    (_FALSE, _delay('<cn>-0</cn>'), True, False),
+    (_FALSE, _delay('<cn type="e-notation">0<sep/>3</cn>'), True, False),
+    (_FALSE, _delay('<cn type="rational">0<sep/>7</cn>'), True, False),
+    # Any other delay counts, whatever it evaluates to: 1e-9, 1 * 10^-3, a parameter, and an
+    # expression that is 0 for every value of d but is not written as the number 0.
+    (_FALSE, _delay('<cn>1e-9</cn>'), True, True),
+    (_FALSE, _delay('<cn type="e-notation">1<sep/>-3</cn>'), True, True),
+    (_FALSE, _delay('<ci>d</ci>'), True, True),
+    (_FALSE, _delay('<apply><times/><cn>0</cn><ci>d</ci></apply>'), True, True),
+    # The <notes> any SBML element may carry do not hide the math after them.
+    (_FALSE, '<delay><notes/><math {m}><cn>2</cn></math></delay>', True, True),
+    (_FALSE, '<delay><notes/></delay>', True, False),
+], ids=['false', 'zero', 'delay-without-math', 'no-delay', 'true', 'true-no-delay',
+        'delay-0', 'delay-integer-0', 'delay-0.0', 'delay-minus-0', 'delay-e-notation-0',
+        'delay-rational-0', 'delay-1e-9', 'delay-e-notation-1e-3', 'delay-parameter',
+        'delay-0-times-d', 'delay-after-notes', 'delay-notes-only'])
 def test_which_events_count_as_delayed_and_able_to_fire_at_time_zero(
         trigger, delay, starter, delayed):
     # The parser alone, on SBML text RoadRunner never loads. A Level 3 Version 2 delay may
@@ -523,3 +550,61 @@ def test_the_bngsim_backend_runs_a_delayed_event_that_fires_at_time_zero_right(
         _close(np.asarray(result['u']['S'])[_AWAY_FROM_EVENT], _delayed(s0, add, k))
         _close(np.asarray(result['t_m']['S'])[_AWAY_FROM_EVENT], _delayed(s0, 2 * add, k))
         _close(np.asarray(result['u_m']['S'])[_AWAY_FROM_EVENT], _delayed(s0, 2 * add, k))
+
+
+# Fifth commit. A model with a delayed event gets a fresh runner for every run, so none is
+# ever cached; a model without one keeps the cached runner (the control). _DELAYED_TRUE and
+# _UNDELAYED_FALSE are the models above, which run right under CVODE.
+def test_a_model_with_a_delayed_event_never_reuses_a_runner(write_model, tmp_path):
+    delayed = write_model('delayed_true', _DELAYED_TRUE)
+    undelayed = write_model('undelayed_false', _UNDELAYED_FALSE)
+    actions = (_time_course('t'), _time_course('u'))
+    for path in (delayed, undelayed):
+        _model(path, {'k': _K, 'add': 1.0, 'S': 1.0}, actions).execute(str(tmp_path), 'x', 100)
+    assert delayed not in pset._RUNNER_CACHE
+    assert undelayed in pset._RUNNER_CACHE
+
+
+# Fifth commit. Under the Euler and Gillespie integrators RoadRunner fires a delayed event
+# whose trigger is true at t = 0 on a freshly built runner even when its initialValue is
+# true (round-6 finding 2), so a model with a delayed event is refused there: by the
+# sbml_integrator setting, or by an action whose method is ssa, given at construction or
+# added later. A delay that is the number 0 is no delay, and that model is accepted.
+@pytest.mark.parametrize('how', ['euler', 'gillespie', 'ssa-action', 'ssa-added'])
+def test_a_delayed_event_is_refused_off_cvode(write_model, how):
+    path = write_model('delayed_true', _DELAYED_TRUE)
+    values = {'k': _K, 'add': 1.0, 'S': 1.0}
+    ssa = _time_course('s', method='ssa')
+    with pytest.raises(pset.PybnfError, match=r'execution delay: .*, and '
+                       r'(sbml_integrator = (euler|gillespie)|the .s. action.s method ssa) runs it '
+                       r'with an integrator other than CVODE') as raised:
+        if how in ('euler', 'gillespie'):
+            _model(path, values, (_time_course('t'),), integrator=how)
+        elif how == 'ssa-action':
+            _model(path, values, (_time_course('t'), ssa))
+        else:
+            _model(path, values, (_time_course('t'),)).add_action(ssa)
+    assert "Use 'sbml_integrator = cvode'" in raised.value.message
+    zero = write_model('zero_delay', _DELAYED_TRUE.replace('<cn>2</cn>', '<cn>0</cn>'))
+    model = _model(zero, values, (_time_course('t'),), integrator='euler')
+    model.add_action(ssa)
+
+
+# Fifth commit. Each point of a scan of a model with a delayed event runs on a runner built for
+# it, as each action does: a scan of three points and a time course are four builds. The model
+# without a delayed event builds once and reuses the runner (the control). Counting builds is
+# the only check that can see this: every point runs to the same end time, so on RoadRunner
+# 2.7.0 to 2.12.0 an event pending at the end of one point is due after the end of the next.
+@pytest.mark.parametrize('text, builds', [(_DELAYED_TRUE, 4), (_UNDELAYED_FALSE, 1)],
+                         ids=['delayed', 'undelayed'])
+def test_each_scan_point_of_a_model_with_a_delayed_event_gets_its_own_runner(
+        write_model, tmp_path, monkeypatch, text, builds):
+    path = write_model('scanned', text)
+    model = _model(path, {'k': _K, 'add': 1.0, 'S': 1.0},
+                   (_scan('add', 1, 3, 1, 'sc'), _time_course('t')))
+    built = []
+    build = pset.SbmlModelNoTimeout._build_runner
+    monkeypatch.setattr(pset.SbmlModelNoTimeout, '_build_runner',
+                        lambda self: built.append(1) or build(self))
+    model.execute(str(tmp_path), 'x', 100)
+    assert len(built) == builds

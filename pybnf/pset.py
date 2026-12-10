@@ -1893,17 +1893,35 @@ def _species_in_assigned_compartments(runner):
     return sized
 
 
+_MATHML = '{http://www.w3.org/1998/Math/MathML}'
+
+
+def _is_literal_zero(math):
+    """Whether the MathML element ``math`` is the number 0 written as a single ``<cn>``
+    (any type: for ``e-notation`` and ``rational`` the text before ``<sep/>`` is the
+    mantissa or the numerator)."""
+    nodes = list(math)
+    if len(nodes) != 1 or nodes[0].tag != f'{_MATHML}cn':
+        return False
+    try:
+        return float((nodes[0].text or '').strip()) == 0.0
+    except ValueError:
+        return False
+
+
 def _events_that_can_start_a_delay_at_time_zero(sbml):
     """``(starters, delayed)`` for the SBML text ``sbml``: the events whose trigger has
     ``initialValue="false"``, and the events that have an execution delay, each named by its
     id. A starter fires at t = 0 when its trigger is true then, and it can trigger a delayed
     event at t = 0, itself or through a value it assigns. RoadRunner fires a delayed event
     triggered at t = 0 from the model file's values, or from an earlier run's, in some runs and
-    not in others, instead of from the values written for the run (ADR-0154). Nothing else
-    fires at t = 0: a trigger with ``initialValue="true"`` fires only when it turns true, and
-    only an assignment at t = 0 can turn it true then. A Level 2 trigger has no initialValue
-    attribute and behaves as ``initialValue="true"``. RoadRunner fires an event without a
-    delay at t = 0 from the written values."""
+    not in others, instead of from the values written for the run (ADR-0154). Under the CVODE
+    integrator nothing else fires at t = 0: a trigger with ``initialValue="true"`` fires only
+    when it turns true, and only an assignment at t = 0 can turn it true then. A Level 2
+    trigger has no initialValue attribute and behaves as ``initialValue="true"``. RoadRunner
+    fires an event without a delay at t = 0 from the written values, and runs a delay that is
+    the number 0 as no delay, so neither counts as delayed. A delayed event is also the one
+    RoadRunner can leave pending when a run ends (:meth:`SbmlModelNoTimeout._load_runner`)."""
     root = ElementTree.fromstring(sbml)
     ns = root.tag[:root.tag.index('}') + 1] if root.tag.startswith('{') else ''
     starters, delayed = [], []
@@ -1915,7 +1933,8 @@ def _events_that_can_start_a_delay_at_time_zero(sbml):
         if trigger is not None and trigger.get('initialValue') in ('false', '0'):
             starters.append(name)
         # A Level 3 Version 2 delay may leave out its math, which means no delay.
-        if delay is not None and len(delay):
+        math = delay.find(f'{_MATHML}math') if delay is not None else None
+        if math is not None and not _is_literal_zero(math):
             delayed.append(name)
     return starters, delayed
 
@@ -1981,6 +2000,14 @@ class SbmlModelNoTimeout(Model):
         self._sized_species = _species_in_assigned_compartments(runner)
         self._run_pins = None  # keys whose assignment this run removed; None between runs
         self._run_values = None  # every initial value this run wrote; None between runs
+        # A delayed event can still be pending when a run ends; see _load_runner.
+        self._fresh_runner_each_run = bool(delayed)
+        self._delayed_events = tuple(delayed)
+        if integrator in ('euler', 'gillespie'):
+            self._refuse_delays_off_cvode(f'sbml_integrator = {integrator}')
+        for act in self.actions:
+            if act.method == 'ssa':
+                self._refuse_delays_off_cvode(f"the '{act.suffix}' action's method ssa")
 
         logger.debug(f'Loaded model {self.name} with Roadrunner')
 
@@ -2021,7 +2048,16 @@ class SbmlModelNoTimeout(Model):
         reaches it (:func:`_holds_other_integrator`). RoadRunner builds that predate
         ``resetToOrigin()`` are never cached, so they fall back to rebuilding a fresh
         runner each call (prior behavior).
+
+        A model with an event that has an execution delay gets a fresh runner for every
+        run, never a cached one, and so does each point of a scan (:meth:`_run_action`).
+        RoadRunner keeps a delayed event that is still pending when a run ends, and no
+        reset removes it (``reset``, ``resetAll``, ``resetToOrigin`` and
+        ``reset(SelectionRecord.ALL)`` alike), so on a reused runner it would fire in the
+        next run with the earlier run's values (ADR-0154). A fresh build has none pending.
         """
+        if self._fresh_runner_each_run:
+            return self._build_runner()
         key = self.abs_file_path
         runner = _RUNNER_CACHE.get(key)
         pins = _RUNNER_PINS.get(key, frozenset())
@@ -2058,10 +2094,32 @@ class SbmlModelNoTimeout(Model):
             with open(f'{file_prefix}{mut.suffix}.xml', 'w') as out:
                 out.write(self.model_text(mut=mut))
 
+    def _refuse_delays_off_cvode(self, what):
+        """Refuse to run a model with a delayed event under an integrator other than CVODE.
+
+        A fresh runner for every run (:meth:`_load_runner`) keeps a pending delayed event out
+        of the next run under CVODE. Under the Euler and Gillespie integrators RoadRunner
+        fires, on a freshly built runner, a delayed event whose trigger is true at t = 0 even
+        when its initialValue is true, so a fresh runner is wrong there in every run, and a
+        reused one carries the pending event (ADR-0154)."""
+        if not self._delayed_events:
+            return
+        raise PybnfError(
+            f'Model {self.name}.xml has events with an execution delay: '
+            f'{", ".join(self._delayed_events)}, and {what} runs it with an integrator other '
+            'than CVODE. The RoadRunner backend runs a model with a delayed event only with '
+            'CVODE: under the Euler and Gillespie integrators RoadRunner fires a delayed event '
+            'whose trigger is true at t = 0 on a freshly built model even when its trigger\'s '
+            'initialValue is true, and on a reused model a delayed event still pending when a '
+            'run ends fires in the next run.',
+            hint=["Use 'sbml_integrator = cvode' and method ode for this model's actions."])
+
     def add_action(self, action):
         if action.method not in ('ode', 'ssa'):
             raise PybnfError(f'time_course or param_scan method {action.method} is not possible with an SBML model. Options are '
                              'ode or ssa.')
+        if action.method == 'ssa':
+            self._refuse_delays_off_cvode(f"the '{action.suffix}' action's method ssa")
         if getattr(action, 'preequilibrate', False):
             # New-era pre-equilibration (ADR-0052, #440) needs state carried over between the
             # equilibration and measurement phases. The RoadRunner/SBML backend resets every
@@ -2406,14 +2464,22 @@ class SbmlModelNoTimeout(Model):
             res_array = None
             labels = None
             for i, x in enumerate(points):
+                if i > 0 and self._fresh_runner_each_run:
+                    # A delayed event still pending when the previous point's run ended
+                    # would fire in this one (_load_runner), so each point gets a runner
+                    # built for it. Such a runner is never cached, so execute's release of
+                    # the runner it passed in only ends this run's record.
+                    self._release_runner(runner)
+                    runner = self._prepare_runner(mut)
                 # Each point starts from the model with the scan value written in; nothing
                 # the previous point's run changed carries over (#837).
                 self._write_initial_value(runner, act.param, x)
                 self._reset(runner)
-                if i == 0:
+                if i == 0 or self._fresh_runner_each_run:
                     # After the first point's write, which goes through the runner itself
                     # for a symbol an initialAssignment defines; later points' writes do
-                    # not (the assignment is gone), so the integrator is selected once.
+                    # not (the assignment is gone), so the integrator is selected once, or
+                    # on each point's own runner.
                     self._select_integrator(runner, act)
                 try:
                     i_array = runner.simulate(0., act.time, steps=1, selections=selection)

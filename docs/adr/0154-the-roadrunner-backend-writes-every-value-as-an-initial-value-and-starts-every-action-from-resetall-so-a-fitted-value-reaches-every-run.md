@@ -98,8 +98,9 @@ fitted floating species back to the file's value, which breaks #924's species pa
    2,160 runs measured); with decision 2 every action and condition can be wrong, about half
    of runs on 2.12.0, and on 2.7.0 and 2.10.0 none or all of a process's runs. Where an
    event without a delay triggers it, lanl main was wrong in all 96 runs checked on each of
-   2.10.0 and 2.12.0. Nothing else fires at t = 0: a trigger with `initialValue="true"` fires
-   only when it turns true, and only an assignment at t = 0 can turn it true then. So
+   2.10.0 and 2.12.0. Under CVODE nothing else fires at t = 0: a trigger with
+   `initialValue="true"` fires only when it turns true, and only an assignment at t = 0 can
+   turn it true then (for Euler and Gillespie see decision 7). So
    `SbmlModelNoTimeout` raises a `PybnfError` when it loads a model that has an event whose
    trigger has `initialValue="false"` and an event with a delay, the same event or another,
    naming each. It points to `sbml_backend = bngsim`, which ran both models right in all 96
@@ -111,7 +112,35 @@ fitted floating species back to the file's value, which breaks #924's species pa
    `initialValue` and RoadRunner runs it as `initialValue="true"` (2.7.0 and 2.12.0), so a
    Level 2 model such as `examples/yeast_cell_cycle` is not refused. An event without a
    delay that fires at t = 0 uses the run's values on 2.7.0, 2.10.0 and 2.12.0, so a model
-   without a delayed event is not refused either.
+   without a delayed event is not refused either. Nor is a delay that is the number 0 (a
+   single `<cn>` whose value is 0, as COPASI writes): RoadRunner runs it as no delay. With an
+   `initialValue="false"` event whose trigger is true at t = 0 and a zero delay, alone or
+   triggered by an undelayed event, every run was right in four processes each on 2.7.0,
+   2.10.0 and 2.12.0 (96 runs a process). Any other delay counts, whatever it evaluates to.
+7. **A model with a delayed event gets a fresh runner for every run, and runs only under
+   CVODE.** RoadRunner keeps a delayed event that is still pending when a run ends, and no
+   reset removes it: `reset()`, `resetAll()`, `resetToOrigin()`,
+   `reset(SelectionRecord.ALL)` and `model.reset()` all leave it, on 2.7.0, 2.9.2, 2.10.0 and
+   2.12.0. On a reused runner it fires in the next run, of the same evaluation or the next,
+   at its own due time and with the earlier run's values. With a delayed event triggered at
+   a fitted time `ton` (delay 4), a time course to t = 8 after one to t = 3 was wrong in 23
+   of 24 evaluations on 2.12.0, on lanl main and with decisions 1 to 6 alike; a trigger the
+   next evaluation switches off, and an event a scan point leaves pending before a time
+   course, were wrong in every evaluation checked. Only a fresh build starts without one. So
+   `_load_runner` builds a runner for every run of a model with a delayed event (as decision
+   6 counts one) and never caches it, and a scan of such a model builds one for each point.
+   All three cases above are then right in every evaluation on 2.7.0, 2.10.0 and 2.12.0. A
+   build costs about 1 ms on a one-species model (1.80 to 2.06 ms of CPU time per
+   evaluation with two time courses on 2.12.0, against 0.13 to 0.14 ms on main); a model
+   without a delayed event keeps the cached runner. Under the Euler and Gillespie
+   integrators a fresh runner does not help: RoadRunner then fires a delayed event whose
+   trigger has `initialValue="true"` and is true at t = 0 on a freshly built runner, so in
+   every run (on main, in the first run of each process), and on a reused runner the pending
+   event carries over (Euler, a scan point before a time course: 7 of 20 evaluations wrong
+   on main, 2.12.0, where the same model's control was right in all 20). So
+   `SbmlModelNoTimeout` refuses a model with a delayed event under
+   `sbml_integrator = euler` or `gillespie`, or with an action whose method is `ssa`,
+   naming the delayed events and pointing to CVODE.
 
 ## Checked, path by path
 
@@ -145,8 +174,10 @@ tested locally.
   trigger is true from the start, which never fires, both closed form over 24 evaluations;
   the refusal of decision 6, of a delayed event that another event triggers at t = 0 among
   them, and the bngsim backend on the refused models. Events whose trigger's state at t = 0
-  the fitted values decide, and a delayed event still pending when a run ends, which does
-  not reach the next run.
+  the fitted values decide. A delayed event still pending when a run ends, after an
+  evaluation's last action, a short action before a long one, and a scan point before a
+  time course: with decision 7 it does not reach the next run (all evaluations right on
+  2.7.0, 2.10.0 and 2.12.0); without it, it does, on lanl main too.
 - **Integrators**: `cvode`, `euler` and `gillespie` are set per action, after the run's
   writes. A write through the runner itself crashes the process on RoadRunner 2.7.0 and
   2.10.0 once the runner holds an Euler integrator, whichever integrator is selected, and on
@@ -156,7 +187,8 @@ tested locally.
   A cached runner that holds an integrator other than CVODE is rebuilt, unless every
   initialAssignment target the model may write (a free parameter, a condition's symbol, a
   scan's parameter) is already removed from it. Two identical stochastic actions in one
-  evaluation still draw different trajectories, as do two evaluations.
+  evaluation still draw different trajectories, as do two evaluations. A model with a
+  delayed event runs only under CVODE (decision 7).
 - **Best-fit files**: `model_text`, `save` and `save_all` prepare a runner the same way, so
   `getCurrentSBML()` writes the fitted values as the initial values, and the file, loaded in
   a fresh RoadRunner, simulates the fitted model.
@@ -175,7 +207,10 @@ tested locally.
 - A model with an event whose trigger has `initialValue="false"` and an event with a delay
   no longer loads on the RoadRunner backend (decision 6). It loads on
   `sbml_backend = bngsim`, or with `initialValue="true"` when no such trigger can be true at
-  t = 0.
+  t = 0. A delay that is the number 0 does not count.
+- A model with a delayed event is built for every run on the RoadRunner backend, about 1 ms
+  a run on a small model, and no longer loads there under the Euler or Gillespie integrator
+  or with an `ssa` action (decision 7). No model in the repository has a delay other than 0.
 - A fit whose free parameter an initialAssignment defines keeps the fitted value, and a
   condition on one of the assignment's inputs leaves it alone, as before.
 - Cost per evaluation, in process CPU time on RoadRunner 2.12.0: on
@@ -210,6 +245,12 @@ left for an issue of its own.
   wrong and this change's is right.
 - **A write to an assignment-rule target**, as a free parameter or a condition, raises
   RoadRunner's `RuntimeError` instead of a PyBNF error naming the cause.
+- **With the Euler integrator on RoadRunner 2.7.0 and 2.10.0, an event** takes effect one
+  output step late: a trigger `time >= 1.5` with output every 1 shows the change at t = 3,
+  not t = 2, on lanl main too. 2.12.0 shows it at t = 2.
+- **With the RK4 integrator, no event fires**, with or without a delay, on 2.7.0, 2.10.0 and
+  2.12.0, on lanl main too. A delayed event therefore cannot be left pending under RK4, and
+  decision 7 does not refuse it.
 
 ## Alternatives rejected
 
