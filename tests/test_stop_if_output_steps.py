@@ -87,6 +87,23 @@ def test_a_condition_that_is_not_python_is_handed_over_as_written():
     assert _stop_condition_at_output_steps('Atot <> 5') == 'Atot <> 5'
 
 
+@pytest.mark.parametrize('condition, handed', [
+    ('(' * 200 + 'Atot<500' + ')' * 200, '(Atot<500) != 0'),       # redundant parentheses dropped
+    ('((Atot<500))*2', '(((Atot<500))*2) != 0'),                    # ...only the outer ones
+    ('(' * 200 + 'Atot' + ')' * 200 + '<500', None),                # nested inside: as written
+])
+def test_a_condition_at_pythons_nesting_limit_is_handed_over_in_a_form_python_reads(
+        condition, handed):
+    """Python's parser takes 200 nested parentheses, so wrapping a condition that has 200 would
+    give one it refuses (review 5 of lanl/PyBNF#1079). The outer ones are dropped before
+    wrapping; where the nesting is inside the condition, it is handed over as written, as on
+    main. Oracle: Python's parser, and the condition as written."""
+    ast.parse(condition, mode='eval')
+    got = _stop_condition_at_output_steps(condition)
+    assert got == (condition if handed is None else handed)
+    ast.parse(got, mode='eval')
+
+
 @pytest.mark.parametrize('condition', [
     '()', '()*2', '()+()', '(Atot<500)+()',           # a tuple: (()) != 0 is True
     'None', '(None)', '1j', '-1j', 'Atot*0j', 'Atot+2j',  # with an observable named None or j

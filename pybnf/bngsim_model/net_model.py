@@ -466,6 +466,11 @@ def _stop_condition_at_output_steps(condition):
     wrapped: ``(()) != 0``, ``(None) != 0`` and ``((0-1)**0.5) != 0`` are True, where bngsim
     0.18 and later refuse a value that is not a truth value or a real number. (BNG2.pl
     refuses ``**`` in any case, so there is no row of its to match.)
+
+    The condition is wrapped without its redundant outer parentheses, so that a condition at
+    Python's nesting limit (200 pairs around ``Atot<500``) is not taken past it. A wrapped form
+    Python still cannot read (the nesting is inside the condition) is not handed over: the
+    condition is, as written, as on main.
     """
     try:
         tree = ast.parse(condition, mode='eval')
@@ -478,7 +483,12 @@ def _stop_condition_at_output_steps(condition):
             real = isinstance(node, _REAL_ARITHMETIC)
         if not real:
             return condition
-    return '(%s) != 0' % condition
+    wrapped = '(%s) != 0' % (ast.get_source_segment(condition, tree.body) or condition)
+    try:
+        ast.parse(wrapped, mode='eval')
+    except (SyntaxError, RecursionError, MemoryError):
+        return condition
+    return wrapped
 
 
 # The species a setConcentration or addConcentration action names (its first, quoted argument).
