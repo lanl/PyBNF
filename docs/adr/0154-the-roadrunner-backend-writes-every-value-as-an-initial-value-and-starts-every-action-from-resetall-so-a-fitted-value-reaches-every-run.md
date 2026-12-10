@@ -112,9 +112,16 @@ tested locally.
   initialAssignment input and an initialAssignment target.
 - **Conditions**: absolute and relative operators, and parameter-valued conditions
   (ADR-0076). A species perturbation is still refused by `Mutation.mutate`.
-- **Integrators**: `cvode`, `euler` and `gillespie` are set per action as before. Two
-  identical stochastic actions in one evaluation still draw different trajectories, as do two
-  evaluations.
+- **Integrators**: `cvode`, `euler` and `gillespie` are set per action, after the run's
+  writes. A write through the runner itself crashes the process on RoadRunner 2.7.0 and
+  2.10.0 once the runner holds an Euler integrator, whichever integrator is selected, and on
+  2.5.0 it raises `Solver::getValue: invalid key: absolute_tolerance` while Gillespie is
+  selected. So the integrator is selected after `_prepare_runner`'s writes, and in a scan
+  after the first point's write, the only one there that can go through the runner itself.
+  A cached runner that holds an integrator other than CVODE is rebuilt, unless every
+  initialAssignment target the model may write (a free parameter, a condition's symbol, a
+  scan's parameter) is already removed from it. Two identical stochastic actions in one
+  evaluation still draw different trajectories, as do two evaluations.
 - **Best-fit files**: `model_text`, `save` and `save_all` prepare a runner the same way, so
   `getCurrentSBML()` writes the fitted values as the initial values, and the file, loaded in
   a fresh RoadRunner, simulates the fitted model.
@@ -145,15 +152,18 @@ tested locally.
 ## Not fixed here
 
 Each of these gives a wrong result before and after this change and is left for an issue of
-its own.
+its own. The first gives one in more runs after it.
 
 - **An event whose trigger is already true at t = 0** with `initialValue="false"` and a
-  delay is scheduled with the file's values when the runner is reset, then fires inside the
-  run with those values instead of the fitted ones. No combination of RoadRunner's resets
-  fixes this on every version checked. After this change, a run that resets more than once
-  (any condition or scan point, or a compartment an assignment sizes) can also give a
-  different wrong result from one run to the next. RoadRunner alone does the same after two
-  `resetAll()` calls with a write between them, on 2.7.0, 2.10.0 and 2.12.0.
+  delay often fires inside the run with the model file's values instead of the run's. In
+  RoadRunner alone this happens in the first run after a load or a `resetToOrigin()`, in a
+  share of runs that varies from process to process, and no combination of RoadRunner's
+  resets prevents it on every version checked. Before this change only the first action of
+  an evaluation started that way: in a model whose event adds a fitted amount at t = 2, the
+  second time course and both runs under a condition were right in all 2,160 runs measured
+  on 2.7.0, 2.10.0 and 2.12.0. With this change every action starts from `resetToOrigin()`,
+  so every action and condition can be wrong: about half of runs on 2.12.0, and on 2.7.0
+  and 2.10.0 none or all of a process's runs.
 - **On RoadRunner 2.7.0, a steady state that converges** uses conserved-moiety totals that
   do not follow the run's species values, on a new runner as on a reused one. With
   A <-> B, A(0) = 2 and B(0) = 0 in the file, fitting A(0) = 8 and kf = 3 gives B = 1.5,

@@ -1856,6 +1856,15 @@ _RUNNER_CACHE = {}
 _RUNNER_PINS = {}
 
 
+def _holds_other_integrator(runner):
+    """Whether ``runner`` holds an integrator other than CVODE, which an earlier run on it
+    selected. A write through the runner itself (SbmlModelNoTimeout._write_initial_value)
+    then crashes the process on RoadRunner 2.7.0 and 2.10.0 if one is Euler, whichever is
+    selected, and raises on 2.5.0 while Gillespie is selected."""
+    existing = getattr(runner, 'getExistingIntegratorNames', None)
+    return existing is None or any(name != 'cvode' for name in existing())
+
+
 def _species_in_assigned_compartments(runner):
     """``{species: initial concentration or None}`` for every species in a compartment whose
     size an initialAssignment or an assignment rule sets (SbmlModelNoTimeout._reset), read
@@ -1961,13 +1970,18 @@ class SbmlModelNoTimeout(Model):
         initialAssignment that a write through the runner itself removed stays
         removed (#829), so such a runner is reused only by a model whose every
         run writes that symbol again first (:meth:`_rewritten_keys`); otherwise
-        it is rebuilt. RoadRunner builds that predate ``resetToOrigin()`` are never
-        cached, so they fall back to rebuilding a fresh runner each call (prior
-        behavior).
+        it is rebuilt. A runner that holds an integrator other than CVODE is also
+        rebuilt unless every such symbol a run of mine may write is already removed
+        from it (:meth:`_written_targets`), so that no write through the runner itself
+        reaches it (:func:`_holds_other_integrator`). RoadRunner builds that predate
+        ``resetToOrigin()`` are never cached, so they fall back to rebuilding a fresh
+        runner each call (prior behavior).
         """
         key = self.abs_file_path
         runner = _RUNNER_CACHE.get(key)
-        if runner is not None and _RUNNER_PINS.get(key, frozenset()) <= self._rewritten_keys():
+        pins = _RUNNER_PINS.get(key, frozenset())
+        if runner is not None and pins <= self._rewritten_keys() and (
+                not _holds_other_integrator(runner) or pins >= self._written_targets()):
             runner.resetToOrigin()
             return runner
         _RUNNER_CACHE.pop(key, None)
@@ -2196,6 +2210,18 @@ class SbmlModelNoTimeout(Model):
         return frozenset(self._initial_value_key(p) for p in self.param_set.keys()
                          if p in self.param_names and p in targets)
 
+    def _written_targets(self):
+        """The initial-value keys of every symbol an initialAssignment defines that a run of
+        mine may write: my free parameters, the symbols my conditions change and the
+        parameters my scans sweep."""
+        names = set(self.param_set.keys()) if self.param_set is not None else set()
+        for mut in self.mutants:
+            names.update(mi.name for mi in mut)
+        names.update(act.param for act in self.actions if isinstance(act, ParamScan))
+        targets = self._initial_assignment_targets()
+        return frozenset(self._initial_value_key(n) for n in names
+                         if n in self.param_names and n in targets)
+
     def _steady_state_data(self, act, runner, selection):
         """The equilibrium of an SBML model as a baseline + steady-state :class:`~pybnf.data.Data`
         (ADR-0086, #521) -- the RoadRunner peer of the BNGL ``steady_state=>1`` simulate.
@@ -2257,9 +2283,14 @@ class SbmlModelNoTimeout(Model):
                     self._release_runner(runner)
         return result_dict
 
-    def _run_action(self, runner, act, mut, selection, folder, filename):
-        """Run the action ``act`` on ``runner``, which :meth:`_prepare_runner` set up for
-        the MutationSet ``mut``, and return its result."""
+    def _select_integrator(self, runner, act):
+        """Select the integrator ``act`` runs with.
+
+        Called only after the run's last write through the runner itself
+        (:meth:`_write_initial_value`): on RoadRunner 2.7.0 and 2.10.0 that write crashes the
+        process once the runner holds an Euler integrator, and on 2.5.0 it raises while
+        Gillespie is selected. :meth:`_load_runner` keeps such writes off a cached runner
+        that already holds one (:func:`_holds_other_integrator`)."""
         if act.method == 'ssa' or self.integrator == 'gillespie':
             runner.setIntegrator('gillespie')
             runner.getIntegrator().setValue('variable_step_size', False)
@@ -2267,7 +2298,12 @@ class SbmlModelNoTimeout(Model):
             runner.setIntegrator(self.integrator)
             if self.integrator == 'euler':
                 runner.integrator.subdivision_steps = act.subdivisions
+
+    def _run_action(self, runner, act, mut, selection, folder, filename):
+        """Run the action ``act`` on ``runner``, which :meth:`_prepare_runner` set up for
+        the MutationSet ``mut``, and return its result."""
         if isinstance(act, TimeCourse):
+            self._select_integrator(runner, act)
             # Set when this branch builds its own Data (rather than wrapping a
             # RoadRunner NamedArray below): the t=0-only observation and the
             # steady state both read model state directly.
@@ -2329,6 +2365,11 @@ class SbmlModelNoTimeout(Model):
                 # the previous point's run changed carries over (#837).
                 self._write_initial_value(runner, act.param, x)
                 self._reset(runner)
+                if i == 0:
+                    # After the first point's write, which goes through the runner itself
+                    # for a symbol an initialAssignment defines; later points' writes do
+                    # not (the assignment is gone), so the integrator is selected once.
+                    self._select_integrator(runner, act)
                 try:
                     i_array = runner.simulate(0., act.time, steps=1, selections=selection)
                 except RuntimeError:
