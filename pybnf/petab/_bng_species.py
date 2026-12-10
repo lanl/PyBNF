@@ -119,6 +119,9 @@ def _lookup(tmp, bng_command, stage, patterns, before, names_from, after=''):
                       + ''.join(f"setConcentration('{p}', 0)\n" for p in patterns)
                       + after)
     cmd = [bng_command, driver.name]
+    if os.name == 'nt':
+        # As everywhere PyBNF runs BNG2.pl: Windows does not honour its #! line.
+        cmd = ['perl'] + cmd
     try:
         proc = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True,
                               timeout=_TIMEOUT, check=False, env=_subprocess_env(cmd))

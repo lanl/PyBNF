@@ -2369,6 +2369,7 @@ class TestAddConcentrationNetBackend(TestContinueFlag):
 
         class FakeModel:
             param_names = []
+            species_names = ['A()']
             def get_concentration(self, name):
                 return concentrations.get(name, 0.0)
             def set_concentration(self, name, val):
