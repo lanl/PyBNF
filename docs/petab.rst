@@ -132,7 +132,11 @@ The export is fit-preserving: re-importing the emitted problem reproduces the sa
 free parameters, priors, noise models, and data. Both free-parameter spellings are
 read — the positional ``<family>_var`` line and the edition-2 ``parameter:`` record —
 so a truncated prior, which only the record can state, exports and round-trips like any
-other. Anything PEtab v2 cannot express raises ``NotImplementedError`` naming the
+other. PEtab v2 requires bounds on every estimated parameter, so a prior with no bounds, such
+as ``normal_var = k 0.25 0.05``, is written with its natural range as its bounds: ``-inf`` to
+``inf``, or ``0`` to ``inf`` for a prior on positive values (gamma, exponential, chi-square,
+Rayleigh and the log forms). Bounds at the edge of that range leave the prior unchanged, and
+the side of a one-sided bound that has no wall is written the same way. Anything PEtab v2 cannot express raises ``NotImplementedError`` naming the
 boundary; nothing is dropped quietly. Two worth knowing before you export, because both
 concern a job that otherwise looks perfectly exportable:
 

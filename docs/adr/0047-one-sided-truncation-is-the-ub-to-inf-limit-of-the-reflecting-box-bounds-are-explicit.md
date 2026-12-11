@@ -228,6 +228,17 @@ always knew the support) while every other consumer replays `set_value(…, refl
 (which did not), so a negative start point was refused at load and an identical mid-fit value
 was accepted.
 
+## Amendment (2026-12-10, #1087)
+
+**The exporter writes the support, not a blank.** The #711 amendment above left
+`trunc_lb` / `trunc_ub` at `None` for a support wall, so the PEtab exporter wrote blank
+bounds, and libpetab-python (0.10.0 and 0.11.0) refuses an estimated parameter with a blank
+bound. `_petab_prior_row` now writes a side with no truncation bound as the family's natural
+support on that side: `0` (a half-bounded family or a log form) or `-inf` below, `inf` above.
+That is the explicit `-inf/inf` or `0/inf` form the native-PEtab bullet below names, and the
+importer's `_truncation_box` reads it back as no truncation. `trunc_lb` / `trunc_ub` are
+unchanged; only the written row is.
+
 ## Considered Options
 
 - **Reject-and-resample on the half-line (rejected).** Doing nothing special already

@@ -224,12 +224,14 @@ class TestReverseAssets:
         assert (out.lower_bound, out.upper_bound) == (0.5, 20.0)
         assert out.prior_parameters == pytest.approx((1.0, 0.5))
 
-    def test_unbounded_location_scale_writes_blank_bounds(self):
-        # A conf-built lognormal has no truncation grammar yet (#417) -> unbounded ->
-        # blank PEtab bounds, prior fully carried by priorParameters.
+    def test_unbounded_location_scale_writes_its_support_as_bounds(self):
+        # A positional lognormal_var line carries no truncation, so the prior is unbounded.
+        # PEtab v2 requires both bounds on an estimated parameter (libpetab-python refuses a
+        # blank one, #1087), so the row states the log form's support, theta in [0, inf),
+        # which truncates nothing; the prior itself is carried by priorParameters.
         fp = FreeParameter('k', 'lognormal_var', 0.0, 1.0)
         row = petab_parameter_row(fp)
-        assert row.lower_bound is None and row.upper_bound is None
+        assert (row.lower_bound, row.upper_bound) == (0.0, math.inf)
         assert row.prior_distribution == 'log-normal'
 
     def test_no_prior_keyword_export_not_implemented(self):
