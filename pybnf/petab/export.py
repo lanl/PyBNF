@@ -807,11 +807,17 @@ def _equil_t_end(name, fields, preequilibrate):
     ``time = -equil_t_end`` rather than ``-inf`` (#896). That period is distinct from the
     measured one at 0 only for a finite, positive duration: a zero duration would start the two
     periods at the same time (PEtab would apply both conditions at once), and a negative or
-    infinite one is no duration at all -- each is refused with the experiment named. Without
-    ``preequilibrate:`` the fitter never reads the field, so neither does the export."""
+    infinite one is no duration at all -- each is refused with the experiment named. Setting
+    ``equil_t_end:`` without ``preequilibrate:`` is likewise refused (#953)."""
     raw = fields.get('equil_t_end')
-    if raw is None or preequilibrate is None:
+    if raw is None:
         return None
+    if preequilibrate is None:
+        raise PybnfError(
+            f"Experiment '{name}' sets 'equil_t_end: {raw}' without 'preequilibrate:'",
+            f"Experiment '{name}' sets 'equil_t_end: {raw}', which is the duration of a "
+            "pre-equilibration phase, but has no 'preequilibrate:' condition. Add "
+            "'preequilibrate: <condition>' or remove 'equil_t_end:'.")
     t = float(raw)
     if not (math.isfinite(t) and t > 0):
         raise PybnfError(
@@ -983,7 +989,15 @@ def _read_conditions(conf, models, registry):
         condition_models[name] = model_file
         view = registry[model_file]
         muts = []
+        seen_targets = set()
         for var, op, val in perts:
+            if var in seen_targets:
+                raise PybnfError(
+                    f"Condition '{name}' sets target '{var}' more than once",
+                    f"Condition '{name}' lists target '{var}' more than once in 'perturbations:'. "
+                    "Each target may appear at most once per condition; combine or remove the "
+                    "duplicate perturbation.")
+            seen_targets.add(var)
             # A species-target perturbation (setConcentration -- a wash/bolus, #474) has a BNGL
             # pattern target (contains '(') and possibly a param-expression value; its PEtab
             # export is deferred, so pass it through UNVALIDATED (no param/compartment check, no

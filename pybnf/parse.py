@@ -873,6 +873,7 @@ def _model_tolerance_record(fields):
 def ploop(ls):  # parse loop
     d = {}
     models = set()
+    legacy_models = set()
     exp_data = set()
     for i, line in enumerate(ls, start=1):
         if re.match(r'\s*$', line) or re.match(r'\s*#', line):
@@ -926,8 +927,16 @@ def ploop(ls):  # parse loop
             if l[0] == 'model':
                 key = l[1]
                 values = l[2:]
+                if key in d:
+                    raise PybnfError(
+                        f"Config key 'model' specifies '{key}' multiple times",
+                        f"Model file '{key}' is listed on more than one 'model' line. "
+                        f"Put all data files for '{key}' on a single line: "
+                        f"'model = {key} : file1.exp, file2.exp' (or use edition = 2 "
+                        f"'model:' + 'experiment:' declarations).")
                 d[key] = values  # individual data files remain in list
                 models.add(key)
+                legacy_models.add(key)
                 exp_data.update(values)
             elif l[0] == 'model_decl':
                 # New-era `model:` declaration (ADR-0028): a pure model declaration with
@@ -945,6 +954,11 @@ def ploop(ls):  # parse loop
                 files = [x for x in l[1:] if isinstance(x, str)]
                 fields = [x for x in l[1:] if not isinstance(x, str)]
                 for mf in files:
+                    if mf in legacy_models:
+                        raise PybnfError(
+                            f"Model '{mf}' is declared with both 'model =' and 'model:'",
+                            f"Model file '{mf}' was declared with a legacy 'model = {mf} : ...' "
+                            f"line and again with 'model: {mf}'. Use one declaration form per model.")
                     if mf not in d:
                         d[mf] = []
                     models.add(mf)
@@ -969,6 +983,16 @@ def ploop(ls):  # parse loop
                 else:
                     d[l[0]] = [entry]
             elif l[0] == 'mutant':
+                mut_name = l[2]
+                seen_targets = set()
+                for var, _op, _val in l[3]:
+                    if var in seen_targets:
+                        raise PybnfError(
+                            f"Mutant '{mut_name}' sets target '{var}' more than once",
+                            f"Mutant '{mut_name}' lists target '{var}' more than once. "
+                            "Each target may appear at most once per mutant; combine or remove "
+                            "the duplicate perturbation.")
+                    seen_targets.add(var)
                 if 'mutant' in d:
                     d['mutant'].append(l[1:])
                 else:
@@ -998,6 +1022,15 @@ def ploop(ls):  # parse loop
                     perts = []
                 else:
                     perts = [tuple(op) for op in raw_perts]
+                    seen_targets = set()
+                    for var, _op, _val in perts:
+                        if var in seen_targets:
+                            raise PybnfError(
+                                f"Condition '{name}' sets target '{var}' more than once",
+                                f"Condition '{name}' lists target '{var}' more than once in "
+                                f"'perturbations:'. Each target may appear at most once per "
+                                f"condition; combine or remove the duplicate perturbation.")
+                        seen_targets.add(var)
                 model_ref = l[2][0] if len(l) == 4 else None
                 cond_key = ('condition', name)
                 if cond_key in d:

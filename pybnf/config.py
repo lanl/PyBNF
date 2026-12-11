@@ -394,6 +394,8 @@ class Configuration:
         # A count noise family scores counts, and a normalized value is not one (#997). Read off
         # the compiled normalization grid and the built objective's per-column families.
         self._refuse_normalized_counts()
+        # design_grid adds extra simulated rows that alter row-coupled transforms (#823).
+        self._refuse_design_grid_conflicts()
         self._refuse_normalized_measurement_columns()
         # Analytic per-series scaling (ADR-0066) is resolved in _postprocess_normalization, so it
         # attaches to the (already-built) objective here, after the normalization grid is compiled.
@@ -1593,6 +1595,14 @@ class Configuration:
             base = self._file_prefix(base, '(bngl|xml|ant)')
             if base not in self.models:
                 raise PybnfError(f'Mutant {name} declared corresponding to model {base}, but that model was not found')
+            seen_targets = set()
+            for var, _op, _val in mutations:
+                if var in seen_targets:
+                    raise PybnfError(
+                        f"Mutant '{name}' sets target '{var}' more than once",
+                        f"Mutant '{name}' lists target '{var}' more than once. Each target may "
+                        "appear at most once per mutant; combine or remove the duplicate perturbation.")
+                seen_targets.add(var)
             mut_objects = [Mutation(var, op, float(val)) for var, op, val in mutations]
             mut_set = MutationSet(mut_objects, name)
             self.models[base].add_mutant(mut_set)
@@ -1680,6 +1690,15 @@ class Configuration:
                 logger.debug(f"Condition '{name}' on model '{base}' changes nothing "
                              f"(perturbations: none)")
                 continue
+            seen_targets = set()
+            for var, _op, _val in perts:
+                if var in seen_targets:
+                    raise PybnfError(
+                        f"Condition '{name}' sets target '{var}' more than once",
+                        f"Condition '{name}' lists target '{var}' more than once in "
+                        f"'perturbations:'. Each target may appear at most once per "
+                        f"condition; combine or remove the duplicate perturbation.")
+                seen_targets.add(var)
             mut_objects = [self._build_condition_mutation(name, var, op, val)
                            for var, op, val in perts]
             self._condition_free_params.update(
@@ -1823,6 +1842,14 @@ class Configuration:
                 fields = {**fields, 'condition': None}
             exp_files, constraint_files = self._partition_experiment_data(name, fields['data'])
             preequilibrate = fields.get('preequilibrate')
+            if preequilibrate is None and fields.get('equil_t_end') is not None:
+                raise PybnfError(
+                    f"Experiment '{name}' sets 'equil_t_end: {fields['equil_t_end']}' without 'preequilibrate:'",
+                    f"Experiment '{name}' sets 'equil_t_end: {fields['equil_t_end']}', which sets "
+                    "the fixed duration of a pre-equilibration phase, but has no 'preequilibrate:' "
+                    "condition, so no equilibration would be run.",
+                    "Add 'preequilibrate: <condition>' (use a 'perturbations: none' condition to "
+                    "equilibrate the unperturbed model), or remove 'equil_t_end:'.")
             data_key = self._resolve_experiment_data_key(
                 name, model, base, fields.get('condition'), preequilibrate)
             self._experiment_data_keys[name] = (base, data_key)
@@ -2685,29 +2712,90 @@ class Configuration:
         course must be simulated on a dense grid over the support, not at the reported times."""
         return any(isinstance(k, tuple) and k[0] == 'time_error' for k in self.config)
 
+    def _design_grid_active(self):
+        """Whether ``design_grid`` actually applies to this job_type (#823)."""
+        fit_type = self.config.get('fit_type')
+        if fit_type is None:
+            # Direct unit-test call on a minimal Configuration.__new__ stub.
+            return True
+        if fit_type == 'design':
+            return True
+        if fit_type == 'profile_likelihood' and self.config.get('profile_likelihood_design'):
+            return True
+        return False
+
     def _with_design_grid(self, points):
         """An experiment's measured times, plus the extra times an experimental design may
         recommend measuring at (``design_grid`` / ``design_t_end``, #574).
 
-        A design can only recommend a time the model is already simulated at, because that is
-        where the forward sensitivities it scores candidates with exist. For a time course PyBNF
-        derives the simulated grid from the data, so without this a design could only ever
-        recommend measuring the same times over again. ``design_grid`` lays down that many extra
-        simulated times, spread evenly from the first measurement to ``design_t_end`` (which
-        defaults to the last measurement, and is set beyond it when the design should be allowed
-        to look past the data in hand).
-
-        The measured times are always kept, so the data still lands on exact grid points and
-        nothing about the scoring changes; the extra rows are simulated and then ignored by
-        everything except the design. Both keys are off by default, so every other run simulates
-        exactly the grid it always did.
+        Active only for ``job_type = design`` and ``job_type = profile_likelihood`` with
+        ``profile_likelihood_design = 1`` (#823): an ordinary fit announces ``design_grid``
+        as ignored and must not silently alter the simulated time grid.
         """
+        if not self._design_grid_active():
+            return points
         count = int(self.config.get('design_grid') or 0)
         if count <= 0 or not points:
             return points
         t_end = float(self.config.get('design_t_end') or 0) or max(points)
         return sorted({float(p) for p in points}
                       | {float(t) for t in np.linspace(min(points), t_end, count)})
+
+    def _refuse_design_grid_conflicts(self):
+        """Refuse an active ``design_grid`` when the job uses transforms coupled across rows (#823).
+
+        Adding extra simulated time points alters cumulative differencing (which differences
+        adjacent simulated rows), whole-column normalizations (``init``, ``peak``, ``unit``,
+        ``zero``, ``floor``), and column-joint objectives (``kl``, ``wasserstein``).
+        """
+        if not self._design_grid_active():
+            return
+        if int(self.config.get('design_grid') or 0) <= 0:
+            return
+        cumulative_obs = sorted(
+            k[1] for k in self.config if isinstance(k, tuple) and k[0] == 'cumulative'
+        )
+        if cumulative_obs:
+            raise PybnfError(
+                "design_grid cannot be used with cumulative observables",
+                f"This configuration enables 'design_grid = {self.config['design_grid']}' with "
+                f"cumulative observable(s) {', '.join(cumulative_obs)}. Extra simulated grid rows "
+                "change the adjacent-row cumulative differences and corrupt the objective and "
+                "profiles.",
+                "Remove 'design_grid' (and 'design_t_end') when fitting cumulative observables.")
+        if isinstance(self.obj, objective.ColumnSummationObjective):
+            raise PybnfError(
+                "design_grid cannot be used with column-joint objectives (kl / wasserstein)",
+                f"This configuration enables 'design_grid = {self.config['design_grid']}' with a "
+                "column-joint objective that compares simulated and experimental rows by position.",
+                "Remove 'design_grid' (and 'design_t_end') when using kl or wasserstein.")
+        if self.constraints:
+            raise PybnfError(
+                "design_grid cannot be used with BPSL trajectory constraints (.con / .prop)",
+                f"This configuration enables 'design_grid = {self.config['design_grid']}' alongside "
+                "BPSL constraint file(s). Extra simulated grid rows change trajectory-wide "
+                "constraint evaluation (such as 'always' / 'once' penalties) and corrupt the "
+                "objective and profiles.",
+                "Remove 'design_grid' (and 'design_t_end') when fitting with .con/.prop constraints.")
+        settings = self.config.get('normalization')
+        if isinstance(settings, dict):
+            norm_names = set()
+            for by_key in self.exp_data.values():
+                for data_key in by_key:
+                    groups = settings.get(data_key)
+                    if not isinstance(groups, list):
+                        continue
+                    for transform, _columns in groups:
+                        tname = transform[0] if isinstance(transform, tuple) else transform
+                        norm_names.add(tname)
+            if norm_names:
+                raise PybnfError(
+                    "design_grid cannot be used with whole-column normalization",
+                    f"This configuration enables 'design_grid = {self.config['design_grid']}' with "
+                    f"normalization transform(s) {', '.join(sorted(norm_names))}. Extra simulated "
+                    "grid rows change whole-column normalization statistics (such as peak/min/floor) "
+                    "and alter the objective.",
+                    "Remove 'design_grid' (and 'design_t_end'), or use analytic 'scale' normalization.")
 
     def _time_error_timecourse(self, name, method, fields):
         """A uniform dense grid over ``[t_start, t_end]`` for a marginalized (``time_error``)
@@ -3406,6 +3494,7 @@ class Configuration:
         csets = set()
         for m in self._data_map:
             ed[m] = {}
+            loaded_paths = {}
             for ef in self._data_map[m]:
                 if re.search("exp$", ef):
                     try:
@@ -3414,7 +3503,19 @@ class Configuration:
                         raise PybnfError(f'Experimental data file {ef} was not found.')
                     except DuplicateColumnError as err:
                         raise PybnfError(f'Parsing data file {ef}. {err.args[0]}')
-                    ed[m][self._file_prefix(ef)] = d
+                    prefix = self._file_prefix(ef)
+                    if prefix in ed[m]:
+                        prev_ef = loaded_paths[prefix]
+                        raise PybnfError(
+                            f"Duplicate data suffix '{prefix}' for model '{m}' ({prev_ef} and {ef})",
+                            f"Model '{m}' lists two experimental data files with the same suffix "
+                            f"'{prefix}': '{prev_ef}' and '{ef}'. Legacy model/mutant lines key "
+                            f"data by filename stem, so '{ef}' would silently overwrite '{prev_ef}'.",
+                            "Give each .exp file a distinct filename matching its simulation suffix, "
+                            "or use edition = 2 'experiment: <name>, data: file1.exp, file2.exp' "
+                            "to combine replicates.")
+                    ed[m][prefix] = d
+                    loaded_paths[prefix] = ef
                 else:
                     cs = ConstraintSet(self._file_prefix(m, '(bngl|xml|ant)'), self._file_prefix(ef, '(con|prop)'))
                     try:
@@ -5391,7 +5492,16 @@ class Configuration:
                 if len(model_choices) > 1:
                     raise PybnfError(f'Suffix {suff} was specified for a postprocessing script, but was found in multiple '
                                      'models. Please rename suffixes to avoid this ambiguity.')
-                self.postprocessing[(model_choices[0], suff)] = script
+                key = (model_choices[0], suff)
+                if key in self.postprocessing:
+                    prev_script = self.postprocessing[key]
+                    raise PybnfError(
+                        f"Suffix '{suff}' is assigned multiple postprocess scripts",
+                        f"Suffix '{suff}' on model '{model_choices[0]}' is targeted by more than "
+                        f"one 'postprocess' entry ({prev_script} and {script}). PyBNF runs at most "
+                        "one postprocess script per suffix; combine the transforms into one script "
+                        "or remove the duplicate 'postprocess' line.")
+                self.postprocessing[key] = script
 
 
 class UnknownObjectiveFunctionError(PybnfError):
