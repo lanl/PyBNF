@@ -95,6 +95,7 @@ from ..pset import (
     OutOfBoundsException,
     _strip_action_line_index,
 )
+from ._bng_species import locate_bng2, network_species_names
 from ._bngl import parse_model as parse_bngl_model
 from ._sbml import parse_model as parse_sbml_model
 from .conditions import (
@@ -247,27 +248,43 @@ def export_job(conf_path, out_dir, inline_functions=False):
     free_to_model = _resolve_free_to_model(free_params, registry, models, nuisances)
     fit_model_params = set(free_to_model.values()) & model_ids
 
+    # Each model is emitted in its own native language (ADR-0040): a BNGL model is
+    # PEtab-cleaned (its actions, which may be only a network definition, #969, reduced to the
+    # one the fit used, #485/#901); an SBML model is carried byte-verbatim (the measurement model lives in the
+    # observables table, never a model-file edit -- ADR-0036). The text is made on first use: the
+    # species names in the mapping table are read from it, by BNG2.pl, before any file is written.
+    methods = _experiment_methods_by_model(conf, models)
+    model_texts = {}
+
+    def _model_text(mf):
+        if mf not in model_texts:
+            model_texts[mf] = (
+                clean_model_for_petab(registry[mf].text, Path(mf).name,
+                                      generate_network_options=conf.get('generate_network'),
+                                      experiment_methods=methods[mf])
+                if languages[mf] == 'bngl' else registry[mf].text)
+        return model_texts[mf]
+
+    def _species_names(mf, patterns):
+        if languages[mf] != 'bngl':
+            raise PybnfError(
+                f"Model {Path(mf).name}: a condition sets the species {patterns[0]!r}, but a "
+                f"species pattern can only be set in a BNGL model.")
+        return network_species_names(_model_text(mf), patterns, locate_bng2(conf),
+                                     Path(mf).name)
+
     (observable_rows, measurement_rows, condition_rows, experiment_rows,
      surrogate_params, mapping_rows) = _export_new_era(
         conf, conf_path, models, registry, noise, per_obs_noise, fit_model_params,
-        inline_functions)
+        inline_functions, species_names=_species_names)
 
     parameter_rows = _parameter_rows(
         free_params, free_to_model, surrogate_params, registry, models)
 
-    # Each model is emitted in its own native language (ADR-0040): a BNGL model is
-    # PEtab-cleaned (its actions, which may be only a network definition, #969, reduced to the
-    # one the fit used, #485/#901); an SBML model is carried byte-verbatim (the measurement model lives in the
-    # observables table, never a model-file edit -- ADR-0036). Cleaned before any file is
-    # written, so a refused actions block leaves no half-written problem behind.
-    methods = _experiment_methods_by_model(conf, models)
-    model_texts = {
-        mf: (clean_model_for_petab(
-                registry[mf].text, Path(mf).name,
-                generate_network_options=conf.get('generate_network'),
-                experiment_methods=methods[mf])
-             if languages[mf] == 'bngl' else registry[mf].text)
-        for mf in models}
+    # Every model is cleaned before any file is written, so a refused actions block leaves no
+    # half-written problem behind.
+    for mf in models:
+        _model_text(mf)
 
     write_parameter_table(parameter_rows, out_dir / 'parameters.tsv')
     write_observable_table(observable_rows, out_dir / 'observables.tsv')
@@ -347,7 +364,7 @@ def _require_new_era_data(conf, models):
 
 
 def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
-                    fit_model_params, inline_functions=False):
+                    fit_model_params, inline_functions=False, species_names=None):
     """Read a job's data/conditions/observables from the **new-era surface** (ADR-0028).
 
     Export is *transcription*: an ``experiment:`` is a PEtab Experiment (experimentId =
@@ -393,9 +410,12 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
     time). A species ``setConcentration`` target in any condition (a wash/bolus, ADR-0062) is
     aliased through the **mapping table**: a BNGL species pattern is not a valid PEtab id, so
     :func:`_species_id_map` synthesizes a ``species_<...>`` id (``petabEntityId``) for it, the
-    condition targets that id, and ``mapping_rows`` (``petab_id -> pattern``) is emitted as
-    ``mapping.tsv``. Returns ``mapping_rows`` as its sixth element (empty for a job with no
-    species condition, so ``mapping.tsv`` stays absent).
+    condition targets that id, and ``mapping_rows`` (``petab_id -> network name``) is emitted as
+    ``mapping.tsv``. The ``modelEntityId`` is the name BioNetGen writes for the species in the
+    network, which PEtab requires exactly, not the pattern as the job writes it:
+    ``species_names(model_file, patterns)`` returns ``{pattern: network name}`` (see
+    :func:`~pybnf.petab._bng_species.network_species_names`). Returns ``mapping_rows`` as its
+    sixth element (empty for a job with no species condition, so ``mapping.tsv`` stays absent).
     """
     experiments = _read_experiments(conf, conf_path, models)
     overrides = _read_observable_overrides(conf)
@@ -481,13 +501,6 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
                     f"condition perturbs only the model it names (ADR-0041); declare the "
                     f"condition for '{exp['model']}' or apply it to an experiment on that model.")
     nominal_of = _condition_nominal_of(registry, condition_models)
-    # A species-target condition (setConcentration -- a wash/bolus, ADR-0062) exports to a PEtab v2
-    # condition whose target is a species *amount*: a BNGL pattern is not a valid PEtab id, so each
-    # referenced species pattern is aliased to a synthesized ``species_<...>`` id via the mapping
-    # table (petabEntityId -> the pattern), and the condition targets that id. Built once, globally.
-    species_id_of = _species_id_map(
-        var for name in referenced for var, _op, _val in conditions.get(name, [])
-        if is_species_target(var))
     # A species setConcentration is inline-only within a pre-equilibration protocol (ADR-0062, the
     # fitter's rule): it perturbs a species amount mid-protocol, not a mutant parameter block. A
     # plain time-course experiment applying a species condition has no such inline phase, so refuse
@@ -502,6 +515,14 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
             f"applied to a plain time-course experiment. A species setConcentration is inline-only "
             f"within a pre-equilibration protocol (ADR-0062); apply it through a 'preequilibrate:' "
             f"experiment (as an incubate or a wash), not a bare 'condition:' time course.")
+    # A species-target condition (setConcentration -- a wash/bolus, ADR-0062) exports to a PEtab v2
+    # condition whose target is a species *amount*: a BNGL pattern is not a valid PEtab id, so each
+    # species is aliased to a synthesized ``species_<...>`` id via the mapping table
+    # (petabEntityId -> the species' network name), and the condition targets that id. Built once,
+    # globally, from the experiments in order, so the rows come out in the same order every run.
+    species_id_of, mapping_rows = _species_id_map(
+        _network_names_of_species_targets(pe_experiments + pdr_experiments, conditions,
+                                          species_names))
     unused = set(conditions) - referenced
     if unused:
         # An unused condition emits no PEtab rows (the fitter would not apply it either);
@@ -651,10 +672,9 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
                 sd_suffix=sd_suffix, model_id=model_id,
                 noise_values=_noise_values_for(exp))
 
-    # The species-amount mapping table (ADR-0062): one row per referenced species pattern, in
-    # first-appearance order (petabEntityId -> the BNGL pattern). Empty for a job with no species
-    # setConcentration condition, so mapping.tsv / problem.yaml mapping_files stay absent then.
-    mapping_rows = [PetabMappingRow(pid, pattern) for pattern, pid in species_id_of.items()]
+    # The species-amount mapping table (ADR-0062), built with species_id_of above: one row per
+    # species, in first-appearance order. Empty for a job with no species setConcentration
+    # condition, so mapping.tsv / problem.yaml mapping_files stay absent then.
     return observable_rows, measurement_rows, condition_rows, experiment_rows, \
         surrogate_params, mapping_rows
 
@@ -1444,25 +1464,49 @@ def _dose_axis(exp):
     return axis
 
 
-def _species_id_map(patterns):
-    """A ``{pattern: petab_id}`` map for the species ``setConcentration`` targets the job's
-    conditions reference (ADR-0062), in first-appearance order. Each BNGL pattern is aliased to a
-    synthesized PEtab id (:func:`~pybnf.petab.conditions.species_target_id`) for the mapping table;
-    two distinct patterns that sanitize to the same id collide -> ``PybnfError``."""
-    mapping = {}
-    by_id = {}
-    for pattern in patterns:
-        if pattern in mapping:
-            continue
-        pid = species_target_id(pattern)
-        if pid in by_id:
+def _network_names_of_species_targets(experiments, conditions, species_names):
+    """``{pattern: network name}`` for every species ``setConcentration`` target the
+    ``experiments`` apply, in first-appearance order, each named against the experiment's own
+    model by ``species_names(model_file, patterns)`` (BNG2.pl; see :mod:`._bng_species`).
+
+    A pattern that two models name differently is refused: the mapping table has no per-model
+    namespace, so one alias cannot stand for two different species."""
+    patterns_of = {}
+    for exp in experiments:
+        for cid in (exp['preequilibrate'], exp['condition']):
+            for var, _op, _val in conditions.get(cid, []) if cid is not None else []:
+                if is_species_target(var):
+                    patterns_of.setdefault(exp['model'], {})[var] = None
+    name_of, model_of = {}, {}
+    for model, patterns in patterns_of.items():
+        for pattern, name in species_names(model, list(patterns)).items():
+            if pattern in name_of and name_of[pattern] != name:
+                raise PybnfError(
+                    f"The species {pattern!r} is set by conditions of two models, and BioNetGen "
+                    f"names it {name_of[pattern]!r} in model '{model_of[pattern]}' but {name!r} "
+                    f"in model '{model}'. A PEtab mapping table can give one name only. Write "
+                    f"the species differently in one of the two models' conditions.")
+            name_of.setdefault(pattern, name)
+            model_of.setdefault(pattern, model)
+    return name_of
+
+
+def _species_id_map(network_name_of):
+    """``({pattern: petab_id}, mapping_rows)`` for the species ``setConcentration`` targets
+    (ADR-0062). ``network_name_of`` is ``{pattern: network name}``; each species is aliased to a
+    synthesized PEtab id (:func:`~pybnf.petab.conditions.species_target_id`) made from its
+    network name, so two spellings of one species share one id and one mapping row. Two
+    different species whose names sanitize to the same id collide -> ``PybnfError``."""
+    id_of, name_by_id = {}, {}
+    for pattern, name in network_name_of.items():
+        pid = species_target_id(name)
+        if name_by_id.setdefault(pid, name) != name:
             raise PybnfError(
-                f"Species setConcentration targets {by_id[pid]!r} and {pattern!r} both sanitize "
+                f"Species setConcentration targets {name_by_id[pid]!r} and {name!r} both sanitize "
                 f"to the PEtab mapping id {pid!r}. Rename one species pattern so their PEtab "
                 f"target ids stay distinct (ADR-0062).")
-        by_id[pid] = pattern
-        mapping[pattern] = pid
-    return mapping
+        id_of[pattern] = pid
+    return id_of, [PetabMappingRow(pid, name) for pid, name in name_by_id.items()]
 
 
 # ---------------------------------------------------------------------------

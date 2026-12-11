@@ -68,6 +68,13 @@ carries anything else, such as a leftover ``simulate`` from running BioNetGen di
 error naming the model file and the line (#969). Delete leftover simulations, and move
 a parameter or species change into the condition table or into the model itself.
 
+A condition that sets a species amount, such as a wash or a bolus, is exported through the
+PEtab mapping table, which must name the species exactly as BioNetGen writes it in the
+generated network. BioNetGen does not keep the name as a job may write it: ``Lig(s~u,b)@c``
+becomes ``@c::Lig(b,s~u)``, and a fixed species keeps its ``$``. So the exporter asks BNG2.pl
+for each name, which means that exporting such a job needs BioNetGen (``BNGPATH`` or
+``bng_command``). A species that BNG2.pl cannot find is refused by name.
+
 .. _petab_fixed_parameters:
 
 Fixed parameters (``estimate = false``)

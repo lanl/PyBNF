@@ -293,6 +293,21 @@ class _SensitivityRequest:
     ic: list       # species initial-value names -> sensitivity_ic
 
 
+def _engine_species_name(model, name):
+    """The name bngsim lists for the network species ``name``.
+
+    The network file writes a fixed species with a ``$`` (``$A()``, ``@c::$A()``), and that is
+    the name PEtab's mapping table, and so an imported job, uses. bngsim accepts either spelling
+    when it sets an amount, but lists the species without the ``$``, and the gradient path
+    looks the name up in that list and in the seed rows keyed by it. A name in neither form is
+    returned unchanged, for the caller's own refusal."""
+    names = model.species_names
+    if name in names:
+        return name
+    bare = name.replace('$', '', 1)
+    return bare if bare != name and bare in names else name
+
+
 def _save_parameters(model):
     """A snapshot of ``model``'s parameters for :func:`_restore_parameters` (BNG
     ``saveParameters``): ``[(name, value, tracks_its_expression)]`` for every parameter the
@@ -1645,6 +1660,7 @@ class BngsimModel(NetModel):
             sc_expr = _parse_set_concentration_expr(line)
             if sc_expr is not None:
                 species_name, conc_expr = sc_expr
+                species_name = _engine_species_name(model, species_name)
                 # The write drops this species' dx/dθ, so capture what it drops first and put
                 # back this assignment's own row: the carried matrix from a prior phase (#532),
                 # or -- with nothing pending -- the .net's own initial-condition seeding, which
@@ -1674,6 +1690,7 @@ class BngsimModel(NetModel):
             ac = _parse_add_concentration(line)
             if ac is not None:
                 species_name, delta = ac
+                species_name = _engine_species_name(model, species_name)
                 carried = self._capture_carried_sensitivity_seed(model)
                 own_row = self._capture_own_sensitivity_row(species_name, carried)
                 applied = False

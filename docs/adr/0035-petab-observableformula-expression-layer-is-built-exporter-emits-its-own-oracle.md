@@ -224,11 +224,11 @@ malformed (`PybnfError`). The oracle is a table of BNG2.pl's own function values
 `tests/test_petab_formula.py`, re-derived from a live BNG2.pl when one is on `PATH`.
 
 **Relation to #681.** `_bngl_math.py` does not import `_bngl_expr.py`, the parameters-block
-evaluator #681 plans to delete once libpetab carries its port, so that deletion needs no change
-here. The two read the same grammar for different consumers: a parameter is evaluated by
+evaluator #681 planned to delete once libpetab carried its port, so that deletion would need no
+change here. (Update, 2026-12-10: #681 was closed without the deletion; the evaluator stays.) The two read the same grammar for different consumers: a parameter is evaluated by
 BNG2.pl's Perl (where `**` works and `-2^2` is 4), a function by a simulator reading the network
 file. The randomized differential test that checks this translator against that evaluator
-lives in `tests/test_petab_bngl_expr.py` and is deleted with it; the BNG2.pl table remains.
+lives in `tests/test_petab_bngl_expr.py`.
 
 This supersedes, for the export direction only, the implementation notes above that say both
 directions parse via `sympify_petab` and that `f()` references are bridged by a bounded rename.

@@ -11,7 +11,7 @@ neutral-seam discipline ADR-0025 used for ``PetabParameterRow``.
 Validation needs only *parsing*, never simulation, so this was enough to back the
 PEtab ``Model`` ABC while PyBNF carried its own adapter (the one method that wants
 more, ``is_valid``, shells out to ``BNG2.pl --check``; that adapter now lives
-upstream, see the drift note). The entity
+upstream, see the note below). The entity
 sets were fixed against BNG2.pl's ``Perl2/`` modules, not the PySB analogy:
 expression symbols are exactly the ``ParamList`` (parameters, observables, global
 functions), and compartments are *not* expression symbols (ADR-0026).
@@ -27,16 +27,15 @@ One function here writes rather than reads: :func:`set_parameter_values` sets a
 false``), marked with a comment, when the model file disagrees with the table (#907,
 ADR-0149). It locates the line with this same reader, so the reader and the edit accept
 the same line shapes. It is PyBNF-only (the upstream port reads models and never edits
-them), so it is outside the drift note below.
+them).
 
-**Drift note (#420 Step B, #591):** this reader has an upstream twin — the
-standalone, pybnf-free port shipped in ``petab`` since 0.9.0
-(``petab/v1/models/bngl_model.py``, PEtab-dev/libpetab-python#508), which now backs
-the PEtab ``Model`` ABC for ``language: bngl``; PyBNF's local adapter and its
-``register_bngl()`` shim were retired with the ``petab >= 0.9`` floor. The two carry
-the *same* entity-enumeration semantics and grammar hardening; any change here
-(e.g. a block alias or pattern-modifier rule) must be ported upstream, guarded by
-the mirrored grammar-hardening tests on both sides.
+**Upstream (#420 Step B, #591, PEtab-dev/libpetab-python#663):** petab 0.9.0 shipped a
+port of this reader (PEtab-dev/libpetab-python#508) to back the PEtab ``Model`` ABC for
+``language: bngl``, and PyBNF's local adapter was retired. libpetab is replacing that port
+with BNG2.pl's own reading of the model (#663), so the two readers no longer need to be
+kept in step. This reader stays: the exporter and importer use it, and they must run
+without BNG2.pl wherever they can. Where only BioNetGen can answer, as for the network name
+of a species, the exporter asks BNG2.pl (:mod:`._bng_species`).
 """
 
 import re
