@@ -14,10 +14,9 @@ import numpy as np
 import pytest
 
 from pybnf import config, parse
-from pybnf.parameter_record import free_parameter_from_record
 from pybnf.petab.parameters import PetabParameterRow, free_parameter_from_row
 from pybnf.printing import PybnfError
-from pybnf.priors import PRIOR_KEYWORD_MAP, build_prior
+from pybnf.priors import build_prior
 from pybnf.pset import FreeParameter
 from pybnf.registry import PRIOR_FAMILY_REGISTRY
 
