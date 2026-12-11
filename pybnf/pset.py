@@ -3513,11 +3513,11 @@ class FreeParameter:
         """
         if self.initialization_lb is not None:
             lo_theta, hi_theta = float(self.initialization_lb), float(self.initialization_ub)
-            lo_u, hi_u = self._scale.forward(lo_theta), self._scale.forward(hi_theta)
+            lo_u, hi_u = self._bound_to_u(lo_theta), self._bound_to_u(hi_theta)
             declared = 'the initialization bounds declared for it are'
         elif np.isfinite(self.lower_bound) and np.isfinite(self.upper_bound):
             lo_theta, hi_theta = self.lower_bound, self.upper_bound
-            lo_u, hi_u = self._scale.forward(lo_theta), self._scale.forward(hi_theta)
+            lo_u, hi_u = self._bound_to_u(lo_theta), self._bound_to_u(hi_theta)
             declared = 'its bounds are'
         elif self._prior.has_bounded_support:
             lo_u, hi_u = self._prior.support()
@@ -3529,60 +3529,72 @@ class FreeParameter:
             # so describe those, in the user's numbers.
             lo_theta = -np.inf if self.trunc_lb is None else float(self.trunc_lb)
             hi_theta = np.inf if self.trunc_ub is None else float(self.trunc_ub)
-            # The hint names the side(s) to close, and which sides are open is a question
-            # about u: on a log scale 'lower: 0' is open as well, so it needs a finite lower.
-            lo_open = not np.isfinite(self._bound_to_u(lo_theta))
-            hi_open = not np.isfinite(self._bound_to_u(hi_theta))
-            raise self._no_initialization_box(
-                f'its bounds are {self._describe_box(lo_theta, hi_theta)}',
-                -np.inf if lo_open else lo_theta, np.inf if hi_open else hi_theta)
+            # They cut nothing, so the region they leave is the support itself, and its open
+            # sides are the support's: a gamma's floor closes it below however it was written.
+            supp_lo_u, supp_hi_u = self._prior.support()
+            raise self._refuse_initialization_box(
+                'its bounds are', lo_theta, hi_theta,
+                lo_open=supp_lo_u == -np.inf, hi_open=supp_hi_u == np.inf)
         else:
             raise self._no_initialization_box(
                 f'{self.name} declares no bounds, and its {self.type} prior has no finite '
-                f'support to fall back on', self.lower_bound, self.upper_bound)
+                f'support to fall back on', self._bound_to_u(self.lower_bound) == -np.inf,
+                self._bound_to_u(self.upper_bound) == np.inf)
 
         if not (np.isfinite(lo_u) and np.isfinite(hi_u)) or lo_u >= hi_u:
-            raise self._no_initialization_box(
-                f'{declared} {self._describe_box(lo_theta, hi_theta)}', lo_theta, hi_theta)
+            # Open is a question about u: on a log scale a lower bound of 0 is u = -inf.
+            raise self._refuse_initialization_box(
+                declared, lo_theta, hi_theta,
+                lo_open=self._bound_to_u(lo_theta) == -np.inf,
+                hi_open=self._bound_to_u(hi_theta) == np.inf)
         return lo_u, hi_u
 
-    def _describe_box(self, lo, hi):
+    def _refuse_initialization_box(self, declared, lo, hi, lo_open, hi_open):
+        """The refusal for a box given in theta (``lo``, ``hi``) that is not a finite box in
+        ``u``. The description and the hint both go by ``lo_open``/``hi_open``, so the hint
+        asks to close exactly the sides the description calls open."""
+        return self._no_initialization_box(
+            f'{declared} {self._describe_box(lo, hi, lo_open, hi_open)}', lo_open, hi_open)
+
+    def _describe_box(self, lo, hi, lo_open, hi_open):
         """The declared box in the parameter's **own units**, saying what is wrong with it.
+
+        ``lo_open``/``hi_open`` say which sides leave the region open in sampling space ``u``,
+        which the caller knows and the theta numbers alone do not: on a log scale a lower
+        bound of 0 is open, and a bound written at a half-line family's floor is not (#1090).
 
         ``repr`` on the floats, not ``%f``: these bounds are routinely far from 1 (a rate
         constant floored at 1e-12 prints as ``0.000000`` at six decimals), and repr is the
         shortest string that round-trips -- the same reasoning as :meth:`set_value`'s log
         line (#753)."""
         box = f'lower {float(lo)!r}, upper {float(hi)!r}'
-        # Open below is a question about u: on a log scale a lower bound of 0 (or below) is
-        # the open side too, so (0, inf) there is no more a half-line than (-inf, inf) is.
-        if (lo == -np.inf or (self._scale.is_log and lo <= 0.0)) and hi == np.inf:
+        if lo_open or hi_open:
             on_log = (f' ({self.name} is sampled in {self._scale.name}, where a lower bound of '
-                      f'0 is open)' if lo != -np.inf else '')
-            return f'{box} -- open on both sides{on_log}, so there is no region to draw over'
-        if lo == -np.inf or hi == np.inf:
-            return (f'{box} -- open {"above" if hi == np.inf else "below"}, so the region to '
+                      f'0 is open)' if lo_open and self._scale.is_log and np.isfinite(lo) else '')
+            if lo_open and hi_open:
+                return f'{box} -- open on both sides{on_log}, so there is no region to draw over'
+            return (f'{box} -- open {"below" if lo_open else "above"}{on_log}, so the region to '
                     f'draw over is a half-line rather than a box')
-        if self._scale.is_log and lo <= 0.0:
+        if self._scale.is_log and (lo <= 0.0 or hi <= 0.0):
             return (f'{box} -- and {self.name} is sampled in {self._scale.name}, where a '
                     f'bound of 0 or below has no finite value')
         return f'{box} -- which is not an increasing range'
 
-    def _no_initialization_box(self, because, lo, hi):
+    def _no_initialization_box(self, because, lo_open, hi_open):
         """The refusal for ``initialization_distribution = 'bounds'`` with no finite box.
 
         One :class:`PybnfError`, built in one place so both raise sites in
         :meth:`_initialization_bounds_u` say the same thing: what was asked for, why this
-        parameter cannot supply it, and the two ways out. ``lo``/``hi`` are the box in theta,
-        and name only the side(s) actually missing -- telling someone who wrote
-        ``lower: 1e-12, upper: inf`` to "give it a lower and an upper" is advice they have
-        half-followed already.
+        parameter cannot supply it, and the two ways out. ``lo_open``/``hi_open`` say which
+        sides are open in sampling space ``u``, and the hint names only those -- telling
+        someone who wrote ``lower: 1e-12, upper: inf`` to "give it a lower and an upper" is
+        advice they have half-followed already.
 
         The remedies ride as ``hint``\\ s rather than as a ``user_message``, so they are
         appended to the diagnosis instead of replacing it: a refusal that shows only a
         generic remedy discards its own reason (#527)."""
-        missing = [side for side, closed in (("'lower:'", lo > -np.inf),
-                                             ("'upper:'", hi < np.inf)) if not closed]
+        missing = [side for side, is_open in (("'lower:'", lo_open), ("'upper:'", hi_open))
+                   if is_open]
         if len(missing) == 1:
             fix = f"Give {self.name} a finite {missing[0]} bound, so there is a box to draw over"
         elif missing:
