@@ -228,6 +228,26 @@ always knew the support) while every other consumer replays `set_value(…, refl
 (which did not), so a negative start point was refused at load and an identical mid-fit value
 was accepted.
 
+## Amendment (2026-12-10, #1087)
+
+**The exporter writes the support, not a blank.** The #711 amendment above left
+`trunc_lb` / `trunc_ub` at `None` for a support wall, so the PEtab exporter wrote blank
+bounds, and libpetab-python (0.10.0 and 0.11.0) refuses an estimated parameter with a blank
+bound. `_petab_prior_row` now writes a side with no truncation bound as the family's natural
+support on that side: `0` (a half-bounded family or a log form) or `-inf` below, `inf` above.
+That is the explicit `-inf/inf` or `0/inf` form the native-PEtab bullet above names, and the
+importer's `_truncation_box` reads it back as no truncation. `trunc_lb` / `trunc_ub` are
+unchanged; only the written row is.
+
+One shape re-imports with a different start-point draw. A half-bounded family (`gamma`,
+`exponential`, `chisquare`, `rayleigh`) built in Python with an upper wall only
+(`FreeParameter(..., lb=None, ub=2.5)`) writes `0` and `2.5`, a finite box, so the importer
+gives it `initialization_distribution = bounds` where the native parameter has `prior`. Before
+this the blank `lowerBound` read as `-inf` and the draw stayed `prior`. No configuration can
+declare this shape (a `parameter:` record gives `lower`/`upper` as a pair), a two-wall box
+already re-imported as `bounds`, and `import_job` does not write the field into its
+configuration, so only callers of `free_parameter_from_row` see it.
+
 ## Considered Options
 
 - **Reject-and-resample on the half-line (rejected).** Doing nothing special already

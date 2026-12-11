@@ -78,3 +78,18 @@ See ADR-0010 (the family registry this realizes), 0020 (the two-sided truncated 
 (scale-agnostic priors, no Jacobian), 0019/0023/0032 (the bidirectional PEtab parameters mapper).
 Closes the catalog-parity checkbox on #407; #417 (one-sided truncation + native truncation
 grammar) remains open.
+
+## Amendment (2026-12-10, #1087)
+
+**An unbounded native prior now exports valid PEtab.** The consequence recorded above is
+closed in the export direction. `petab_parameter_row` writes an untruncated prior's bounds as
+its family's natural support in theta: `[0, inf]` for `gamma`, `exponential`, `chisquare`,
+`rayleigh`, `log-normal` and `log-laplace`, `[-inf, inf]` for `normal`, `laplace` and
+`cauchy`; the open side of a one-sided box is written the same way. A bound at the support
+truncates nothing: libpetab-python builds the prior truncated to `[lowerBound, upperBound]`,
+and for each of these nine families its density under these bounds equals the untruncated
+density (checked against scipy). The importer already reads a bound that covers the support
+as no truncation (`_truncation_box`), so the row round-trips to the same prior (ADR-0047's
+#1087 amendment records one start-point difference for a shape only Python can build). Before
+this, `Problem.from_yaml` refused the blank bounds under libpetab-python 0.10.0 and 0.11.0,
+and five shipped tutorial examples exported such rows.

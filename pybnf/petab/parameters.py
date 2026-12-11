@@ -266,7 +266,7 @@ def _resolve_prior(row, lb, ub):
     # The location/scale/shape families (normal / laplace / cauchy: two parameters;
     # exponential / chisquare / rayleigh: one), each with infinite (possibly half-bounded)
     # support that PEtab bounds truncate.
-    n_params, family_support_lo = _FAMILY_META[stem]
+    n_params = _FAMILY_META[stem][0]
     params = _expect_n(row.prior_parameters, n_params, dist, row)
     if n_params == 2:
         p1, p2 = params
@@ -279,11 +279,17 @@ def _resolve_prior(row, lb, ub):
     else:
         p1, p2 = params[0], None      # a one-parameter family carries only p1
 
-    # The family's natural lower support in theta: 0 for a half-bounded family, and 0 for
-    # any log form (theta > 0), else -inf. The upper support is +inf for all of these.
-    support_lo = 0.0 if (is_log or family_support_lo == 0.0) else -np.inf
-    tlb, tub = _truncation_box(support_lo, lb, ub)
+    tlb, tub = _truncation_box(_natural_support_lo(stem, is_log), lb, ub)
     return keyword, p1, p2, tlb is not None, tlb, tub
+
+
+def _natural_support_lo(stem, is_log):
+    """The natural lower support in theta of a location/scale/shape family: 0 for a
+    half-bounded family (gamma, exponential, chisquare, rayleigh) and for any log form
+    (theta > 0), else -inf. The upper support is +inf for all of these. Read by the importer
+    (:func:`_truncation_box`) and the exporter (:func:`_petab_prior_row`) alike, so a bound
+    the exporter writes for an untruncated prior is one the importer reads as no truncation."""
+    return 0.0 if (is_log or _FAMILY_META[stem][1] == 0.0) else -np.inf
 
 
 def _truncation_box(support_lo, lb, ub):
@@ -384,7 +390,9 @@ def petab_parameter_row(free_parameter, parameter_id=None):
 
     A truncated parameter writes its reflecting box as the truncating bounds: two finite
     walls (two-sided, ADR-0020) or one finite wall with the open side as an explicit
-    infinity (half-bounded, ADR-0047). An unbounded one writes blank bounds. The no-prior
+    infinity (half-bounded, ADR-0047). An untruncated one writes the family's natural
+    support as its bounds (``[0, inf]`` or ``[-inf, inf]``), since PEtab v2 requires bounds on
+    every estimated parameter (#1087). The no-prior
     ``var`` / ``logvar`` point-start keywords and the log forms of the five catalog
     families (no PEtab ``log-`` spelling) raise ``NotImplementedError`` -- surfaced in
     code, not mis-exported. So does a Uniform family carrying the native ``u`` flag, whose
@@ -457,9 +465,13 @@ def _petab_prior_row(fp, parameter_id, dist, stem, is_log, nominal):
     log10 and PEtab expects the **natural**-log parameters, so they are scaled back by ``ln 10``
     (the exact reverse of the importer's ``/_LN10``; the distribution over theta is unchanged --
     ADR-0003). Truncation bounds, if any (ADR-0020), become the PEtab bounds that truncate the
-    prior; otherwise the parameter is unbounded and the bounds are left blank.
+    prior. A side with no truncation bound is written as the family's natural support on that
+    side: ``0`` or ``-inf`` below (:func:`_natural_support_lo`) and ``inf`` above. PEtab v2
+    requires both bounds on an estimated parameter, and libpetab-python refuses a blank one
+    (#1087); a bound at the support truncates nothing, and the importer reads it back as no
+    truncation (:func:`_truncation_box`).
     """
-    n_params, _support_lo = _FAMILY_META[stem]
+    n_params = _FAMILY_META[stem][0]
     if n_params == 2:
         p1, p2 = float(fp.p1), float(fp.p2)
         if is_log:
@@ -467,8 +479,8 @@ def _petab_prior_row(fp, parameter_id, dist, stem, is_log, nominal):
         prior_parameters = (p1, p2)
     else:
         prior_parameters = (float(fp.p1),)      # a one-parameter family carries only p1
-    lb = None if fp.trunc_lb is None else float(fp.trunc_lb)
-    ub = None if fp.trunc_ub is None else float(fp.trunc_ub)
+    lb = _natural_support_lo(stem, is_log) if fp.trunc_lb is None else float(fp.trunc_lb)
+    ub = np.inf if fp.trunc_ub is None else float(fp.trunc_ub)
     return PetabParameterRow(
         parameter_id=parameter_id, estimate=True,
         lower_bound=lb, upper_bound=ub, nominal_value=nominal,
@@ -496,7 +508,9 @@ def write_parameter_table(rows, path):
     row has an explicit prior (PEtab v2 defaults a prior-less estimated parameter to
     uniform-over-bounds).
 
-    An unbounded location-scale family writes blank bounds.
+    Every row the exporter builds has both bounds: an untruncated location-scale family
+    carries its natural support there (``0``/``-inf`` and ``inf``, #1087), written as
+    ``0``, ``-inf`` and ``inf``.
     """
     has_prior = any(r.prior_distribution is not None for r in rows)
     header = _PARAMETER_COLUMNS + (_PRIOR_COLUMNS if has_prior else [])

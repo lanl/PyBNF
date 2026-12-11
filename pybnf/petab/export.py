@@ -2033,7 +2033,30 @@ def _with_start_point(free_param, start_points):
     so they may both be present when they agree and are refused when they disagree --
     silently preferring one would reintroduce the class of failure the start-point work
     exists to remove.
+
+    A log-scaled parameter's start point, from either spelling, must be positive, as
+    ``Configuration._refuse_bad_start_value`` requires when the job loads. An untruncated
+    ``lognormal_var``/``loglaplace_var`` has no box for :meth:`FreeParameter.set_value` to
+    check, so without this a non-positive start would be written as a ``nominalValue`` below
+    the row's own ``lowerBound`` of 0 (#1087).
     """
+    free_param = _merged_start_point(free_param, start_points)
+    value = free_param.value
+    if value is not None and free_param.log_space and not float(value) > 0.0:
+        name = free_param.name
+        raise PybnfError(
+            f"non-positive start point for log-scaled parameter '{name}'",
+            f"The config starts '{name}' at {value}, which is not positive, but '{name}' is "
+            f"sampled on a log scale, so its value must be > 0. The fit refuses the same "
+            f"start point when the job loads, and PEtab's lowerBound for it is 0.",
+            f"A start point is always given in the parameter's OWN units, never in log "
+            f"space. If you meant the point whose log10 is {value}, write "
+            f"{10.0 ** float(value):g}.")
+    return free_param
+
+
+def _merged_start_point(free_param, start_points):
+    """``free_param`` with its ``start_point =`` line merged in (see :func:`_with_start_point`)."""
     if free_param.name not in start_points:
         return free_param
     start = start_points.pop(free_param.name)
