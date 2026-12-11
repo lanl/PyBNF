@@ -244,13 +244,17 @@ class TestBoundaries:
         # A species setConcentration intervention (#474): the measurement `condition:` (the wash)
         # targets a BNGL species pattern -> setConcentration, with a numeric value (a wash to 0) or
         # a param-EXPRESSION value (a bolus that tracks the scanned dose) emitted quoted. A
-        # parameter target in the same condition stays setParameter.
+        # parameter target in the same condition stays setParameter. Use two distinct conditions
+        # (duplicate targets in one condition are refused by #841).
         (tmp_path / "dose.exp").write_text("# k_prod\tA_tot\n1\t1\n2\t2\n4\t4\n")
         conf = _build(tmp_path, _BASE + [
             "condition: prod_on, perturbations: flag = 1",
-            'condition: wash, perturbations: "A()" = 0, "A()" = k_prod*2, k_deg = 5',
-            f"experiment: relax, preequilibrate: prod_on, condition: wash, type: parameter_scan, "
-            f"equil_t_end: 100, t_end: 50, data: {tmp_path / 'dose.exp'}",
+            'condition: wash_num, perturbations: "A()" = 0, k_deg = 5',
+            'condition: wash_expr, perturbations: "A()" = k_prod*2, k_deg = 5',
+            f"experiment: relax_num, preequilibrate: prod_on, condition: wash_num, "
+            f"type: parameter_scan, equil_t_end: 100, t_end: 50, data: {tmp_path / 'dose.exp'}",
+            f"experiment: relax_expr, preequilibrate: prod_on, condition: wash_expr, "
+            f"type: parameter_scan, equil_t_end: 100, t_end: 50, data: {tmp_path / 'dose.exp'}",
         ])
         acts = conf.models["m"].actions
         # a numeric species value renders bare; an expression value renders quoted; a parameter
@@ -258,11 +262,16 @@ class TestBoundaries:
         assert 'setConcentration("A()",0)' in acts
         assert 'setConcentration("A()","k_prod*2")' in acts
         assert 'setParameter("k_deg",5)' in acts
-        i_equil = next(i for i, a in enumerate(acts) if "relax_preequil" in a)
-        i_save = acts.index('saveConcentrations("relax_scan_start")')
-        for line in ('setConcentration("A()",0)', 'setConcentration("A()","k_prod*2")',
-                     'setParameter("k_deg",5)'):
-            assert i_equil < acts.index(line) < i_save, (line, acts)
+        i_equil_num = next(i for i, a in enumerate(acts) if "relax_num_preequil" in a)
+        i_save_num = acts.index('saveConcentrations("relax_num_scan_start")')
+        for line in ('setConcentration("A()",0)', 'setParameter("k_deg",5)'):
+            idx = acts.index(line, i_equil_num)
+            assert i_equil_num < idx < i_save_num, (line, acts)
+        i_equil_expr = next(i for i, a in enumerate(acts) if "relax_expr_preequil" in a)
+        i_save_expr = acts.index('saveConcentrations("relax_expr_scan_start")')
+        for line in ('setConcentration("A()","k_prod*2")', 'setParameter("k_deg",5)'):
+            idx = acts.index(line, i_equil_expr)
+            assert i_equil_expr < idx < i_save_expr, (line, acts)
 
     def test_equilibration_phase_species_dose_keeps_its_parameter_provenance(self, tmp_path):
         # #538: the pre-equilibration condition's own species perturbation is emitted BEFORE the
