@@ -281,3 +281,26 @@ def test_initialization_bounds_refusal_describes_the_declared_bounds():
                       initialization_distribution='bounds')
     assert 'its bounds are lower 0.0, upper inf -- open above' in exc.value.message
     assert 'declares no bounds' not in exc.value.message
+
+
+@pytest.mark.parametrize('fields, sampled_in', [
+    ({'prior': 'normal', 'mean': '0', 'sd': '1', 'lower': '-inf', 'upper': 'inf'}, None),
+    ({'prior': 'normal', 'parameter_scale': 'log10', 'mean': '0', 'sd': '1',
+      'lower': '0', 'upper': 'inf'}, 'log10'),
+    ({'prior': 'normal', 'parameter_scale': 'ln', 'mean': '0', 'sd': '1',
+      'lower': '0', 'upper': 'inf'}, 'ln'),
+], ids=['normal_-inf_inf', 'log10normal_0_inf', 'lnnormal_0_inf'])
+def test_initialization_refusal_of_bounds_open_on_both_sides_asks_for_both(fields, sampled_in):
+    # Each record is open on both sides in u: -inf and inf, or (log scale) a lower bound of 0,
+    # which is u = -inf. So there is no half-line, and a finite 'upper:' alone is not a box.
+    c = object.__new__(Configuration)
+    with pytest.raises(PybnfError) as exc:
+        c._free_parameter_from_record('k', dict(fields), 'bounds')
+    text = exc.value.message
+    assert 'open on both sides' in text and 'half-line' not in text
+    assert "finite 'lower:' and 'upper:' bounds" in text
+    if sampled_in:
+        assert f'sampled in {sampled_in}' in text
+    # Following the hint (finite positive numbers on both sides) gives a box to draw over.
+    fp = c._free_parameter_from_record('k', {**fields, 'lower': '0.5', 'upper': '2'}, 'bounds')
+    assert fp.has_bounded_initialization

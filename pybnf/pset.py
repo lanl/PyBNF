@@ -3529,8 +3529,13 @@ class FreeParameter:
             # so describe those, in the user's numbers.
             lo_theta = -np.inf if self.trunc_lb is None else float(self.trunc_lb)
             hi_theta = np.inf if self.trunc_ub is None else float(self.trunc_ub)
+            # The hint names the side(s) to close, and which sides are open is a question
+            # about u: on a log scale 'lower: 0' is open as well, so it needs a finite lower.
+            lo_open = not np.isfinite(self._bound_to_u(lo_theta))
+            hi_open = not np.isfinite(self._bound_to_u(hi_theta))
             raise self._no_initialization_box(
-                f'its bounds are {self._describe_box(lo_theta, hi_theta)}', lo_theta, hi_theta)
+                f'its bounds are {self._describe_box(lo_theta, hi_theta)}',
+                -np.inf if lo_open else lo_theta, np.inf if hi_open else hi_theta)
         else:
             raise self._no_initialization_box(
                 f'{self.name} declares no bounds, and its {self.type} prior has no finite '
@@ -3549,6 +3554,12 @@ class FreeParameter:
         shortest string that round-trips -- the same reasoning as :meth:`set_value`'s log
         line (#753)."""
         box = f'lower {float(lo)!r}, upper {float(hi)!r}'
+        # Open below is a question about u: on a log scale a lower bound of 0 (or below) is
+        # the open side too, so (0, inf) there is no more a half-line than (-inf, inf) is.
+        if (lo == -np.inf or (self._scale.is_log and lo <= 0.0)) and hi == np.inf:
+            on_log = (f' ({self.name} is sampled in {self._scale.name}, where a lower bound of '
+                      f'0 is open)' if lo != -np.inf else '')
+            return f'{box} -- open on both sides{on_log}, so there is no region to draw over'
         if lo == -np.inf or hi == np.inf:
             return (f'{box} -- open {"above" if hi == np.inf else "below"}, so the region to '
                     f'draw over is a half-line rather than a box')
