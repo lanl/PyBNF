@@ -131,7 +131,7 @@ def _conf(job_type, *extra, window=_WINDOW):
     return _HEAD + ['job_type = %s' % job_type] + list(window) + list(extra)
 
 
-_HMC = ['max_iterations = 5', 'population_size = 2', 'num_warmup = 5']
+_HMC = ['population_size = 2', 'num_warmup = 5']
 # (id, conf lines, a word the console must use to name the cause)
 _REFUSED = [
     ('bootstrap-dream', _conf('dream', 'bootstrap = 2'), 'bootstrap'),
@@ -231,7 +231,7 @@ def test_an_hmc_run_ends_normally_with_the_draws_its_conf_asks_for(tmp_path, mon
     accepted, end with "Fitting complete", and leave population_size * num_samples draws, each
     inside the box of its uniform prior."""
     pytest.importorskip('blackjax')
-    _write(tmp_path, _HEAD + ['job_type = hmc', 'max_iterations = 5', 'population_size = 3',
+    _write(tmp_path, _HEAD + ['job_type = hmc', 'population_size = 3',
                               'num_warmup = 30', 'num_samples = 17'])
     capsys.readouterr()
     assert _main(monkeypatch, tmp_path, overwrite=True) == 0

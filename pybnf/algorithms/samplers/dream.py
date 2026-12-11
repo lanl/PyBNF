@@ -89,6 +89,13 @@ class DreamConfig(MCMCFamilyConfig):
         super().postprocess(conf_dict, fit_type)
         if 'step_size' in conf_dict:
             conf_dict['adaptive_step_size'] = False
+        if 'proposal' in conf_dict:
+            proposal = str(conf_dict['proposal']).lower()
+            if proposal not in ('de', 'whitened', 'kalman'):
+                raise PybnfError(
+                    "Invalid proposal '%s'" % conf_dict['proposal'],
+                    "Config key 'proposal' must be 'de', 'whitened', or 'kalman'.")
+            conf_dict['proposal'] = proposal
         return conf_dict
 
 

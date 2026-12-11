@@ -23,6 +23,7 @@ import logging
 import argparse
 import os
 import shutil
+import sys
 import time
 import traceback
 import pickle
@@ -172,6 +173,26 @@ def _setup_logging(cmdline_args):
     return log_prefix, debug
 
 
+def _stdin_is_tty():
+    stdin = sys.stdin
+    if stdin is None or not hasattr(stdin, 'isatty'):
+        return False
+    try:
+        return bool(stdin.isatty())
+    except (ValueError, OSError):
+        return False
+
+
+def _prompt_interactive(prompt, *, non_interactive_error):
+    """Read an interactive yes/no reply from stdin, or refuse cleanly when non-interactive (#1041)."""
+    if not _stdin_is_tty():
+        raise non_interactive_error
+    try:
+        return input(prompt)
+    except EOFError:
+        raise non_interactive_error from None
+
+
 def _resolve_continue_file(config, cmdline_args):
     """Determine which saved-algorithm file (if any) to resume from.
 
@@ -202,9 +223,17 @@ def _resolve_continue_file(config, cmdline_args):
         else:
             raise PybnfError(f'No algorithm found to resume in {output_dir}')
     elif backup_file.exists() and not cmdline_args.overwrite and not refusal:
+        non_interactive = PybnfError(
+            f"output_dir '{output_dir}' contains an in-progress run and stdin is not interactive",
+            f"Your output_dir ({output_dir}) contains an in-progress run, and stdin is not "
+            f"connected to an interactive terminal so PyBNF cannot prompt to continue it.",
+            "Pass -r / --resume to continue the saved run, -o / --overwrite to replace it, "
+            "or choose a new output_dir.")
         ans = 'x'
         while ans.lower() not in ['y', 'yes', 'n', 'no', '']:
-            ans = input('Your output_dir contains an in-progress run.\nContinue that run? [y/n] (y) ')
+            ans = _prompt_interactive(
+                'Your output_dir contains an in-progress run.\nContinue that run? [y/n] (y) ',
+                non_interactive_error=non_interactive)
         if ans.lower() in ('y', 'yes', ''):
             logger.info('Resuming a previous run')
             continue_file = backup_file
@@ -271,11 +300,20 @@ def _prepare_run_directories(config, cmdline_args):
     if len(will_overwrite) > 0:
         if not cmdline_args.overwrite:
             logger.info("Output directory already exists... querying user for overwrite permission")
+            non_interactive = PybnfError(
+                f"output_dir '{output_dir}' already exists and stdin is not interactive",
+                f"Your output directory ({output_dir}) contains files from a previous run "
+                f"({', '.join(will_overwrite)}), and stdin is not connected to an interactive "
+                f"terminal so PyBNF cannot prompt to overwrite them.",
+                "Pass -o / --overwrite to overwrite the previous run, or choose a new output_dir.")
+            if not _stdin_is_tty():
+                raise non_interactive
             ans = 'x'
             while ans.lower() not in ['y', 'yes', 'n', 'no', '']:
                 print0('Your output directory contains files from a previous run: {}.'.format(', '.join(will_overwrite)))
-                ans = input(
-                    'Overwrite them with the current run? [y/n] (n) ')
+                ans = _prompt_interactive(
+                    'Overwrite them with the current run? [y/n] (n) ',
+                    non_interactive_error=non_interactive)
             if not(ans.lower() == 'y' or ans.lower() == 'yes'):
                 logger.info("Overwrite rejected... exiting")
                 print0('Quitting')

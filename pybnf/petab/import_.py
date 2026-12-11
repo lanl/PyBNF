@@ -1365,7 +1365,8 @@ def _resolve_noise(row, noise_param_id, obs_subs, row_varying=False,
     # placeholder passes through untouched (substitution stays dependency-free).
     if _PLACEHOLDER.search(formula):
         from .formula import substitute_placeholders
-        formula = substitute_placeholders(formula, obs_subs)
+        formula = substitute_placeholders(
+            formula, obs_subs, feature='An expression noiseFormula')
         _require_no_placeholder(formula, row.observable_id)
     try:
         return family_token, ('constant', float(formula))  # a number -> ConstantSigma
@@ -2074,7 +2075,9 @@ def _write_conf(path, *, model_filenames, job_type, objective_directives, free_p
     lines.append('')
     lines.extend(free_param_lines)
     lines.append('')
-    for key in ('population_size', 'max_iterations', 'verbosity'):
+    emitted_keys = (('population_size', 'verbosity') if job_type == 'hmc'
+                    else ('population_size', 'max_iterations', 'verbosity'))
+    for key in emitted_keys:
         lines.append(f'{key} = {settings[key]}')
     path.write_text('\n'.join(lines) + '\n')
 

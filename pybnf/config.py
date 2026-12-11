@@ -266,17 +266,33 @@ class Configuration:
         self._user_objfunc = 'objfunc' in d
         # Raw presence: main() later writes a drawn seed into config['random_seed'].
         self.random_seed_given = 'random_seed' in d
+        # Raw presence for hmc's unread-max_iterations check (#1077).
+        self._user_max_iterations = 'max_iterations' in d
         _ed = d.get('edition')
         _modern_hint = isinstance(_ed, int) and not isinstance(_ed, bool) and _ed >= 2
         if not self._user_objfunc and not _modern_hint:
             print1('Warning: objfunc was not specified. Defaulting to chi_sq.')
-        if not self._req_user_params() <= d.keys() and d['fit_type'] not in _NO_SEARCH_RUNS:
+        req_params = self._req_user_params(d['fit_type'])
+        if not req_params <= d.keys() and d['fit_type'] not in _NO_SEARCH_RUNS:
             unspecified_keys = []
-            for k in self._req_user_params():
+            for k in req_params:
                 if k not in d.keys():
                     unspecified_keys.append(k)
             raise UnspecifiedConfigurationKeyError(
                 "The following configuration keys must be specified:\n\t"+",".join(unspecified_keys))
+
+        if 'proposal' in d and d['fit_type'] != 'dream':
+            if d['fit_type'] == 'p_dream':
+                raise PybnfError(
+                    "Config key 'proposal' cannot be set with job_type = p_dream",
+                    "Config key 'proposal' cannot be set with job_type = p_dream: "
+                    "p_dream pins the DREAM proposal operator to 'whitened'.",
+                    "Remove 'proposal', or use 'job_type = dream' to choose 'proposal = de', "
+                    "'whitened', or 'kalman'.")
+            raise PybnfError(
+                f"Config key 'proposal' is only valid for job_type = dream, not job_type = {d['fit_type']}",
+                f"Config key 'proposal' is only valid for job_type = dream, not job_type = {d['fit_type']}.",
+                "Remove 'proposal', or use 'job_type = dream' with proposal = de, whitened, or kalman.")
 
         if d['fit_type'] == 'check':
             # Model checking cannot run refine or bootstrap; strip them so they do
@@ -815,8 +831,10 @@ class Configuration:
         return conf_dict
 
     @staticmethod
-    def _req_user_params():
+    def _req_user_params(fit_type=None):
         """Configuration keys that the user must specify"""
+        if fit_type == 'hmc':
+            return {'models', 'population_size'}
         return {'models', 'population_size', 'max_iterations'}
 
     @staticmethod
@@ -3160,7 +3178,8 @@ class Configuration:
             # `sigma = prediction_formula` (#465 for a rule target, #795 for an initialAssignment).
             if derived:
                 src.formula = inline_derived_symbols(
-                    src.formula, derived, observable_id=label)
+                    src.formula, derived, observable_id=label,
+                    feature='A prediction_formula noise model')
             # Validate every symbol is a model entity or a declared free parameter, and adopt the
             # compiler's canonical ordering (the callable is rebuilt lazily worker-side, dropped
             # across pickling -- this is the validation pass, ADR-0036 §5).
@@ -3168,7 +3187,8 @@ class Configuration:
                 src.formula, allowed,
                 detail=(f"Prediction-dependent noise for {label}: allowed symbols are the "
                         f"model's species/parameters/observables/functions and the fit's free "
-                        f"parameters {sorted(allowed)}."))
+                        f"parameters {sorted(allowed)}."),
+                feature='A prediction_formula noise model')
             param_names = set(names) & free_names       # the estimated coefficient nuisances
             model_entities = set(names) - free_names    # ⊆ namespace (compile validated it)
             if not model_entities:
@@ -3744,7 +3764,11 @@ class Configuration:
         from .petab.formula import formula_free_symbols
         models = list(getattr(measurement, 'models', ()))
         models += list((getattr(self.obj, '_per_measurement_models', {}) or {}).values())
-        inputs = {model.observable_id: set(formula_free_symbols(model.formula)) for model in models}
+        inputs = {
+            model.observable_id: set(formula_free_symbols(
+                model.formula, feature='An expression observableFormula'))
+            for model in models
+        }
         normalized, readers = set(), {}
         for by_key in self.exp_data.values():
             for data_key, exp in by_key.items():
@@ -4577,6 +4601,21 @@ class Configuration:
         from .algorithms.samplers.base import BETA_READERS
         if fit_type not in BETA_READERS:
             self._refuse_unread_beta(fit_type, BETA_READERS, resumed)
+
+        if fit_type == 'hmc' and not resumed and getattr(self, '_user_max_iterations', False):
+            raise PybnfError(
+                "'max_iterations' is not read by job_type = hmc",
+                "This config file sets 'max_iterations', but job_type = hmc does not read it: "
+                "NUTS controls its run length with 'num_warmup' and 'num_samples'.",
+                "Remove the 'max_iterations' line and set 'num_warmup' and 'num_samples' instead.")
+
+        if fit_type == 'hmc' and not resumed and self.config.get('refine') == 1:
+            raise PybnfError(
+                "refine = 1 is not supported for job_type = hmc",
+                "This config file sets 'refine = 1' with job_type = hmc, but HMC samples a "
+                "posterior directly and does not maintain a point-estimate optimization trajectory "
+                "for local refinement.",
+                "Remove 'refine = 1', or use an optimizer job_type if you want a local refine phase.")
 
         try:
             entry.cls.check_run_budget(self.config, max_iterations)

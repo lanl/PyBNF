@@ -450,6 +450,7 @@ def test_main_does_not_offer_lwf_a_pickled_run_of_another_job_type(tmp_path, mon
         raise AssertionError('main() offered to resume: %s' % prompt)
 
     monkeypatch.setattr('builtins.input', asked)
+    monkeypatch.setattr('sys.stdin', type('_Tty', (), {'isatty': staticmethod(lambda: True)})())
     config = type('Config', (), {'config': {'output_dir': str(out), 'fit_type': 'lwf'}})()
     args = type('Args', (), {'resume': None, 'overwrite': False})()
     assert _resolve_continue_file(config, args) is None

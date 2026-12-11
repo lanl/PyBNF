@@ -43,7 +43,7 @@ from ..printing import PybnfError
 _PLACEHOLDER = re.compile(r'(?:observable|noise)Parameter\d')
 
 
-def _require_petab_math():
+def _require_petab_math(feature='An expression observableFormula'):
     """The lazily-imported ``sympify_petab`` PEtab-math parser, or a pointed error.
 
     ``petab``/``sympy`` is the optional ``pybnf[petab]`` extra (ADR-0035): only the
@@ -56,12 +56,16 @@ def _require_petab_math():
     try:
         from petab.v2.math import sympify_petab
     except ImportError as e:
-        raise PybnfError(
-            "An expression observableFormula needs the PEtab math translator, which is "
-            "the optional 'petab' extra. Install it with `pip install pybnf[petab]` (or "
-            "`uv pip install pybnf[petab]`). The bare-name observableFormula common case "
+        obs_note = (
+            " The bare-name observableFormula common case "
             "(a model entity referenced by name) needs no translator and stays "
-            "dependency-free (ADR-0035, #407).") from e
+            "dependency-free (ADR-0035, #407)."
+            if feature == 'An expression observableFormula' else ""
+        )
+        raise PybnfError(
+            f"{feature} needs the PEtab math translator, which is "
+            "the optional 'petab' extra. Install it with `pip install pybnf[petab]` (or "
+            f"`uv pip install pybnf[petab]`).{obs_note}") from e
     return sympify_petab
 
 
@@ -153,7 +157,7 @@ def inline_constants(formula, constants):
     return petab_math
 
 
-def substitute_placeholders(formula, substitutions):
+def substitute_placeholders(formula, substitutions, *, feature='A PEtab formula'):
     """Substitute per-measurement placeholder symbols into a PEtab math ``formula`` (ADR-0044).
 
     The sibling of :func:`inline_constants`, for the constant-per-observable placeholder
@@ -177,7 +181,7 @@ def substitute_placeholders(formula, substitutions):
     """
     if not substitutions:
         return formula
-    sympify_petab = _require_petab_math()
+    sympify_petab = _require_petab_math(feature=feature)
     expr = _parse(sympify_petab, formula, source='formula')
     import sympy as sp
     # Match by NAME (petab tags symbols with assumptions, so a plain sp.Symbol(name) is a
@@ -202,7 +206,8 @@ def substitute_placeholders(formula, substitutions):
     return petab_math
 
 
-def inline_derived_symbols(formula, derived, *, observable_id=None):
+def inline_derived_symbols(formula, derived, *, observable_id=None,
+                           feature='An expression observableFormula'):
     """Inline the derived SBML entities a measurement ``observableFormula`` references down to the
     species/parameters they are defined over (#465 and #795, ADR-0036).
 
@@ -241,7 +246,7 @@ prediction_sensitivity`) handle unchanged: the rule's species sensitivities flow
     """
     if not derived:
         return formula
-    sympify_petab = _require_petab_math()
+    sympify_petab = _require_petab_math(feature=feature)
     expr = _parse(sympify_petab, formula, source='observableFormula')
     referenced = {str(s) for s in expr.free_symbols} & set(derived)
     if not referenced:
@@ -287,7 +292,7 @@ prediction_sensitivity`) handle unchanged: the rule's species sensitivities flow
     return petab_math
 
 
-def formula_free_symbols(formula):
+def formula_free_symbols(formula, *, feature='An expression noiseFormula'):
     """The sorted free-symbol names of a PEtab math ``formula`` -- the parameters a
     :class:`~pybnf.noise.FormulaSigma` (or a measurement model) reads from the PSet (ADR-0044).
 
@@ -295,12 +300,13 @@ def formula_free_symbols(formula):
     parameters an expression ``noiseFormula`` requires the fit to declare, before the callable
     is compiled. Raises ``PybnfError`` on a missing ``petab`` extra or an unparseable formula.
     """
-    sympify_petab = _require_petab_math()
+    sympify_petab = _require_petab_math(feature=feature)
     expr = _parse(sympify_petab, formula, source='noiseFormula')
     return sorted(str(s) for s in expr.free_symbols)
 
 
-def compile_petab_formula(formula, allowed_symbols, *, detail=None):
+def compile_petab_formula(formula, allowed_symbols, *, detail=None,
+                          feature='An expression observableFormula'):
     """Compile a PEtab math ``observableFormula`` to ``(numpy_callable, ordered_names)``.
 
     The third direction of the translator (ADR-0036, the measurement-model observation
@@ -319,7 +325,7 @@ def compile_petab_formula(formula, allowed_symbols, *, detail=None):
     Raises ``PybnfError`` on a missing ``petab`` extra, an unparseable formula, or an unknown
     free symbol; ``NotImplementedError`` on a per-measurement placeholder symbol.
     """
-    sympify_petab = _require_petab_math()
+    sympify_petab = _require_petab_math(feature=feature)
     expr = _parse(sympify_petab, formula, source='observableFormula')
     allowed = set(allowed_symbols)
     _check_symbols(
@@ -336,7 +342,8 @@ def compile_petab_formula(formula, allowed_symbols, *, detail=None):
     return func, names
 
 
-def compile_petab_formula_derivatives(formula, allowed_symbols, *, detail=None):
+def compile_petab_formula_derivatives(formula, allowed_symbols, *, detail=None,
+                                      feature='An expression observableFormula'):
     """Compile the **partial derivatives** of a PEtab ``observableFormula`` -> ``({name:
     d_callable}, ordered_names)`` (#453/#385, the gradient sibling of
     :func:`compile_petab_formula`).
@@ -360,7 +367,7 @@ def compile_petab_formula_derivatives(formula, allowed_symbols, *, detail=None):
     Raises ``PybnfError`` on a missing ``petab`` extra, an unparseable formula, or an unknown
     free symbol; ``NotImplementedError`` on a per-measurement placeholder symbol the value
     compiler would also reject (it does not, for a registered :class:`PerMeasurementModel`)."""
-    sympify_petab = _require_petab_math()
+    sympify_petab = _require_petab_math(feature=feature)
     expr = _parse(sympify_petab, formula, source='observableFormula')
     allowed = set(allowed_symbols)
     _check_symbols(
@@ -424,7 +431,7 @@ def compile_objective_expression(formula, free_params, *, data_columns=(), backe
 
     Raises ``PybnfError`` on a missing ``petab`` extra, an unparseable expression, or a free
     symbol that is neither a declared free parameter nor a bound data column."""
-    sympify_petab = _require_petab_math()
+    sympify_petab = _require_petab_math(feature='objective = expression')
     expr = _parse(sympify_petab, formula, source='objective expression')
     params, columns = set(free_params), set(data_columns)
     allowed = params | columns
