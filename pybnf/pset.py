@@ -3106,7 +3106,12 @@ class FreeParameter:
          truncated to a two-sided reflecting box (ADR-0020, issue #411); an infinite
          bound on one side (or ``None``) gives a half-bounded box -- a single
          reflecting wall, the ``ub->inf`` limit of the fold (ADR-0047, issue #432).
-         Both sides infinite/``None`` is the untruncated prior. Distinct from ``p1``,
+         Both sides infinite/``None`` is the untruncated prior. A bound at or beyond the
+         family's own support (``0`` below a gamma) truncates nothing either: it is the
+         support wall, so ``lb=0, ub=inf`` on a gamma builds the untruncated prior (#1090).
+         A family whose support is a finite interval (beta) keeps any declared finite
+         bound as a truncation, so ``lb=0, ub=1`` on a beta is the finite box it states.
+         Distinct from ``p1``,
          which is the family's location/scale, not a bound. Ignored for the Uniform
          families, whose bounds are ``p1``/``p2``.
         :param ub: Optional upper truncation bound (in theta); see ``lb``.
@@ -3172,9 +3177,6 @@ class FreeParameter:
                 raise PybnfError(
                     f"Parameter {self.name}: truncation bounds must be increasing in "
                     f"sampling space, got theta [{lo_theta}, {hi_theta}].")
-            # Whether the *user* asked for a truncation -- recorded before the support is
-            # folded in below, because the two do different things (see the branch).
-            truncated = np.isfinite(lo_u) or np.isfinite(hi_u)
             # The family's own support is a wall in its own right (#711). The positive
             # families (gamma/exponential/chisquare/rayleigh/weibull/inv_gamma/half_normal/
             # half_cauchy) are open below at u = 0 and beta is closed at both ends of
@@ -3193,6 +3195,28 @@ class FreeParameter:
             # no bound at all and takes its floor from the support. See ADR-0047, whose
             # amendment records why this is a fix rather than a new rule.
             supp_lo_u, supp_hi_u = self._prior.support()
+            # Whether the declared bounds truncate anything -- decided before the support
+            # is folded in below, because the two do different things (see the branch). A
+            # side truncates only where its bound lies strictly inside the support. A bound
+            # at the support's endpoint, or beyond it, cuts no mass: on a family whose
+            # support is open on a side (gamma's [0, inf)) it is the support wall and
+            # nothing more. ADR-0047 makes `lower: 0, upper: inf` on a gamma the explicit
+            # spelling of the untruncated prior, equivalent to omitting both bounds.
+            # Testing the bounds for finiteness instead made that spelling a
+            # TruncatedPrior, which the start-point optimizers take as a box, while the
+            # omit-both declaration stayed unbounded; PEtab writes both as 0/inf, so an
+            # export and import turned the one into the other (#1090).
+            #
+            # A family whose support is a finite interval (beta's [0, 1]) is the exception.
+            # There a declared bound closes a finite box even at the support, and a finite
+            # box is what the start-point optimizers and profile likelihood search. Treating
+            # it as no truncation would leave a beta no way into them short of a wall such
+            # as 1e-300, and no PEtab round trip is at stake, since PyBNF does not export a
+            # beta prior. So any declared finite bound on such a family still truncates, as
+            # before #1090.
+            finite_support = bool(np.isfinite(supp_lo_u) and np.isfinite(supp_hi_u))
+            truncated = (lo_u > supp_lo_u or hi_u < supp_hi_u
+                         or (finite_support and bool(np.isfinite(lo_u) or np.isfinite(hi_u))))
             # Only the binding side is re-derived: the declared side stays the user's own
             # number in theta, because 10 ** log10(20) is above 20, so round-tripping a
             # wall through u would move it out of the box the user wrote (#753, #750).
@@ -3212,13 +3236,14 @@ class FreeParameter:
                 # (_reflect) handles one infinite wall as the ub->inf limit of the triangle
                 # wave.
                 #
-                # Only a *declared* wall also truncates the prior's density and sampling. A
-                # wall that is only the family's support truncates nothing (the retained
-                # mass over the support is 1), and wrapping it would still report
-                # has_bounded_support -- which is the box optimizers' "this is a box to
-                # search" test (local_base._is_box_start, config._declaration_kind), and a
-                # half-line is not a box. So a support wall moves the reflecting box and
-                # nothing else.
+                # Only a declared wall inside the support (or, on a finite-support family,
+                # any declared wall -- see `truncated` above) also truncates the prior's
+                # density and sampling. A wall that is only the family's support truncates
+                # nothing (the retained mass over the support is 1), and wrapping it would
+                # still report has_bounded_support -- which is the box optimizers' "this is
+                # a box to search" test (local_base._is_box_start, config._declaration_kind),
+                # and a half-line is not a box. So a support wall moves the reflecting box
+                # and nothing else, whether it was declared or not.
                 self.bounded = True
                 self.lower_bound = lo_theta
                 self.upper_bound = hi_theta
@@ -3488,57 +3513,88 @@ class FreeParameter:
         """
         if self.initialization_lb is not None:
             lo_theta, hi_theta = float(self.initialization_lb), float(self.initialization_ub)
-            lo_u, hi_u = self._scale.forward(lo_theta), self._scale.forward(hi_theta)
+            lo_u, hi_u = self._bound_to_u(lo_theta), self._bound_to_u(hi_theta)
             declared = 'the initialization bounds declared for it are'
         elif np.isfinite(self.lower_bound) and np.isfinite(self.upper_bound):
             lo_theta, hi_theta = self.lower_bound, self.upper_bound
-            lo_u, hi_u = self._scale.forward(lo_theta), self._scale.forward(hi_theta)
+            lo_u, hi_u = self._bound_to_u(lo_theta), self._bound_to_u(hi_theta)
             declared = 'its bounds are'
         elif self._prior.has_bounded_support:
             lo_u, hi_u = self._prior.support()
             lo_theta, hi_theta = self.lower_bound, self.upper_bound
             declared = 'its bounds are'
+        elif self.trunc_lb is not None or self.trunc_ub is not None:
+            # Bounds were declared but lie at the prior's own support, so they truncate
+            # nothing (#1090) and the prior has no box -- still the bounds the user wrote,
+            # so describe those, in the user's numbers.
+            lo_theta = -np.inf if self.trunc_lb is None else float(self.trunc_lb)
+            hi_theta = np.inf if self.trunc_ub is None else float(self.trunc_ub)
+            # They cut nothing, so the region they leave is the support itself, and its open
+            # sides are the support's: a gamma's floor closes it below however it was written.
+            supp_lo_u, supp_hi_u = self._prior.support()
+            raise self._refuse_initialization_box(
+                'its bounds are', lo_theta, hi_theta,
+                lo_open=supp_lo_u == -np.inf, hi_open=supp_hi_u == np.inf)
         else:
             raise self._no_initialization_box(
                 f'{self.name} declares no bounds, and its {self.type} prior has no finite '
-                f'support to fall back on', self.lower_bound, self.upper_bound)
+                f'support to fall back on', self._bound_to_u(self.lower_bound) == -np.inf,
+                self._bound_to_u(self.upper_bound) == np.inf)
 
         if not (np.isfinite(lo_u) and np.isfinite(hi_u)) or lo_u >= hi_u:
-            raise self._no_initialization_box(
-                f'{declared} {self._describe_box(lo_theta, hi_theta)}', lo_theta, hi_theta)
+            # Open is a question about u: on a log scale a lower bound of 0 is u = -inf.
+            raise self._refuse_initialization_box(
+                declared, lo_theta, hi_theta,
+                lo_open=self._bound_to_u(lo_theta) == -np.inf,
+                hi_open=self._bound_to_u(hi_theta) == np.inf)
         return lo_u, hi_u
 
-    def _describe_box(self, lo, hi):
+    def _refuse_initialization_box(self, declared, lo, hi, lo_open, hi_open):
+        """The refusal for a box given in theta (``lo``, ``hi``) that is not a finite box in
+        ``u``. The description and the hint both go by ``lo_open``/``hi_open``, so the hint
+        asks to close exactly the sides the description calls open."""
+        return self._no_initialization_box(
+            f'{declared} {self._describe_box(lo, hi, lo_open, hi_open)}', lo_open, hi_open)
+
+    def _describe_box(self, lo, hi, lo_open, hi_open):
         """The declared box in the parameter's **own units**, saying what is wrong with it.
+
+        ``lo_open``/``hi_open`` say which sides leave the region open in sampling space ``u``,
+        which the caller knows and the theta numbers alone do not: on a log scale a lower
+        bound of 0 is open, and a bound written at a half-line family's floor is not (#1090).
 
         ``repr`` on the floats, not ``%f``: these bounds are routinely far from 1 (a rate
         constant floored at 1e-12 prints as ``0.000000`` at six decimals), and repr is the
         shortest string that round-trips -- the same reasoning as :meth:`set_value`'s log
         line (#753)."""
         box = f'lower {float(lo)!r}, upper {float(hi)!r}'
-        if lo == -np.inf or hi == np.inf:
-            return (f'{box} -- open {"above" if hi == np.inf else "below"}, so the region to '
+        if lo_open or hi_open:
+            on_log = (f' ({self.name} is sampled in {self._scale.name}, where a lower bound of '
+                      f'0 is open)' if lo_open and self._scale.is_log and np.isfinite(lo) else '')
+            if lo_open and hi_open:
+                return f'{box} -- open on both sides{on_log}, so there is no region to draw over'
+            return (f'{box} -- open {"below" if lo_open else "above"}{on_log}, so the region to '
                     f'draw over is a half-line rather than a box')
-        if self._scale.is_log and lo <= 0.0:
+        if self._scale.is_log and (lo <= 0.0 or hi <= 0.0):
             return (f'{box} -- and {self.name} is sampled in {self._scale.name}, where a '
                     f'bound of 0 or below has no finite value')
         return f'{box} -- which is not an increasing range'
 
-    def _no_initialization_box(self, because, lo, hi):
+    def _no_initialization_box(self, because, lo_open, hi_open):
         """The refusal for ``initialization_distribution = 'bounds'`` with no finite box.
 
         One :class:`PybnfError`, built in one place so both raise sites in
         :meth:`_initialization_bounds_u` say the same thing: what was asked for, why this
-        parameter cannot supply it, and the two ways out. ``lo``/``hi`` are the box in theta,
-        and name only the side(s) actually missing -- telling someone who wrote
-        ``lower: 1e-12, upper: inf`` to "give it a lower and an upper" is advice they have
-        half-followed already.
+        parameter cannot supply it, and the two ways out. ``lo_open``/``hi_open`` say which
+        sides are open in sampling space ``u``, and the hint names only those -- telling
+        someone who wrote ``lower: 1e-12, upper: inf`` to "give it a lower and an upper" is
+        advice they have half-followed already.
 
         The remedies ride as ``hint``\\ s rather than as a ``user_message``, so they are
         appended to the diagnosis instead of replacing it: a refusal that shows only a
         generic remedy discards its own reason (#527)."""
-        missing = [side for side, closed in (("'lower:'", lo > -np.inf),
-                                             ("'upper:'", hi < np.inf)) if not closed]
+        missing = [side for side, is_open in (("'lower:'", lo_open), ("'upper:'", hi_open))
+                   if is_open]
         if len(missing) == 1:
             fix = f"Give {self.name} a finite {missing[0]} bound, so there is a box to draw over"
         elif missing:
@@ -3604,6 +3660,17 @@ class FreeParameter:
         Drives latin-hypercube participation and the box-escape warning -- the
         property the algorithms ask instead of matching the ``*_var`` type string."""
         return self._prior.has_bounded_support
+
+    @property
+    def declared_bounds_cut_nothing(self):
+        """Whether ``lower:``/``upper:`` were declared but lie at (or beyond) the prior's own
+        support, so they truncate nothing and leave the prior with no box (ADR-0047, #1090).
+
+        ``lower: 0, upper: inf`` on a gamma is the example. The refusals that need a box say
+        so for such a parameter, since their usual advice -- add a ``lower:``/``upper:`` box
+        -- is advice its record has already followed."""
+        return (self._prior.has_prior and not self.has_bounded_support
+                and (self.trunc_lb is not None or self.trunc_ub is not None))
 
     def value_from_quantile(self, q):
         """Map a [0, 1] quantile through the prior's inverse CDF, in scale.
@@ -3730,6 +3797,21 @@ class FreeParameter:
 
     def __repr__(self):
         return self.__str__()
+
+
+def support_bounds_note(variables):
+    """The sentence a box-needing refusal adds for parameters whose declared bounds cut
+    nothing (:attr:`FreeParameter.declared_bounds_cut_nothing`), or ``''`` if there are none.
+
+    One text for every refusal that needs a box (the start-point optimizers' and profile
+    likelihood's), so they explain the case the same way (#1090)."""
+    names = sorted(v.name for v in variables if v.declared_bounds_cut_nothing)
+    if not names:
+        return ''
+    return (f"Parameter(s) {', '.join(names)} declare 'lower:'/'upper:' at or beyond the "
+            f"prior's own support (for example 'lower: 0, upper: inf' on a gamma prior), "
+            f"which truncates nothing: that is the untruncated prior. A box needs at least one "
+            f"wall inside the support, such as a finite 'upper:'.")
 
 
 class PSet:

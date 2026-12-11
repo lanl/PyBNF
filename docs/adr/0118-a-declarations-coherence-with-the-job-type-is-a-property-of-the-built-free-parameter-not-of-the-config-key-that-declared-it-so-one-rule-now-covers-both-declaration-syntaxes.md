@@ -163,3 +163,17 @@ now says which number a half-bounded declaration gets and that writing both side
 to state a range. The only other reader of an open side, the `lower_bound` / `upper_bound`
 pair that `powell.py` and `gradient_base._u_bounds` confine a line search with, already handles
 the infinity correctly.
+
+## Amendment (2026-12-11, #1090)
+
+**`lower: 0, upper: inf` is a box only where 0 lies inside the support.** The consequence
+above gives `lower: 0, upper: inf` as its example of a half-bounded truncation. On a `normal`
+it is one. On a `gamma`, `exponential`, `chisquare`, `rayleigh` or another family whose
+support is the half-line `[0, inf)`, 0 is the support's own floor, and ADR-0047 makes that
+declaration the explicit spelling of the untruncated prior. It used to build a `TruncatedPrior` all the same, so it counted as a box;
+since #1090 it builds the untruncated prior and counts as `unbounded`, like the omit-both
+declaration it is equivalent to. The refusal names such parameters and says their bounds
+truncate nothing. A half-bounded truncation with its wall inside the support, such as
+`lower: 1e-12, upper: inf` on a `gamma`, is still a box, as this ADR decided, and so is a
+`beta` declared `lower: 0, upper: 1`, whose support is itself a finite box (ADR-0047's #1090
+amendment).

@@ -12,7 +12,7 @@ from . import edition
 from pydantic import ValidationError
 
 from .pset import BNGLModel, ModelError, SbmlModel, SbmlModelNoTimeout, FreeParameter, TimeCourse, ParamScan, \
-    Mutation, MutationSet, OutOfBoundsException
+    Mutation, MutationSet, OutOfBoundsException, support_bounds_note
 from .bngsim_sbml_model import (
     BNGSIM_HAS_PER_SPECIES_ATOL,
     BNGSIM_HAS_SBML,
@@ -4872,13 +4872,18 @@ class Configuration:
                 f"'start_point = <parameter> <value>'.")
         if unbounded:
             unbounded_names = ', '.join(unbounded)
+            # A record whose 'lower:'/'upper:' lie at the prior's own support truncates
+            # nothing (ADR-0047, #1090). The advice below is to add a box, so say why the
+            # bounds such a record already declares do not make one.
+            support_note = support_bounds_note(v for v in variables if v.name in unbounded)
+            support_note = f'\n{support_note}' if support_note else ''
             raise PybnfError(
                 'Box-mode optimizer requires a bounded prior',
                 f"job_type = {fit_type} runs a global box search when given priors, which "
                 f"needs a bounded box, but parameter(s) {unbounded_names} have an unbounded "
                 f"prior.\nUse uniform_var / loguniform_var for box mode, add a "
                 f"'lower:'/'upper:' box to the parameter's record to truncate the prior, or "
-                f"use var / logvar for a single-point start.")
+                f"use var / logvar for a single-point start.{support_note}")
 
     def _check_variable_correspondence(self):
         """Verify the config's free parameters and the models' parameters line up.

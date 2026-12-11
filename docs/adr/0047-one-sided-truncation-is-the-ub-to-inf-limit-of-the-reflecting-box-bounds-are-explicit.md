@@ -248,6 +248,46 @@ declare this shape (a `parameter:` record gives `lower`/`upper` as a pair), a tw
 already re-imported as `bounds`, and `import_job` does not write the field into its
 configuration, so only callers of `free_parameter_from_row` see it.
 
+## Amendment (2026-12-11, #1090)
+
+**A declared bound at the support was still a truncation.** The grammar section says
+`lower: <floor>, upper: <ceiling>` is the explicit spelling of the untruncated prior and that
+"the two are equivalent", and the #711 amendment says a support wall is not a truncation.
+`FreeParameter.__init__` decided whether to wrap the family in a `TruncatedPrior` by asking
+whether a declared bound was finite in `u`, so `lower: 0, upper: inf` on a `gamma` (and
+`lower: -inf, upper: inf`, which the graded rule canonicalizes to `lower: 0`) was wrapped.
+The density was the same (the retained mass is 1), but `has_bounded_support` was true: the
+start-point optimizers took the half-line as a box, and the Latin hypercube seeded the
+parameter, where the omit-both spelling is refused by those optimizers and drawn from its
+prior. PEtab writes both spellings as `0`/`inf`, and the importer reads that as no
+truncation, so an export and import turned the one into the other: `job_type = sim` or
+`cmaes` loaded the record and refused the imported job, and a seeded `de` or `dream` run
+began from a different population.
+
+A side now truncates only where its bound lies strictly inside the support: `lo_u >
+support_lo_u` or `hi_u < support_hi_u`. For the doubly-unbounded families that is the same
+test as before, since every finite bound is inside their support. For the families whose
+support is the half-line `[0, inf)` (`gamma`, `exponential`, `chisquare`, `rayleigh`,
+`weibull`, `inv_gamma`, `half_normal`, `half_cauchy`), a bound at the support's endpoint, or
+beyond it on the paths that skip the graded rule, builds the untruncated prior; the same holds
+on a log scale, where the floor is `theta = 1`. The declared numbers stay in `trunc_lb` /
+`trunc_ub`, so the exporter still writes them. ADR-0118's consequence that a half-bounded
+truncation counts as a box is unchanged; a bound at the support is not one.
+
+`beta` is the exception. Its support is the finite interval `[0, 1]`, so `lower: 0, upper: 1`
+states a finite box, and a finite box is what the start-point optimizers and
+`profile_likelihood` need. Reading it as no truncation would leave a `beta` no way into them
+short of a wall such as `1e-300`, and no PEtab round trip is at stake, since PyBNF does not
+export a `beta` prior. So on a family whose support is finite, any declared finite bound
+still truncates, as before; the omit-both `beta` stays as it was, walled at `[0, 1]` and not a
+box.
+
+Three refusals meet the half-line case. The start-point optimizers and `profile_likelihood`
+refuse a parameter with no box, as they always refused the omit-both spelling, and each now
+says, for a parameter whose declared bounds lie at the support, that those bounds truncate
+nothing (`pset.support_bounds_note`). `initialization_distribution = bounds` refuses it too,
+and describes the bounds the record wrote rather than saying it declares none.
+
 ## Considered Options
 
 - **Reject-and-resample on the half-line (rejected).** Doing nothing special already

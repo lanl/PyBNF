@@ -84,7 +84,12 @@ A support wall is not a *box* for the purposes of the start-point optimizers
 (:ref:`Simplex <alg-sim>`, :ref:`Powell <alg-powell>`, :ref:`CMA-ES <alg-cmaes>`, the
 :ref:`gradient methods <alg-gradient>`): those search a **finite** box, and the half-line a
 ``gamma_var`` declares is not one, so they refuse it. Give such a parameter a ``lower:`` /
-``upper:`` box (or a ``uniform_var`` prior) to search it with those methods.
+``upper:`` box (or a ``uniform_var`` prior) to search it with those methods. A bound written at the
+support itself is the support wall, not a box: ``lower: 0, upper: inf`` on a gamma declares the
+same prior as writing no bounds, and those methods, and ``job_type = profile_likelihood``,
+refuse it the same way. A box needs at least one wall inside the support. Beta is the
+exception: its support is the finite interval ``[0, 1]``, so ``lower: 0, upper: 1`` on a beta
+is the finite box it states.
 
 .. _half-bounded-search:
 

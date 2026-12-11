@@ -108,7 +108,7 @@ from .trf import _TRFRunner
 from ...design import DesignFields
 from ...gradient import GradientResult
 from ...printing import PybnfError, print1, print2
-from ...pset import PSet
+from ...pset import PSet, support_bounds_note
 from ...quantiles import chi2_quantile_1dof
 from ...registry import register_fit_type
 
@@ -646,13 +646,19 @@ class ProfileLikelihoodAlgorithm(DesignReportMixin, GradientOptimizer):
         or a truncated prior)."""
         unbounded = [v.name for v in self.variables if not v.has_bounded_support]
         if unbounded:
+            hints = ["Declare each parameter with a bounded prior (uniform / loguniform, or a "
+                     "prior with 'lower:'/'upper:' bounds)."]
+            # Bounds at the prior's own support are declared and still make no box (#1090);
+            # say so, since the hint above is advice such a record has already followed.
+            note = support_bounds_note(v for v in self.variables if not v.has_bounded_support)
+            if note:
+                hints.append(note)
             raise PybnfError(
                 "job_type = profile_likelihood needs a bounded box for every parameter "
                 "(to lay the profile grid and detect a bound-limited CI), but "
                 "%s %s unbounded." % (
                     ', '.join(unbounded), 'is' if len(unbounded) == 1 else 'are'),
-                hint="Declare each parameter with a bounded prior (uniform / loguniform, or a "
-                     "prior with 'lower:'/'upper:' bounds).")
+                hint=hints)
 
     def _init_profile_state(self):
         """(Re)initialize the phase machine + profiling bookkeeping -- all plain
