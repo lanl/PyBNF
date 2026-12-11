@@ -135,8 +135,8 @@ so a truncated prior, which only the record can state, exports and round-trips l
 other. PEtab v2 requires bounds on every estimated parameter, so a prior with no bounds, such
 as ``normal_var = k 0.25 0.05``, is written with its natural range as its bounds: ``-inf`` to
 ``inf``, or ``0`` to ``inf`` for a prior on positive values (gamma, exponential, chi-square,
-Rayleigh and the log forms). Bounds at the edge of that range leave the prior unchanged, and
-the side of a one-sided bound that has no wall is written the same way. Anything PEtab v2 cannot express raises ``NotImplementedError`` naming the
+Rayleigh, log-normal and log-laplace). Bounds at the edge of that range leave the prior
+unchanged. Anything PEtab v2 cannot express raises ``NotImplementedError`` naming the
 boundary; nothing is dropped quietly. Two worth knowing before you export, because both
 concern a job that otherwise looks perfectly exportable:
 
@@ -202,7 +202,8 @@ following all survive an import and an export:
   ``start_point`` line becomes that parameter's ``nominalValue``, and a parameter with no
   declared start writes an empty cell. The column is written even when the job declares
   no start at all, because PEtab 2.0 requires it. An out-of-box ``start_point``, which
-  PEtab has no way to state, is refused at export rather than written as a bound. A fixed
+  PEtab has no way to state, is refused at export rather than written as a bound, and so is
+  a start point that is not positive on a log-scaled parameter, as the fit refuses it. A fixed
   (``estimate = false``) model parameter comes in as its value in the imported model copy
   and goes back out in the model, not as a table row (see
   :ref:`petab_fixed_parameters`).

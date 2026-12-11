@@ -508,7 +508,9 @@ def write_parameter_table(rows, path):
     row has an explicit prior (PEtab v2 defaults a prior-less estimated parameter to
     uniform-over-bounds).
 
-    An unbounded location-scale family writes blank bounds.
+    Every row the exporter builds has both bounds: an untruncated location-scale family
+    carries its natural support there (``0``/``-inf`` and ``inf``, #1087), written as
+    ``0``, ``-inf`` and ``inf``.
     """
     has_prior = any(r.prior_distribution is not None for r in rows)
     header = _PARAMETER_COLUMNS + (_PRIOR_COLUMNS if has_prior else [])

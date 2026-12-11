@@ -23,7 +23,6 @@ import math
 import shutil
 from pathlib import Path
 
-import numpy as np
 import pytest
 from scipy import stats
 
@@ -245,3 +244,57 @@ def test_shipped_example_exports_loads_and_lints_clean(tmp_path, folder, conf, e
         assert (fp.p1, fp.p2) == pytest.approx((p1, p2), rel=1e-12)
         if kw != 'uniform_var':
             assert (fp.trunc_lb, fp.trunc_ub) == (None, None)
+
+
+# --------------------------------------------------------------------------- #
+# A log-scaled start point must be positive, at export as when the fit loads
+# --------------------------------------------------------------------------- #
+# With bounds written, a non-positive start on an untruncated log form would be a
+# nominalValue below the row's own lowerBound of 0; the fit refuses the same start point at
+# load ("non-positive start point for log-scaled parameter"). Both spellings of a start point
+# reach the export: a `start_point` line and a record's `initial_value`.
+_LOG_DECLARATIONS = {
+    'lognormal_line': ('lognormal_var = k2 -0.6 0.1', 'start_point = k2 {v}'),
+    'loglaplace_line': ('loglaplace_var = k2 -0.6 0.1', 'start_point = k2 {v}'),
+    'lognormal_record': ('parameter: k2, prior: normal, parameter_scale: log10, mean: -0.6, '
+                         'sd: 0.1, initial_value: {v}', ''),
+}
+
+
+def _lesson27_with(tmp_path, declaration, start_line):
+    job = tmp_path / 'job'
+    shutil.copytree(_REPO / 'examples' / 'tutorial' / '27_priors', job)
+    conf = job / 'informative_prior.conf'
+    text = conf.read_text()
+    old = 'gamma_var   = k2  25    0.01'
+    assert old in text
+    text = text.replace(old, declaration)
+    conf.write_text(text + ('\n' + start_line + '\n' if start_line else ''))
+    return conf
+
+
+@pytest.mark.parametrize('value', ['-0.1', '0'])
+@pytest.mark.parametrize('route', sorted(_LOG_DECLARATIONS))
+def test_non_positive_log_start_point_is_refused_at_export(tmp_path, route, value):
+    from pybnf.petab.export import export_job
+    from pybnf.printing import PybnfError
+
+    declaration, start = _LOG_DECLARATIONS[route]
+    conf = _lesson27_with(tmp_path, declaration.format(v=value), start.format(v=value))
+    with pytest.raises(PybnfError, match="non-positive start point for log-scaled parameter 'k2'"):
+        export_job(conf, tmp_path / 'out')
+    assert not (tmp_path / 'out' / 'parameters.tsv').exists()
+
+
+@pytest.mark.parametrize('route', sorted(_LOG_DECLARATIONS))
+def test_positive_log_start_point_is_written_inside_the_bounds(tmp_path, route):
+    from pybnf.petab.export import export_job
+
+    declaration, start = _LOG_DECLARATIONS[route]
+    conf = _lesson27_with(tmp_path, declaration.format(v='0.3'), start.format(v='0.3'))
+    out = export_job(conf, tmp_path / 'out')
+    lines = [line.split('\t') for line in (out / 'parameters.tsv').read_text().splitlines()]
+    header = lines[0]
+    k2 = dict(zip(header, next(cells for cells in lines[1:] if cells[0] == 'k2')))
+    # Typed by hand: the log form's support [0, inf], and the start point 0.3 inside it.
+    assert (k2['lowerBound'], k2['upperBound'], k2['nominalValue']) == ('0', 'inf', '0.3')
