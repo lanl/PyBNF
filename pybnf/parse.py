@@ -873,6 +873,7 @@ def _model_tolerance_record(fields):
 def ploop(ls):  # parse loop
     d = {}
     models = set()
+    legacy_models = set()
     exp_data = set()
     for i, line in enumerate(ls):
         if re.match(r'\s*$', line) or re.match(r'\s*#', line):
@@ -935,6 +936,7 @@ def ploop(ls):  # parse loop
                         f"'model:' + 'experiment:' declarations).")
                 d[key] = values  # individual data files remain in list
                 models.add(key)
+                legacy_models.add(key)
                 exp_data.update(values)
             elif l[0] == 'model_decl':
                 # New-era `model:` declaration (ADR-0028): a pure model declaration with
@@ -952,6 +954,11 @@ def ploop(ls):  # parse loop
                 files = [x for x in l[1:] if isinstance(x, str)]
                 fields = [x for x in l[1:] if not isinstance(x, str)]
                 for mf in files:
+                    if mf in legacy_models:
+                        raise PybnfError(
+                            f"Model '{mf}' is declared with both 'model =' and 'model:'",
+                            f"Model file '{mf}' was declared with a legacy 'model = {mf} : ...' "
+                            f"line and again with 'model: {mf}'. Use one declaration form per model.")
                     if mf not in d:
                         d[mf] = []
                     models.add(mf)
@@ -976,6 +983,16 @@ def ploop(ls):  # parse loop
                 else:
                     d[l[0]] = [entry]
             elif l[0] == 'mutant':
+                mut_name = l[2]
+                seen_targets = set()
+                for var, _op, _val in l[3]:
+                    if var in seen_targets:
+                        raise PybnfError(
+                            f"Mutant '{mut_name}' sets target '{var}' more than once",
+                            f"Mutant '{mut_name}' lists target '{var}' more than once. "
+                            "Each target may appear at most once per mutant; combine or remove "
+                            "the duplicate perturbation.")
+                    seen_targets.add(var)
                 if 'mutant' in d:
                     d['mutant'].append(l[1:])
                 else:

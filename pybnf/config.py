@@ -1577,6 +1577,14 @@ class Configuration:
             base = self._file_prefix(base, '(bngl|xml|ant)')
             if base not in self.models:
                 raise PybnfError(f'Mutant {name} declared corresponding to model {base}, but that model was not found')
+            seen_targets = set()
+            for var, _op, _val in mutations:
+                if var in seen_targets:
+                    raise PybnfError(
+                        f"Mutant '{name}' sets target '{var}' more than once",
+                        f"Mutant '{name}' lists target '{var}' more than once. Each target may "
+                        "appear at most once per mutant; combine or remove the duplicate perturbation.")
+                seen_targets.add(var)
             mut_objects = [Mutation(var, op, float(val)) for var, op, val in mutations]
             mut_set = MutationSet(mut_objects, name)
             self.models[base].add_mutant(mut_set)
@@ -2743,6 +2751,14 @@ class Configuration:
                 f"This configuration enables 'design_grid = {self.config['design_grid']}' with a "
                 "column-joint objective that compares simulated and experimental rows by position.",
                 "Remove 'design_grid' (and 'design_t_end') when using kl or wasserstein.")
+        if self.constraints:
+            raise PybnfError(
+                "design_grid cannot be used with BPSL trajectory constraints (.con / .prop)",
+                f"This configuration enables 'design_grid = {self.config['design_grid']}' alongside "
+                "BPSL constraint file(s). Extra simulated grid rows change trajectory-wide "
+                "constraint evaluation (such as 'always' / 'once' penalties) and corrupt the "
+                "objective and profiles.",
+                "Remove 'design_grid' (and 'design_t_end') when fitting with .con/.prop constraints.")
         settings = self.config.get('normalization')
         if isinstance(settings, dict):
             norm_names = set()
