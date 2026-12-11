@@ -19,7 +19,7 @@ density is exactly 0, so there is nothing there for a fit to find (#711).
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('beta')
@@ -30,6 +30,8 @@ class Beta(FrozenPrior):
     field_names = ('alpha', 'beta')
 
     def __init__(self, alpha, beta):
+        require_positive('beta', 'alpha', alpha)
+        require_positive('beta', 'beta', beta)
         self.alpha = alpha
         self.beta = beta
         self.frozen = stats.beta(a=alpha, b=beta)

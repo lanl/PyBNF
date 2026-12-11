@@ -11,7 +11,7 @@ mapping the owning ``FreeParameter`` applies. The PEtab ``cauchy`` priorParamete
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_finite, require_positive
 
 
 @register_prior_family('cauchy')
@@ -20,6 +20,8 @@ class Cauchy(FrozenPrior):
     field_names = ('location', 'scale')
 
     def __init__(self, loc, scale):
+        require_finite('cauchy', 'location', loc)
+        require_positive('cauchy', 'scale', scale)
         self.loc = loc
         self.scale = scale
         self.frozen = stats.cauchy(loc=loc, scale=scale)

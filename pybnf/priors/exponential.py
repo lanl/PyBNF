@@ -10,7 +10,7 @@ against petab's own ``v1.distributions.Exponential`` -- the parameter is the **s
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('exponential')
@@ -21,6 +21,7 @@ class Exponential(FrozenPrior):
     field_names = ('scale',)
 
     def __init__(self, exp_scale):
+        require_positive('exponential', 'scale', exp_scale)
         self.exp_scale = exp_scale
         self.frozen = stats.expon(scale=exp_scale)
 

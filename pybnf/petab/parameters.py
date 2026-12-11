@@ -176,6 +176,10 @@ def free_parameter_from_row(row):
     if lb > ub:
         raise PybnfError(
             f"Parameter '{row.parameter_id}' has lowerBound {lb} > upperBound {ub}.")
+    if lb == ub:
+        raise PybnfError(
+            f"Parameter '{row.parameter_id}' has equal lowerBound and upperBound ({lb}): "
+            "an estimated parameter must span a non-empty interval (use estimate=false to fix a parameter).")
 
     dist = row.prior_distribution
     if dist is None:
@@ -261,6 +265,10 @@ def _resolve_prior(row, lb, ub):
             raise PybnfError(
                 f"Parameter '{row.parameter_id}': uniform prior ({a}, {b}) and "
                 f"bounds [{lb}, {ub}] have an empty intersection.")
+        if p1 == p2:
+            raise PybnfError(
+                f"Parameter '{row.parameter_id}': uniform prior ({a}, {b}) and "
+                f"bounds [{lb}, {ub}] have a zero-width intersection [{p1}, {p2}].")
         return keyword, p1, p2, True, None, None
 
     # The location/scale/shape families (normal / laplace / cauchy: two parameters;

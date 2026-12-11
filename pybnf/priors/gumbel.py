@@ -11,7 +11,7 @@ values; the parameter's :class:`~pybnf.priors.Scale` shows up only in the ``thet
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_finite, require_positive
 
 
 @register_prior_family('gumbel')
@@ -20,6 +20,8 @@ class Gumbel(FrozenPrior):
     field_names = ('location', 'scale')
 
     def __init__(self, loc, scale):
+        require_finite('gumbel', 'location', loc)
+        require_positive('gumbel', 'scale', scale)
         self.loc = loc
         self.scale = scale
         self.frozen = stats.gumbel_r(loc=loc, scale=scale)

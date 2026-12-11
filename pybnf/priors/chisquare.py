@@ -9,7 +9,7 @@ and ignores ``p2`` (the grammar admits a single number for an unbounded-support 
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('chisquare')
@@ -20,6 +20,7 @@ class ChiSquare(FrozenPrior):
     field_names = ('dof',)
 
     def __init__(self, dof):
+        require_positive('chisquare', 'dof', dof)
         self.dof = dof
         self.frozen = stats.chi2(df=dof)
 

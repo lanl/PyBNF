@@ -12,8 +12,9 @@ existing latin-hypercube rescale arithmetic bit-for-bit.
 
 from scipy import stats
 
+from ..printing import PybnfError
 from ..registry import register_prior_family
-from .base import Prior
+from .base import Prior, require_finite
 
 
 @register_prior_family('uniform')
@@ -22,6 +23,16 @@ class Uniform(Prior):
     field_names = ('lower', 'upper')
 
     def __init__(self, lo, hi):
+        require_finite('uniform', 'lower', lo)
+        require_finite('uniform', 'upper', hi)
+        if lo > hi:
+            raise PybnfError(
+                f"uniform prior: lower bound ({lo}) is greater than upper bound ({hi}).")
+        if lo == hi:
+            raise PybnfError(
+                f"uniform prior: lower bound and upper bound cannot be equal ({lo}). "
+                "To fix a parameter at a constant value, set it in the model file or a "
+                "condition rather than declaring a zero-width free parameter.")
         self.lo = lo
         self.hi = hi
         self.frozen = stats.uniform(loc=lo, scale=hi - lo)
@@ -29,6 +40,18 @@ class Uniform(Prior):
     @classmethod
     def build(cls, p1, p2, scale, p3=None):
         """Build from raw ``theta`` bounds, mapped into sampling space ``u``."""
+        if scale.is_log and (p1 <= 0.0 or p2 <= 0.0):
+            raise PybnfError(
+                f"uniform prior on a {scale.name} scale needs strictly positive bounds, "
+                f"got [{p1}, {p2}].")
+        if p1 > p2:
+            raise PybnfError(
+                f"lower bound ({p1}) is greater than upper bound ({p2}).")
+        if p1 == p2:
+            raise PybnfError(
+                f"lower bound and upper bound cannot be equal ({p1}). "
+                "To fix a parameter at a constant value, set it in the model file or a "
+                "condition rather than declaring a zero-width free parameter.")
         return cls(lo=scale.forward(p1), hi=scale.forward(p2))
 
     def logpdf(self, u):

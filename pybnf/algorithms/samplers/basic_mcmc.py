@@ -161,11 +161,14 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
         # Because the P's are so small to start, we express posterior, p_accept, and current_P in ln space
         lnposterior = lnprior + lnlikelihood
 
-        ln_p_accept = min(0., lnposterior - self.ln_current_P[index])
+        # Never let min(0., nan) silently turn a NaN log-posterior into 0.0 (accept probability 1; #808/#828).
+        ln_p_accept = -np.inf if np.isnan(lnposterior) else min(0., lnposterior - self.ln_current_P[index])
 
         # Decide whether to accept move.
         self.attempts += 1
-        if self.chain_rngs[index].random() < np.exp(ln_p_accept*self.betas[index]) or np.isnan(self.ln_current_P[index]):
+        if not np.isnan(lnposterior) and (
+                self.chain_rngs[index].random() < np.exp(ln_p_accept*self.betas[index])
+                or np.isnan(self.ln_current_P[index])):
             # Accept the move, so update our current PSet and P
             self.accepted += 1
             self.current_pset[index] = pset

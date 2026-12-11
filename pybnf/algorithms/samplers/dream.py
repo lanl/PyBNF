@@ -487,9 +487,13 @@ class DreamAlgorithm(BayesianAlgorithm):
 
         lnposterior = lnprior + lnlikelihood
 
-        # Metropolis-Hastings criterion (includes snooker Hastings correction when applicable)
-        ln_p_accept = min(0., lnposterior - self.ln_current_P[index]
-                          + self.gen_log_snooker_correction[index])
+        # Metropolis-Hastings criterion (includes snooker Hastings correction when applicable).
+        # Never let min(0., nan) silently accept a NaN proposal once the chain has a state (#808/#828).
+        if np.isnan(lnposterior) and self.current_pset[index] is not None:
+            ln_p_accept = -np.inf
+        else:
+            ln_p_accept = min(0., lnposterior - self.ln_current_P[index]
+                              + self.gen_log_snooker_correction[index])
         if np.log(self.chain_rngs[index].uniform()) < ln_p_accept:  # accept update based on MH criterion
             self.current_pset[index] = pset
             self.ln_current_P[index] = lnposterior

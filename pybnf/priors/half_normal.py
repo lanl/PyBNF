@@ -16,7 +16,7 @@ a truncated normal.
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('half_normal')
@@ -27,6 +27,7 @@ class HalfNormal(FrozenPrior):
     field_names = ('scale',)
 
     def __init__(self, hn_scale):
+        require_positive('half_normal', 'scale', hn_scale)
         self.hn_scale = hn_scale
         self.frozen = stats.halfnorm(scale=hn_scale)
 
