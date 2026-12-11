@@ -173,9 +173,16 @@ def free_parameter_from_row(row):
 
     lb = -np.inf if row.lower_bound is None else float(row.lower_bound)
     ub = np.inf if row.upper_bound is None else float(row.upper_bound)
+    if np.isnan(lb) or np.isnan(ub):
+        raise PybnfError(
+            f"Parameter '{row.parameter_id}' has NaN lowerBound/upperBound ({lb}, {ub}).")
     if lb > ub:
         raise PybnfError(
             f"Parameter '{row.parameter_id}' has lowerBound {lb} > upperBound {ub}.")
+    if lb == ub:
+        raise PybnfError(
+            f"Parameter '{row.parameter_id}' has equal lowerBound and upperBound ({lb}): "
+            "an estimated parameter must span a non-empty interval (use estimate=false to fix a parameter).")
 
     dist = row.prior_distribution
     if dist is None:
@@ -256,11 +263,18 @@ def _resolve_prior(row, lb, ub):
         # the box, truncated by [lb, ub] -> uniform over the intersection (exact;
         # the base of the log is irrelevant for a uniform-in-log density).
         a, b = _expect_n(row.prior_parameters, 2, dist, row)
+        if np.isnan(a) or np.isnan(b):
+            raise PybnfError(
+                f"Parameter '{row.parameter_id}': uniform prior has NaN parameter ({a}, {b}).")
         p1, p2 = max(a, lb), min(b, ub)
         if p1 > p2:
             raise PybnfError(
                 f"Parameter '{row.parameter_id}': uniform prior ({a}, {b}) and "
                 f"bounds [{lb}, {ub}] have an empty intersection.")
+        if p1 == p2:
+            raise PybnfError(
+                f"Parameter '{row.parameter_id}': uniform prior ({a}, {b}) and "
+                f"bounds [{lb}, {ub}] have a zero-width intersection [{p1}, {p2}].")
         return keyword, p1, p2, True, None, None
 
     # The location/scale/shape families (normal / laplace / cauchy: two parameters;

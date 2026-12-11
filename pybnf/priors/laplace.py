@@ -14,7 +14,7 @@ prior density and sampling -- with no other change anywhere in the codebase.
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_finite, require_positive
 
 
 @register_prior_family('laplace')
@@ -23,6 +23,8 @@ class Laplace(FrozenPrior):
     field_names = ('location', 'scale')
 
     def __init__(self, loc, b):
+        require_finite('laplace', 'location', loc)
+        require_positive('laplace', 'scale', b)
         # b is the Laplace scale (diversity) parameter, i.e. scipy's `scale`.
         self.loc = loc
         self.b = b

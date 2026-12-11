@@ -191,11 +191,11 @@ def _build_mutant_param_set(param_set, mut, engine_model=None):
     mut_param_list = [
         FreeParameter(
             pname,
-            'uniform_var',
-            -np.inf,
-            np.inf,
+            'var',
+            params[pname],
+            None,
             value=params[pname],
-            bounded=True,
+            bounded=False,
         )
         for pname in params
     ]

@@ -9,7 +9,7 @@ is a single ``(scale)`` -> ``scipy.stats.rayleigh(scale=scale)`` (verified again
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('rayleigh')
@@ -20,6 +20,7 @@ class Rayleigh(FrozenPrior):
     field_names = ('scale',)
 
     def __init__(self, ray_scale):
+        require_positive('rayleigh', 'scale', ray_scale)
         self.ray_scale = ray_scale
         self.frozen = stats.rayleigh(scale=ray_scale)
 

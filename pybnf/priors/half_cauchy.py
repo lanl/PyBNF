@@ -14,7 +14,7 @@ exposed as a named, self-normalizing keyword.
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('half_cauchy')
@@ -25,6 +25,7 @@ class HalfCauchy(FrozenPrior):
     field_names = ('scale',)
 
     def __init__(self, hc_scale):
+        require_positive('half_cauchy', 'scale', hc_scale)
         self.hc_scale = hc_scale
         self.frozen = stats.halfcauchy(scale=hc_scale)
 

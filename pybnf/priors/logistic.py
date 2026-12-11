@@ -11,7 +11,7 @@ transform them and the parameter's :class:`~pybnf.priors.Scale` enters only thro
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_finite, require_positive
 
 
 @register_prior_family('logistic')
@@ -20,6 +20,8 @@ class Logistic(FrozenPrior):
     field_names = ('location', 'scale')
 
     def __init__(self, loc, scale):
+        require_finite('logistic', 'location', loc)
+        require_positive('logistic', 'scale', scale)
         self.loc = loc
         self.scale = scale
         self.frozen = stats.logistic(loc=loc, scale=scale)

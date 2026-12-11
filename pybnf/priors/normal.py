@@ -11,7 +11,7 @@ applies around this family).
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_finite, require_positive
 
 
 @register_prior_family('normal')
@@ -20,6 +20,8 @@ class Normal(FrozenPrior):
     field_names = ('mean', 'sd')
 
     def __init__(self, loc, sigma):
+        require_finite('normal', 'mean', loc)
+        require_positive('normal', 'sd', sigma)
         self.loc = loc
         self.sigma = sigma
         self.frozen = stats.norm(loc=loc, scale=sigma)

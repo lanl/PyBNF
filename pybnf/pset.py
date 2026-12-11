@@ -1453,7 +1453,7 @@ class BNGLModel(Model):
                     f"'{mi.operation}'; the BNGL-emit path cannot resolve its nominal. Use an "
                     f"absolute '=' value, or declare '{mi.name}' as a free parameter.")
             params[mi.name] = mi.mutate(base, param_values)
-        mut_param_list = [FreeParameter(pname, 'uniform_var', -np.inf, np.inf, value=params[pname], bounded=True)
+        mut_param_list = [FreeParameter(pname, 'var', params[pname], None, value=params[pname], bounded=False)
                           for pname in params]
         mut_pset = PSet(mut_param_list)
         mut_model = self.copy_with_param_set(mut_pset)
@@ -3146,7 +3146,12 @@ class FreeParameter:
         # The prior (distribution family in sampling space u) and the scale
         # (theta<->u transform) are resolved from the legacy *_var keyword via the
         # registry-derived map -- a behavior-preserving split (ADR-0010, M2.3).
-        self._prior, self._scale = build_prior(type, p1, p2, p3)
+        try:
+            self._prior, self._scale = build_prior(type, p1, p2, p3)
+        except PybnfError as exc:
+            raise PybnfError(
+                f"Parameter '{self.name}': {exc.log_message}",
+                f"Parameter '{self.name}': {exc.message}") from None
 
         if self._prior.has_bounded_support:
             # Uniform: the bounds are p1/p2 in theta; the reflecting box is gated by
@@ -3259,6 +3264,13 @@ class FreeParameter:
 
         if self.lower_bound > self.upper_bound:
             raise PybnfError(f"Parameter {self.name} has a lower bound that is greater than its upper bound")
+        if self.lower_bound == self.upper_bound:
+            raise PybnfError(
+                f"Parameter {self.name} has equal lower and upper bounds ({self.lower_bound})",
+                f"Parameter '{self.name}' has equal lower and upper bounds ({self.lower_bound}). "
+                "A free parameter must span a non-empty interval; to fix a parameter at a "
+                "constant value, set it in the model file or a condition rather than declaring "
+                "a zero-width free parameter.")
         if self.initialization_distribution == INITIALIZATION_BOUNDS:
             self._initialization_bounds_u()
 

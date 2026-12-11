@@ -11,7 +11,7 @@ other positive families it floors at 0 (``support_lo_u``), so a one-sided trunca
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('inv_gamma')
@@ -21,6 +21,8 @@ class InvGamma(FrozenPrior):
     field_names = ('shape', 'scale')
 
     def __init__(self, shape, ig_scale):
+        require_positive('inv_gamma', 'shape', shape)
+        require_positive('inv_gamma', 'scale', ig_scale)
         self.shape = shape
         self.ig_scale = ig_scale
         self.frozen = stats.invgamma(a=shape, scale=ig_scale)

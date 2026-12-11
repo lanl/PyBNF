@@ -11,7 +11,7 @@ Algorithm.
 
 from .base import BayesianAlgorithm, MCMCFamilyConfig
 from ...pset import PSet
-from ...printing import print0, print1, print2
+from ...printing import print0, print1, print2, PybnfError
 from ...registry import register_fit_type
 
 from typing import Any
@@ -161,11 +161,26 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
         # Because the P's are so small to start, we express posterior, p_accept, and current_P in ln space
         lnposterior = lnprior + lnlikelihood
 
-        ln_p_accept = min(0., lnposterior - self.ln_current_P[index])
+        # Never let min(0., nan) silently turn a NaN log-posterior (or -inf - -inf) into
+        # accept probability 1 (#808/#828).
+        if self.current_pset[index] is None:
+            if np.isnan(lnposterior):
+                raise PybnfError(
+                    "Initial MCMC evaluation produced a NaN log-posterior; cannot initialize chain.",
+                    "The initial MCMC evaluation produced a NaN log-posterior (check your prior "
+                    "parameters, bounds, and objective function).")
+            accept = True
+        else:
+            diff = lnposterior - self.ln_current_P[index]
+            if np.isnan(lnposterior) or np.isnan(diff):
+                ln_p_accept = -np.inf
+            else:
+                ln_p_accept = min(0., diff)
+            accept = self.chain_rngs[index].random() < np.exp(ln_p_accept * self.betas[index])
 
         # Decide whether to accept move.
         self.attempts += 1
-        if self.chain_rngs[index].random() < np.exp(ln_p_accept*self.betas[index]) or np.isnan(self.ln_current_P[index]):
+        if accept:
             # Accept the move, so update our current PSet and P
             self.accepted += 1
             self.current_pset[index] = pset
@@ -362,8 +377,13 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
                 ind_hi = self.betas_per_group * group + i
                 other_group = permutation[group]
                 ind_lo = self.betas_per_group * other_group + i + 1
-                # Consider exchanging index ind_hi (higher T) with ind_lo (lower T)
-                ln_p_exchange = min(0., -(self.betas[ind_lo]-self.betas[ind_hi]) * (self.ln_current_P[ind_lo]-self.ln_current_P[ind_hi]))
+                # Consider exchanging index ind_hi (higher T) with ind_lo (lower T).
+                # Guard against NaN log-posteriors (or -inf - -inf) so min(0., nan) cannot force a swap.
+                diff_p = self.ln_current_P[ind_lo] - self.ln_current_P[ind_hi]
+                if np.isnan(diff_p):
+                    ln_p_exchange = -np.inf
+                else:
+                    ln_p_exchange = min(0., -(self.betas[ind_lo]-self.betas[ind_hi]) * diff_p)
                 # Scratch work: Should there be a - sign in front? You want to always accept if moving the better answer
                 # to the lower temperature. ind_lo has lower T so higher beta, so the first term is positive. The second
                 # term is positive if ind_lo is better. But you want a positive final answer when ind_hi, currently at

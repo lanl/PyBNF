@@ -11,7 +11,7 @@ the ``theta <-> u`` mapping the owning ``FreeParameter`` applies.
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('gamma')
@@ -21,6 +21,8 @@ class Gamma(FrozenPrior):
     field_names = ('shape', 'scale')
 
     def __init__(self, shape, gamma_scale):
+        require_positive('gamma', 'shape', shape)
+        require_positive('gamma', 'scale', gamma_scale)
         # a = shape, scale = scale (scipy's gamma is shape-scale; PEtab matches).
         self.shape = shape
         self.gamma_scale = gamma_scale

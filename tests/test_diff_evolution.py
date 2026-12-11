@@ -1509,13 +1509,13 @@ class TestDuplicateCandidates:
             assert de.fitnesses == [[10.0, 11.0, 12.0]], f'order {order}'
 
     def test_a_box_pinned_to_a_point_does_not_collapse_the_population(self, tmp_path):
-        """``uniform_var = x 5 5`` is accepted today (#808) and pins the parameter, so with
-        every parameter pinned every draw is the same point. The population used to collapse
-        to a single map entry -- three slots, one entry, the first result credited to slot 2
-        and the second ending the run. It is still a fit with nothing to search, but every
-        member is scored into its own slot."""
-        de = self._de(tmp_path, population_size=3, box=(5, 5))
-        starts = de.start_run()
+        """Every member drawn to the exact same point (zero-width ``uniform_var = x 5 5`` is now
+        refused at load by #808, so stage all-coincident draws directly). The population used to
+        collapse to a single map entry -- three slots, one entry, the first result credited to
+        slot 2 and the second ending the run. Every member is still scored into its own slot."""
+        de = self._de(tmp_path, population_size=3)
+        starts = self._collide_starts(de, {0, 1, 2})
+        assert starts[0] == starts[1] == starts[2]
         assert len(de.island_map) == 3
         self._feed(de, starts, [0, 1, 2], [10.0, 11.0, 12.0])
         assert de.fitnesses == [[10.0, 11.0, 12.0]]

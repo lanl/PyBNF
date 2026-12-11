@@ -22,7 +22,7 @@ resolves).
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_finite, require_positive
 
 
 @register_prior_family('student_t')
@@ -32,6 +32,9 @@ class StudentT(FrozenPrior):
     field_names = ('df', 'location', 'scale')
 
     def __init__(self, df, loc, t_scale):
+        require_positive('student_t', 'df', df)
+        require_finite('student_t', 'location', loc)
+        require_positive('student_t', 'scale', t_scale)
         self.df = df
         self.loc = loc
         self.t_scale = t_scale

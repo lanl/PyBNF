@@ -465,14 +465,14 @@ class TestParticleSwarmDuplicatePositions:
         assert [b[1] for b in ps.bests] == [10.0, 11.0, 12.0, 13.0]
 
     def test_every_particle_of_a_pinned_box_gets_its_own_result(self, tmp_path):
-        """The one declaration that makes the collision certain rather than unlikely:
-        ``uniform_var = x 5 5`` is accepted (see #808) and pins the parameter, so with
-        every parameter pinned every draw is the same point. The swarm used to collapse
-        onto one particle for the whole run -- four particles, one map entry, all four
-        results credited to particle 3, bests [inf, inf, inf, 10.0]. It is still a fit
-        with nothing to search, but no particle is lost and no result is misfiled."""
-        ps = self._pso(tmp_path, lo=5, hi=5)
-        starts = ps.start_run()
+        """Every particle drawn to the exact same point (zero-width ``uniform_var = x 5 5`` is
+        now refused at load by #808, so stage all-coincident draws directly). The swarm used to
+        collapse onto one particle for the whole run -- four particles, one map entry, all four
+        results credited to particle 3, bests [inf, inf, inf, 10.0]. No particle is lost and no
+        result is misfiled."""
+        ps = self._pso(tmp_path)
+        starts = self._collide_starts(ps, {0, 1, 2, 3})
+        assert starts[0] == starts[1] == starts[2] == starts[3]
         assert len(ps.particle_of_name) == 4
         self._feed(ps, starts, [0, 1, 2, 3], [10.0, 11.0, 12.0, 13.0])
         assert [b[1] for b in ps.bests] == [10.0, 11.0, 12.0, 13.0]

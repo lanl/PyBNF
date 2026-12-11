@@ -103,6 +103,8 @@ def free_parameter_from_record(pid, raw_fields, initialization_distribution):
             raise PybnfError(f"Parameter '{pid}': declares no prior, no bounds, and no "
                              f"initial_value -- nothing to fit. Give it a 'prior:', a "
                              f"'lower:'/'upper:' box, or an 'initial_value:'.")
+        if not np.isfinite(initial_value):
+            raise PybnfError(f"Parameter '{pid}': initial_value must be finite, got {initial_value}.")
         if is_log_scale and initial_value <= 0.0:
             raise PybnfError(f"Parameter '{pid}': a {pscale} start point needs "
                              f"initial_value > 0, got {initial_value}.")

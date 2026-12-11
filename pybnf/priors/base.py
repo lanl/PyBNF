@@ -20,6 +20,20 @@ import numpy as np
 from ..printing import PybnfError
 
 
+def require_finite(family, field, value):
+    """Refuse a non-finite distribution parameter at construction (#828)."""
+    if not np.isfinite(value):
+        raise PybnfError(
+            f"{family} prior: '{field}' must be finite, got {value}.")
+
+
+def require_positive(family, field, value):
+    """Refuse a zero, negative, or non-finite scale/shape parameter at construction (#828)."""
+    if not (np.isfinite(value) and value > 0.0):
+        raise PybnfError(
+            f"{family} prior: '{field}' must be strictly positive (> 0), got {value}.")
+
+
 class Prior(ABC):
     """A distribution family operating in the sampling space ``u``.
 

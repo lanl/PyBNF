@@ -11,7 +11,7 @@ bell-shaped, light-tailed forms (``shape > 1``). Its config values are ``(shape,
 from scipy import stats
 
 from ..registry import register_prior_family
-from .base import FrozenPrior
+from .base import FrozenPrior, require_positive
 
 
 @register_prior_family('weibull')
@@ -21,6 +21,8 @@ class Weibull(FrozenPrior):
     field_names = ('shape', 'scale')
 
     def __init__(self, shape, wb_scale):
+        require_positive('weibull', 'shape', shape)
+        require_positive('weibull', 'scale', wb_scale)
         self.shape = shape
         self.wb_scale = wb_scale
         self.frozen = stats.weibull_min(c=shape, scale=wb_scale)
