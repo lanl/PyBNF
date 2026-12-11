@@ -1066,8 +1066,9 @@ A **half-bounded** declaration — one side written and the other left open, as
 ``lower: 1e-12, upper: inf`` — *is* accepted: the search is confined to the half-line, and only
 the search width has no box to come from — that comes from the prior instead. See
 :ref:`Half-bounded boxes <half-bounded-search>`.
-A side written at the family's own support, such as ``lower: 0`` on a gamma, is not a wall:
-``lower: 0, upper: inf`` there is the prior with no box, and is refused.
+A side written at the family's own support, such as ``lower: 0`` on a gamma, is the support
+wall, not a truncation: ``lower: 0, upper: inf`` there is the prior with no box, and is
+refused. (A beta's support is itself finite, so ``lower: 0, upper: 1`` on a beta is a box.)
 
 The rule is about what each parameter *is*, not how it is spelled: a ``parameter:`` record with
 no ``prior:`` and no ``lower:``/``upper:`` is a start point exactly as ``var`` is, and is accepted

@@ -14,6 +14,9 @@ Expected values come from:
 
 * **each family's support, typed by hand** (``[0, inf)`` for the positive families,
   ``[0, 1]`` for beta, the whole line for normal), and the bounds written in each test;
+* **the ADR-0047 amendment's rule** for which declared bounds truncate: a bound strictly
+  inside the support does; one at or beyond it does not, except on a family whose support is
+  a finite interval (beta), where a declared bound closes the finite box it states;
 * **scipy.stats densities** built from the same numbers, for the truncated density
   ``pdf(x) / (cdf(hi) - cdf(lo))`` where a wall does lie inside the support.
 
@@ -31,8 +34,9 @@ from pybnf.pset import FreeParameter
 
 INF = math.inf
 
-# family base, p1, p2, the family's support in theta (typed by hand), and the same prior in
-# scipy, from the parametrization each family's module documents.
+# The families whose support is the half-line [0, inf): family base, p1, p2, the support in
+# theta (typed by hand), and the same prior in scipy, from the parametrization each family's
+# module documents. Beta, whose support is the finite interval [0, 1], is tested on its own.
 _POSITIVE = [
     ('gamma', 2.0, 1.0, (0.0, INF), stats.gamma(2.0, scale=1.0)),
     ('exponential', 1.5, None, (0.0, INF), stats.expon(scale=1.5)),
@@ -42,7 +46,6 @@ _POSITIVE = [
     ('inv_gamma', 3.0, 1.0, (0.0, INF), stats.invgamma(3.0, scale=1.0)),
     ('half_normal', 1.0, None, (0.0, INF), stats.halfnorm(scale=1.0)),
     ('half_cauchy', 1.0, None, (0.0, INF), stats.halfcauchy(scale=1.0)),
-    ('beta', 2.0, 3.0, (0.0, 1.0), stats.beta(2.0, 3.0)),
 ]
 _IDS = [case[0] for case in _POSITIVE]
 # The families the PEtab exporter carries (ADR-0038); the others have no PEtab prior.
@@ -90,8 +93,8 @@ def test_lower_bound_below_the_floor_truncates_nothing(base, p1, p2, support, di
 
 @pytest.mark.parametrize('base, p1, p2, support, dist', _POSITIVE, ids=_IDS)
 def test_log_scale_floor_truncates_nothing(base, p1, p2, support, dist):
-    # On a log10 scale the u-floor 0 is theta = 10**0 = 1 (and beta's u-ceiling 1 is
-    # theta = 10), the floor the record's graded rule measures a written 'lower' against.
+    # On a log10 scale the u-floor 0 is theta = 10**0 = 1, the floor the record's graded rule
+    # measures a written 'lower' against.
     lo, hi = 10.0 ** support[0], 10.0 ** support[1]
     fp = FreeParameter('k', f'log{base}_var', p1, p2, lb=lo, ub=hi)
     assert not fp.has_bounded_support and not fp.has_bounded_initialization
@@ -203,3 +206,78 @@ def test_a_wall_inside_the_support_survives_export_and_import(base):
     assert fp.has_bounded_support and back.has_bounded_support
     assert (back.trunc_lb, back.trunc_ub) == (0.0, 2.0)
     assert Configuration._declaration_kind(back) == Configuration._declaration_kind(fp) == 'box'
+
+
+# --------------------------------------------------------------------------- #
+# Beta: a finite support, so a declared bound closes the finite box it states
+# --------------------------------------------------------------------------- #
+_BETA = stats.beta(2.0, 3.0)
+
+
+@pytest.mark.parametrize('lb, ub', [(0.0, 1.0), (-5.0, 5.0)], ids=['at_support', 'beyond'])
+def test_beta_with_declared_bounds_is_the_finite_box(lb, ub):
+    fp = FreeParameter('k', 'beta_var', 2.0, 3.0, lb=lb, ub=ub)
+    assert fp.has_bounded_support and fp.has_bounded_initialization
+    assert not fp.declared_bounds_cut_nothing
+    assert (fp.bounded, fp.lower_bound, fp.upper_bound) == (True, 0.0, 1.0)
+    for x in _points(_BETA, (0.0, 1.0)):
+        # The box is the whole support, so the retained mass is 1 and the density is scipy's.
+        assert math.exp(fp.prior_logpdf(x)) == pytest.approx(_BETA.pdf(x), rel=1e-12)
+
+
+def test_beta_with_no_bounds_is_still_not_a_box():
+    # Unchanged by #1090: the omit-both beta is walled at [0, 1] but is not a box.
+    fp = FreeParameter('k', 'beta_var', 2.0, 3.0)
+    assert not fp.has_bounded_support and not fp.declared_bounds_cut_nothing
+    assert (fp.bounded, fp.lower_bound, fp.upper_bound) == (True, 0.0, 1.0)
+
+
+def test_log_beta_with_declared_bounds_is_the_finite_box():
+    # u-support [0, 1] is theta [10**0, 10**1] = [1, 10].
+    fp = FreeParameter('k', 'logbeta_var', 2.0, 3.0, lb=1.0, ub=10.0)
+    assert fp.has_bounded_support and (fp.lower_bound, fp.upper_bound) == (1.0, 10.0)
+
+
+@pytest.mark.parametrize('fit_type', _BOX_OPTIMIZERS)
+def test_box_optimizer_accepts_a_beta_record_at_its_support(fit_type):
+    fp = _record({'prior': 'beta', 'alpha': '2', 'beta': '3', 'lower': '0', 'upper': '1'})
+    object.__new__(Configuration)._check_variable_keyword_combination(fit_type, [fp])
+
+
+# --------------------------------------------------------------------------- #
+# The other refusals that meet support bounds say what the record declared
+# --------------------------------------------------------------------------- #
+def _profile_refusal(fp):
+    from pybnf.algorithms.optimizers.profile_likelihood import ProfileLikelihoodAlgorithm as ProfileLikelihood
+    alg = object.__new__(ProfileLikelihood)
+    alg.variables = [fp]
+    with pytest.raises(PybnfError, match='profile_likelihood needs a bounded box') as exc:
+        alg._require_bounded_parameters()
+    return exc.value.message
+
+
+def test_profile_likelihood_refusal_says_support_bounds_truncate_nothing():
+    message = _profile_refusal(_record({**_GAMMA, 'lower': '0', 'upper': 'inf'}))
+    assert "Parameter(s) k declare 'lower:'/'upper:' at or beyond the prior's own support" \
+        in message
+
+
+def test_profile_likelihood_refusal_has_no_note_without_declared_bounds():
+    assert 'truncates nothing' not in _profile_refusal(_record(dict(_GAMMA)))
+
+
+def test_profile_likelihood_takes_a_wall_inside_the_support():
+    from pybnf.algorithms.optimizers.profile_likelihood import ProfileLikelihoodAlgorithm as ProfileLikelihood
+    alg = object.__new__(ProfileLikelihood)
+    alg.variables = [_record({**_GAMMA, 'lower': '0', 'upper': '3'})]
+    alg._require_bounded_parameters()
+
+
+def test_initialization_bounds_refusal_describes_the_declared_bounds():
+    # The record declared bounds, so the refusal describes them in its own numbers, rather
+    # than saying it declares none. The half-line [0, inf) has no width to draw over.
+    with pytest.raises(PybnfError) as exc:
+        FreeParameter('k', 'gamma_var', 2.0, 1.0, lb=0.0, ub=INF,
+                      initialization_distribution='bounds')
+    assert 'its bounds are lower 0.0, upper inf -- open above' in exc.value.message
+    assert 'declares no bounds' not in exc.value.message

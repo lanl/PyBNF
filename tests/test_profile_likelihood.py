@@ -148,7 +148,10 @@ def test_the_refusal_of_an_unbounded_parameter_names_it():
     from pybnf.printing import PybnfError
 
     def _var(name, bounded):
-        return types.SimpleNamespace(name=name, has_bounded_support=bounded)
+        # declared_bounds_cut_nothing: the refusal also reads it, to explain bounds written at
+        # a prior's own support (#1090); these stand-ins declare no bounds.
+        return types.SimpleNamespace(name=name, has_bounded_support=bounded,
+                                     declared_bounds_cut_nothing=False)
 
     stub = types.SimpleNamespace(variables=[_var('k', True), _var('S0', False)])
     with pytest.raises(PybnfError) as exc:

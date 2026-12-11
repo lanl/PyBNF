@@ -12,7 +12,7 @@ from . import edition
 from pydantic import ValidationError
 
 from .pset import BNGLModel, ModelError, SbmlModel, SbmlModelNoTimeout, FreeParameter, TimeCourse, ParamScan, \
-    Mutation, MutationSet, OutOfBoundsException
+    Mutation, MutationSet, OutOfBoundsException, support_bounds_note
 from .bngsim_sbml_model import (
     BNGSIM_HAS_PER_SPECIES_ATOL,
     BNGSIM_HAS_SBML,
@@ -4836,14 +4836,8 @@ class Configuration:
             # A record whose 'lower:'/'upper:' lie at the prior's own support truncates
             # nothing (ADR-0047, #1090). The advice below is to add a box, so say why the
             # bounds such a record already declares do not make one.
-            at_support = sorted(v.name for v in variables if v.name in unbounded and
-                                (v.trunc_lb is not None or v.trunc_ub is not None))
-            support_note = (
-                f"\nParameter(s) {', '.join(at_support)} declare 'lower:'/'upper:' at or "
-                f"beyond the prior's own support (for example 'lower: 0, upper: inf' on a "
-                f"gamma prior), which truncates nothing: that is the untruncated prior. A box "
-                f"needs at least one wall inside the support, such as a finite 'upper:'."
-                if at_support else '')
+            support_note = support_bounds_note(v for v in variables if v.name in unbounded)
+            support_note = f'\n{support_note}' if support_note else ''
             raise PybnfError(
                 'Box-mode optimizer requires a bounded prior',
                 f"job_type = {fit_type} runs a global box search when given priors, which "

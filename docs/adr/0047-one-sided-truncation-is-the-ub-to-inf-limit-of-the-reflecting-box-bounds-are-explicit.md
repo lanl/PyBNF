@@ -266,13 +266,27 @@ began from a different population.
 
 A side now truncates only where its bound lies strictly inside the support: `lo_u >
 support_lo_u` or `hi_u < support_hi_u`. For the doubly-unbounded families that is the same
-test as before, since every finite bound is inside their support. For the positive families
-and `beta`, a bound at the support's endpoint, or beyond it on the paths that skip the graded
-rule, builds the untruncated prior; the same holds on a log scale, where the floor is `theta =
-1`. The declared numbers stay in `trunc_lb` / `trunc_ub`, so the exporter still writes them.
-ADR-0118's consequence that a half-bounded truncation counts as a box is unchanged; a bound at
-the support is not one. The start-point optimizers' refusal now says, for a parameter whose
-declared bounds lie at the support, that those bounds truncate nothing.
+test as before, since every finite bound is inside their support. For the families whose
+support is the half-line `[0, inf)` (`gamma`, `exponential`, `chisquare`, `rayleigh`,
+`weibull`, `inv_gamma`, `half_normal`, `half_cauchy`), a bound at the support's endpoint, or
+beyond it on the paths that skip the graded rule, builds the untruncated prior; the same holds
+on a log scale, where the floor is `theta = 1`. The declared numbers stay in `trunc_lb` /
+`trunc_ub`, so the exporter still writes them. ADR-0118's consequence that a half-bounded
+truncation counts as a box is unchanged; a bound at the support is not one.
+
+`beta` is the exception. Its support is the finite interval `[0, 1]`, so `lower: 0, upper: 1`
+states a finite box, and a finite box is what the start-point optimizers and
+`profile_likelihood` need. Reading it as no truncation would leave a `beta` no way into them
+short of a wall such as `1e-300`, and no PEtab round trip is at stake, since PyBNF does not
+export a `beta` prior. So on a family whose support is finite, any declared finite bound
+still truncates, as before; the omit-both `beta` stays as it was, walled at `[0, 1]` and not a
+box.
+
+Three refusals meet the half-line case. The start-point optimizers and `profile_likelihood`
+refuse a parameter with no box, as they always refused the omit-both spelling, and each now
+says, for a parameter whose declared bounds lie at the support, that those bounds truncate
+nothing (`pset.support_bounds_note`). `initialization_distribution = bounds` refuses it too,
+and describes the bounds the record wrote rather than saying it declares none.
 
 ## Considered Options
 
