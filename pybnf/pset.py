@@ -3106,7 +3106,10 @@ class FreeParameter:
          truncated to a two-sided reflecting box (ADR-0020, issue #411); an infinite
          bound on one side (or ``None``) gives a half-bounded box -- a single
          reflecting wall, the ``ub->inf`` limit of the fold (ADR-0047, issue #432).
-         Both sides infinite/``None`` is the untruncated prior. Distinct from ``p1``,
+         Both sides infinite/``None`` is the untruncated prior. A bound at or beyond the
+         family's own support (``0`` below a gamma) truncates nothing either: it is the
+         support wall, so ``lb=0, ub=inf`` on a gamma builds the untruncated prior (#1090).
+         Distinct from ``p1``,
          which is the family's location/scale, not a bound. Ignored for the Uniform
          families, whose bounds are ``p1``/``p2``.
         :param ub: Optional upper truncation bound (in theta); see ``lb``.
@@ -3172,9 +3175,6 @@ class FreeParameter:
                 raise PybnfError(
                     f"Parameter {self.name}: truncation bounds must be increasing in "
                     f"sampling space, got theta [{lo_theta}, {hi_theta}].")
-            # Whether the *user* asked for a truncation -- recorded before the support is
-            # folded in below, because the two do different things (see the branch).
-            truncated = np.isfinite(lo_u) or np.isfinite(hi_u)
             # The family's own support is a wall in its own right (#711). The positive
             # families (gamma/exponential/chisquare/rayleigh/weibull/inv_gamma/half_normal/
             # half_cauchy) are open below at u = 0 and beta is closed at both ends of
@@ -3193,6 +3193,17 @@ class FreeParameter:
             # no bound at all and takes its floor from the support. See ADR-0047, whose
             # amendment records why this is a fix rather than a new rule.
             supp_lo_u, supp_hi_u = self._prior.support()
+            # Whether the declared bounds truncate anything -- decided before the support
+            # is folded in below, because the two do different things (see the branch). A
+            # side truncates only where its bound lies strictly inside the support. A bound
+            # at the support's endpoint, or beyond it, cuts no mass: it is the support wall
+            # and nothing more. ADR-0047 makes `lower: 0, upper: inf` on a gamma the
+            # explicit spelling of the untruncated prior, equivalent to omitting both
+            # bounds. Testing the bounds for finiteness instead made that spelling a
+            # TruncatedPrior, which the start-point optimizers take as a box, while the
+            # omit-both declaration stayed unbounded; PEtab writes both as 0/inf, so an
+            # export and import turned the one into the other (#1090).
+            truncated = lo_u > supp_lo_u or hi_u < supp_hi_u
             # Only the binding side is re-derived: the declared side stays the user's own
             # number in theta, because 10 ** log10(20) is above 20, so round-tripping a
             # wall through u would move it out of the box the user wrote (#753, #750).

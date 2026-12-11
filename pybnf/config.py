@@ -4833,13 +4833,24 @@ class Configuration:
                 f"'start_point = <parameter> <value>'.")
         if unbounded:
             unbounded_names = ', '.join(unbounded)
+            # A record whose 'lower:'/'upper:' lie at the prior's own support truncates
+            # nothing (ADR-0047, #1090). The advice below is to add a box, so say why the
+            # bounds such a record already declares do not make one.
+            at_support = sorted(v.name for v in variables if v.name in unbounded and
+                                (v.trunc_lb is not None or v.trunc_ub is not None))
+            support_note = (
+                f"\nParameter(s) {', '.join(at_support)} declare 'lower:'/'upper:' at or "
+                f"beyond the prior's own support (for example 'lower: 0, upper: inf' on a "
+                f"gamma prior), which truncates nothing: that is the untruncated prior. A box "
+                f"needs at least one wall inside the support, such as a finite 'upper:'."
+                if at_support else '')
             raise PybnfError(
                 'Box-mode optimizer requires a bounded prior',
                 f"job_type = {fit_type} runs a global box search when given priors, which "
                 f"needs a bounded box, but parameter(s) {unbounded_names} have an unbounded "
                 f"prior.\nUse uniform_var / loguniform_var for box mode, add a "
                 f"'lower:'/'upper:' box to the parameter's record to truncate the prior, or "
-                f"use var / logvar for a single-point start.")
+                f"use var / logvar for a single-point start.{support_note}")
 
     def _check_variable_correspondence(self):
         """Verify the config's free parameters and the models' parameters line up.
