@@ -257,6 +257,7 @@ def test_petab_write_conf_omits_max_iterations_only_for_hmc(tmp_path):
         assert ('max_iterations' in text) is expect_max_iter
 
 
+@pytest.mark.petab
 def test_shipped_notebook_03_posterior_exploration_hmc_conf_passes_fresh_run(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     nb_path = Path(__file__).resolve().parent.parent / 'examples' / 'notebooks' / '03_posterior_exploration.ipynb'
@@ -411,6 +412,7 @@ def test_closed_stdin_raises_pybnf_error_not_value_error(tmp_path, monkeypatch):
 # #1073: notebook helper run_fit refine & bootstrap
 # =============================================================================
 
+@pytest.mark.bngsim_sbml
 def test_notebook_run_fit_gradient_refine_recovers_analytic_ode_rate(tmp_path):
     """Independent analytic oracle: A(t) = 10 * exp(-0.5 * t) -> TRF refine recovers k1 = 0.5."""
     nb = _import_notebook_helper()
