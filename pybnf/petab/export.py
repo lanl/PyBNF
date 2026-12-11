@@ -810,8 +810,14 @@ def _equil_t_end(name, fields, preequilibrate):
     infinite one is no duration at all -- each is refused with the experiment named. Without
     ``preequilibrate:`` the fitter never reads the field, so neither does the export."""
     raw = fields.get('equil_t_end')
-    if raw is None or preequilibrate is None:
+    if raw is None:
         return None
+    if preequilibrate is None:
+        raise PybnfError(
+            f"Experiment '{name}' sets 'equil_t_end: {raw}' without 'preequilibrate:'",
+            f"Experiment '{name}' sets 'equil_t_end: {raw}', which is the duration of a "
+            "pre-equilibration phase, but has no 'preequilibrate:' condition. Add "
+            "'preequilibrate: <condition>' or remove 'equil_t_end:'.")
     t = float(raw)
     if not (math.isfinite(t) and t > 0):
         raise PybnfError(

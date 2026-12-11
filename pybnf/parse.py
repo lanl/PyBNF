@@ -926,6 +926,13 @@ def ploop(ls):  # parse loop
             if l[0] == 'model':
                 key = l[1]
                 values = l[2:]
+                if key in d:
+                    raise PybnfError(
+                        f"Config key 'model' specifies '{key}' multiple times",
+                        f"Model file '{key}' is listed on more than one 'model' line. "
+                        f"Put all data files for '{key}' on a single line: "
+                        f"'model = {key} : file1.exp, file2.exp' (or use edition = 2 "
+                        f"'model:' + 'experiment:' declarations).")
                 d[key] = values  # individual data files remain in list
                 models.add(key)
                 exp_data.update(values)
@@ -998,6 +1005,15 @@ def ploop(ls):  # parse loop
                     perts = []
                 else:
                     perts = [tuple(op) for op in raw_perts]
+                    seen_targets = set()
+                    for var, _op, _val in perts:
+                        if var in seen_targets:
+                            raise PybnfError(
+                                f"Condition '{name}' sets target '{var}' more than once",
+                                f"Condition '{name}' lists target '{var}' more than once in "
+                                f"'perturbations:'. Each target may appear at most once per "
+                                f"condition; combine or remove the duplicate perturbation.")
+                        seen_targets.add(var)
                 model_ref = l[2][0] if len(l) == 4 else None
                 cond_key = ('condition', name)
                 if cond_key in d:
