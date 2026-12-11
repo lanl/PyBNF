@@ -488,12 +488,12 @@ class DreamAlgorithm(BayesianAlgorithm):
         lnposterior = lnprior + lnlikelihood
 
         # Metropolis-Hastings criterion (includes snooker Hastings correction when applicable).
-        # Never let min(0., nan) silently accept a NaN proposal once the chain has a state (#808/#828).
-        if np.isnan(lnposterior) and self.current_pset[index] is not None:
+        # Never let min(0., nan) silently accept a NaN proposal or (-inf) - (-inf) once initialized (#808/#828).
+        diff = lnposterior - self.ln_current_P[index] + self.gen_log_snooker_correction[index]
+        if self.current_pset[index] is not None and (np.isnan(lnposterior) or np.isnan(diff)):
             ln_p_accept = -np.inf
         else:
-            ln_p_accept = min(0., lnposterior - self.ln_current_P[index]
-                              + self.gen_log_snooker_correction[index])
+            ln_p_accept = min(0., diff)
         if np.log(self.chain_rngs[index].uniform()) < ln_p_accept:  # accept update based on MH criterion
             self.current_pset[index] = pset
             self.ln_current_P[index] = lnposterior
@@ -764,7 +764,8 @@ class DreamAlgorithm(BayesianAlgorithm):
             # Every in-bounds candidate has zero posterior mass -> reject generation.
             self._record_generation_rejection(index)
             return self._run_barrier(index, self._build_generation_multitry)
-        probs = np.exp(logws - logsumexp(logws))
+        safe_logws = np.where(np.isfinite(logws), logws, -np.inf)
+        probs = np.exp(safe_logws - logsumexp(safe_logws))
         probs = probs / probs.sum()
         j_sel = int(self.chain_rngs[index].choice(len(trials), p=probs))
         sel = trials[j_sel]
@@ -823,7 +824,13 @@ class DreamAlgorithm(BayesianAlgorithm):
         sel = self.mt_selected[index]
         trial_logws = np.array([t['lnpost'] + t['snooker_term'] for t in self.mt_trials[index]])
         ref_logws = np.array(self.mt_ref_logw[index] + [self.mt_cur_logw[index]])
-        log_alpha = min(0.0, logsumexp(trial_logws) - logsumexp(ref_logws))
+        if (np.isnan(sel['lnpost'])
+                or np.any(np.isnan(trial_logws))
+                or np.any(np.isnan(ref_logws))):
+            log_alpha = -np.inf
+        else:
+            ratio = logsumexp(trial_logws) - logsumexp(ref_logws)
+            log_alpha = -np.inf if np.isnan(ratio) else min(0.0, ratio)
         if np.log(self.chain_rngs[index].uniform()) < log_alpha:
             self.current_pset[index] = sel['pset']
             self.ln_current_P[index] = sel['lnpost']

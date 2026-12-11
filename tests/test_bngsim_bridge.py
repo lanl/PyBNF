@@ -179,11 +179,11 @@ def _fake_hybrid_generation(cmd, timeout, stdout=None, stderr=None, input=None):
 def _make_free_param(name, value):
     return pset.FreeParameter(
         name,
-        'uniform_var',
-        -np.inf,
-        np.inf,
+        'var',
+        value,
+        None,
         value=value,
-        bounded=True,
+        bounded=False,
     )
 
 

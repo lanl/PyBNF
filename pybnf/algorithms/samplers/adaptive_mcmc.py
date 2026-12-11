@@ -368,8 +368,17 @@ class Adaptive_MCMC(BayesianAlgorithm):
 
         self.accept = False
         self.attempts += 1
-        # Decide whether to accept move
-        if lnposterior > self.ln_current_P[index] or np.isnan(self.ln_current_P[index]):
+        # Decide whether to accept move. Never let a NaN log-posterior accept or poison
+        # self.alpha / self.diff during adaptation (#808/#828).
+        if self.current_pset[index] is None:
+            self.accept = True
+            self.alpha[index] = 1
+            if np.isnan(lnposterior):
+                lnposterior = -np.inf
+        elif np.isnan(lnposterior) or np.isnan(lnposterior - self.ln_current_P[index]):
+            self.accept = False
+            self.alpha[index] = 0.0
+        elif lnposterior > self.ln_current_P[index]:
             self.accept = True
             self.alpha[index] = 1
         else:

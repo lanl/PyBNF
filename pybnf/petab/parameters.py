@@ -173,6 +173,9 @@ def free_parameter_from_row(row):
 
     lb = -np.inf if row.lower_bound is None else float(row.lower_bound)
     ub = np.inf if row.upper_bound is None else float(row.upper_bound)
+    if np.isnan(lb) or np.isnan(ub):
+        raise PybnfError(
+            f"Parameter '{row.parameter_id}' has NaN lowerBound/upperBound ({lb}, {ub}).")
     if lb > ub:
         raise PybnfError(
             f"Parameter '{row.parameter_id}' has lowerBound {lb} > upperBound {ub}.")
@@ -260,6 +263,9 @@ def _resolve_prior(row, lb, ub):
         # the box, truncated by [lb, ub] -> uniform over the intersection (exact;
         # the base of the log is irrelevant for a uniform-in-log density).
         a, b = _expect_n(row.prior_parameters, 2, dist, row)
+        if np.isnan(a) or np.isnan(b):
+            raise PybnfError(
+                f"Parameter '{row.parameter_id}': uniform prior has NaN parameter ({a}, {b}).")
         p1, p2 = max(a, lb), min(b, ub)
         if p1 > p2:
             raise PybnfError(

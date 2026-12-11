@@ -1453,7 +1453,7 @@ class BNGLModel(Model):
                     f"'{mi.operation}'; the BNGL-emit path cannot resolve its nominal. Use an "
                     f"absolute '=' value, or declare '{mi.name}' as a free parameter.")
             params[mi.name] = mi.mutate(base, param_values)
-        mut_param_list = [FreeParameter(pname, 'uniform_var', -np.inf, np.inf, value=params[pname], bounded=True)
+        mut_param_list = [FreeParameter(pname, 'var', params[pname], None, value=params[pname], bounded=False)
                           for pname in params]
         mut_pset = PSet(mut_param_list)
         mut_model = self.copy_with_param_set(mut_pset)

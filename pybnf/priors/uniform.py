@@ -14,7 +14,7 @@ from scipy import stats
 
 from ..printing import PybnfError
 from ..registry import register_prior_family
-from .base import Prior, require_finite
+from .base import Prior, require_finite, require_positive
 
 
 @register_prior_family('uniform')
@@ -33,6 +33,7 @@ class Uniform(Prior):
                 f"uniform prior: lower bound and upper bound cannot be equal ({lo}). "
                 "To fix a parameter at a constant value, set it in the model file or a "
                 "condition rather than declaring a zero-width free parameter.")
+        require_positive('uniform', 'width (upper - lower)', hi - lo)
         self.lo = lo
         self.hi = hi
         self.frozen = stats.uniform(loc=lo, scale=hi - lo)

@@ -121,8 +121,19 @@ class SimulatedAnnealing(Algorithm):
         # Metropolis accept for MINIMIZING the raw objective at inverse temp beta:
         # ln_p_accept = min(0, current_score - score) is 0 (a downhill move, always
         # accepted) or negative (an uphill move, accepted w.p. exp(beta*ln_p_accept)).
-        ln_p_accept = 0.0 if first else min(0.0, self.current_score[index] - score)
-        if first or self.rng.random() < np.exp(ln_p_accept * self.betas[index]):
+        # Guard against NaN scores so min(0.0, nan) cannot silently accept a NaN (#808/#828).
+        if first:
+            ln_p_accept = 0.0
+            accept = True
+        else:
+            diff = self.current_score[index] - score
+            if np.isnan(score) or np.isnan(diff):
+                ln_p_accept = -np.inf
+                accept = False
+            else:
+                ln_p_accept = min(0.0, diff)
+                accept = self.rng.random() < np.exp(ln_p_accept * self.betas[index])
+        if accept:
             self.accepted += 1
             self.current_pset[index] = res.pset
             self.current_score[index] = score
