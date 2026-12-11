@@ -252,7 +252,8 @@ class FormulaSigma(SigmaSource):
             # allowed_symbols = the formula's own free symbols, so validation is a no-op
             # here (the symbols were validated as declared free parameters at config load);
             # adopt the compiler's canonical name ordering for positional calling.
-            func, names = compile_petab_formula(self.formula, self._ensure_names())
+            func, names = compile_petab_formula(
+                self.formula, self._ensure_names(), feature='A formula noise model')
             self._func, self.names = func, names
         return self._func, self.names
 
@@ -262,7 +263,8 @@ class FormulaSigma(SigmaSource):
         value callable (the PSet-only peer of :meth:`PredictionFormulaSigma._derivative_callables`)."""
         if self._dfunc is None:
             from ..petab.formula import compile_petab_formula_derivatives
-            derivs, names = compile_petab_formula_derivatives(self.formula, self._ensure_names())
+            derivs, names = compile_petab_formula_derivatives(
+                self.formula, self._ensure_names(), feature='A formula noise model')
             self._dfunc, self.names = derivs, names
         return self._dfunc, self.names
 
@@ -351,7 +353,8 @@ class PerMeasurementFormulaSigma(SigmaSource):
     def _callable(self):
         if self._func is None:
             from ..petab.formula import compile_petab_formula
-            func, names = compile_petab_formula(self.formula, self._ensure_names())
+            func, names = compile_petab_formula(
+                self.formula, self._ensure_names(), feature='A formula noise model')
             self._func, self.names = func, names
         return self._func, self.names
 
@@ -363,7 +366,8 @@ class PerMeasurementFormulaSigma(SigmaSource):
         in :meth:`sigma_sensitivity`."""
         if self._dfunc is None:
             from ..petab.formula import compile_petab_formula_derivatives
-            derivs, names = compile_petab_formula_derivatives(self.formula, self._ensure_names())
+            derivs, names = compile_petab_formula_derivatives(
+                self.formula, self._ensure_names(), feature='A formula noise model')
             self._dfunc, self.names = derivs, names
         return self._dfunc, self.names
 
@@ -541,7 +545,8 @@ class PredictionFormulaSigma(SigmaSource):
     def _callable(self):
         if self._func is None:
             from ..petab.formula import compile_petab_formula
-            func, names = compile_petab_formula(self.formula, self._ensure_names())
+            func, names = compile_petab_formula(
+                self.formula, self._ensure_names(), feature='A prediction_formula noise model')
             self._func, self.names = func, names
         return self._func, self.names
 
@@ -552,7 +557,8 @@ class PredictionFormulaSigma(SigmaSource):
         :meth:`~pybnf.measurement.base.MeasurementModel._compile_derivatives`)."""
         if self._dfunc is None:
             from ..petab.formula import compile_petab_formula_derivatives
-            derivs, names = compile_petab_formula_derivatives(self.formula, self._ensure_names())
+            derivs, names = compile_petab_formula_derivatives(
+                self.formula, self._ensure_names(), feature='A prediction_formula noise model')
             self._dfunc, self.names = derivs, names
         return self._dfunc, self.names
 

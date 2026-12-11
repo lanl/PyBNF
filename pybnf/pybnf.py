@@ -173,11 +173,19 @@ def _setup_logging(cmdline_args):
     return log_prefix, debug
 
 
+def _stdin_is_tty():
+    stdin = sys.stdin
+    if stdin is None or not hasattr(stdin, 'isatty'):
+        return False
+    try:
+        return bool(stdin.isatty())
+    except (ValueError, OSError):
+        return False
+
+
 def _prompt_interactive(prompt, *, non_interactive_error):
     """Read an interactive yes/no reply from stdin, or refuse cleanly when non-interactive (#1041)."""
-    stdin = sys.stdin
-    is_tty = bool(stdin is not None and hasattr(stdin, 'isatty') and stdin.isatty())
-    if not is_tty:
+    if not _stdin_is_tty():
         raise non_interactive_error
     try:
         return input(prompt)
@@ -298,6 +306,8 @@ def _prepare_run_directories(config, cmdline_args):
                 f"({', '.join(will_overwrite)}), and stdin is not connected to an interactive "
                 f"terminal so PyBNF cannot prompt to overwrite them.",
                 "Pass -o / --overwrite to overwrite the previous run, or choose a new output_dir.")
+            if not _stdin_is_tty():
+                raise non_interactive
             ans = 'x'
             while ans.lower() not in ['y', 'yes', 'n', 'no', '']:
                 print0('Your output directory contains files from a previous run: {}.'.format(', '.join(will_overwrite)))

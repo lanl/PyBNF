@@ -1365,7 +1365,8 @@ def _resolve_noise(row, noise_param_id, obs_subs, row_varying=False,
     # placeholder passes through untouched (substitution stays dependency-free).
     if _PLACEHOLDER.search(formula):
         from .formula import substitute_placeholders
-        formula = substitute_placeholders(formula, obs_subs)
+        formula = substitute_placeholders(
+            formula, obs_subs, feature='An expression noiseFormula')
         _require_no_placeholder(formula, row.observable_id)
     try:
         return family_token, ('constant', float(formula))  # a number -> ConstantSigma

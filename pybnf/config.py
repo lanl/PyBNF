@@ -3178,7 +3178,8 @@ class Configuration:
             # `sigma = prediction_formula` (#465 for a rule target, #795 for an initialAssignment).
             if derived:
                 src.formula = inline_derived_symbols(
-                    src.formula, derived, observable_id=label)
+                    src.formula, derived, observable_id=label,
+                    feature='A prediction_formula noise model')
             # Validate every symbol is a model entity or a declared free parameter, and adopt the
             # compiler's canonical ordering (the callable is rebuilt lazily worker-side, dropped
             # across pickling -- this is the validation pass, ADR-0036 §5).
@@ -3186,7 +3187,8 @@ class Configuration:
                 src.formula, allowed,
                 detail=(f"Prediction-dependent noise for {label}: allowed symbols are the "
                         f"model's species/parameters/observables/functions and the fit's free "
-                        f"parameters {sorted(allowed)}."))
+                        f"parameters {sorted(allowed)}."),
+                feature='A prediction_formula noise model')
             param_names = set(names) & free_names       # the estimated coefficient nuisances
             model_entities = set(names) - free_names    # ⊆ namespace (compile validated it)
             if not model_entities:
@@ -3762,7 +3764,11 @@ class Configuration:
         from .petab.formula import formula_free_symbols
         models = list(getattr(measurement, 'models', ()))
         models += list((getattr(self.obj, '_per_measurement_models', {}) or {}).values())
-        inputs = {model.observable_id: set(formula_free_symbols(model.formula)) for model in models}
+        inputs = {
+            model.observable_id: set(formula_free_symbols(
+                model.formula, feature='An expression observableFormula'))
+            for model in models
+        }
         normalized, readers = set(), {}
         for by_key in self.exp_data.values():
             for data_key, exp in by_key.items():
@@ -4602,6 +4608,14 @@ class Configuration:
                 "This config file sets 'max_iterations', but job_type = hmc does not read it: "
                 "NUTS controls its run length with 'num_warmup' and 'num_samples'.",
                 "Remove the 'max_iterations' line and set 'num_warmup' and 'num_samples' instead.")
+
+        if fit_type == 'hmc' and not resumed and self.config.get('refine') == 1:
+            raise PybnfError(
+                "refine = 1 is not supported for job_type = hmc",
+                "This config file sets 'refine = 1' with job_type = hmc, but HMC samples a "
+                "posterior directly and does not maintain a point-estimate optimization trajectory "
+                "for local refinement.",
+                "Remove 'refine = 1', or use an optimizer job_type if you want a local refine phase.")
 
         try:
             entry.cls.check_run_budget(self.config, max_iterations)

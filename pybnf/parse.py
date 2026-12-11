@@ -1297,7 +1297,7 @@ def ploop(ls):  # parse loop
         except pp.ParseBaseException:
             # Split on space, '=', and ':' so a colon-form key (the new-era
             # ``model:`` / ``experiment:`` / ... syntax) reports the bare keyword.
-            key = re.split('[ =:]', line.strip())[0].lower()
+            key = re.split(r'[\s=:]', line.strip())[0].lower()
             fmt = ''
             if key in {k.lower() for k in numkeys_int}:
                 fmt = f"'{key}=x' where x is an integer"

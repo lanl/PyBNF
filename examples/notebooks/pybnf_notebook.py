@@ -166,13 +166,29 @@ def run_fit(conf_text, output_dir):
         _pybnf._refine_best_fit(conf, alg, cluster, debug=False)
         if conf.config['bootstrap'] > 0:
             conf.check_bootstrap_supported(resumed=False)
-            # Keep the main fit's res_dir and trajectory on the returned Algorithm:
-            # _run_bootstrapping mutates alg.res_dir / alg.trajectory for each replicate.
+            # Keep the main fit's state on the returned Algorithm: _run_bootstrapping
+            # mutates alg.res_dir, sim_dir, failed_logs_dir, bootstrap_number,
+            # trajectory, and each Data's in-place bootstrap weights for each replicate.
             main_res_dir = alg.res_dir
+            main_sim_dir = alg.sim_dir
+            main_failed_logs_dir = alg.failed_logs_dir
+            main_bootstrap_number = alg.bootstrap_number
             main_trajectory = alg.trajectory
-            _pybnf._run_bootstrapping(conf, alg, cluster, debug=False)
-            alg.res_dir = main_res_dir
-            alg.trajectory = main_trajectory
+            saved_weights = [
+                (data, None if getattr(data, 'weights', None) is None else data.weights.copy())
+                for by_key in alg.exp_data.values()
+                for data in by_key.values()
+            ]
+            try:
+                _pybnf._run_bootstrapping(conf, alg, cluster, debug=False)
+            finally:
+                alg.res_dir = main_res_dir
+                alg.sim_dir = main_sim_dir
+                alg.failed_logs_dir = main_failed_logs_dir
+                alg.bootstrap_number = main_bootstrap_number
+                alg.trajectory = main_trajectory
+                for data, weights in saved_weights:
+                    data.weights = weights
     finally:
         _core.as_completed = saved
     return alg
