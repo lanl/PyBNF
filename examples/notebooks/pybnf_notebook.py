@@ -44,6 +44,7 @@ import pandas as pd
 
 from pybnf import config, parse
 import pybnf.algorithms.core as _core
+import pybnf.pybnf as _pybnf
 from pybnf.pset import PSet
 from pybnf.registry import FIT_TYPE_REGISTRY
 
@@ -69,6 +70,10 @@ class _Future:
 
 
 class _SyncClient:
+    # Mark this in-process stand-in as a local client so Algorithm._report_parallelism
+    # treats it as local rather than querying a remote Dask scheduler's scheduler_info().
+    cluster = True
+
     def scatter(self, objs, broadcast=False):
         return [_Future(o) for o in objs]
 
@@ -77,6 +82,13 @@ class _SyncClient:
 
     def cancel(self, futures):
         pass
+
+
+class _SyncCluster:
+    """Thin cluster stand-in exposing ``.client`` for ``pybnf.pybnf`` phase helpers."""
+
+    def __init__(self, client):
+        self.client = client
 
 
 class _SyncAsCompleted:
@@ -131,20 +143,36 @@ def build_algorithm(conf_text, output_dir):
 def run_fit(conf_text, output_dir):
     """Build and run a fit fully in-process; return the finished Algorithm.
 
-    The run is synchronous and single-process (see the module docstring). Read the
+    The run is synchronous and single-process (see the module docstring), and runs
+    the same post-fit phases (``refine`` and ``bootstrap``) as ``pybnf -c``. Read the
     result off the returned object: ``best_fit(alg)`` for the winning parameters,
     ``alg.res_dir`` for the ``Results/`` directory PyBNF wrote (best-fit model,
     sorted parameter tables, and -- for a sampler -- ``samples.txt`` /
     ``inference_data.nc``).
     """
-    alg, _ = build_algorithm(conf_text, output_dir)
+    alg, conf = build_algorithm(conf_text, output_dir)
     os.makedirs(alg.sim_dir, exist_ok=True)
     os.makedirs(alg.res_dir, exist_ok=True)
 
+    client = _SyncClient()
+    cluster = _SyncCluster(client)
     saved = _core.as_completed
     _core.as_completed = _SyncAsCompleted   # the run loop calls core.as_completed
     try:
-        alg.run(_SyncClient())
+        alg.run(client)
+        empty = alg.empty_result_error(resumed=False)
+        if empty is not None:
+            raise empty
+        _pybnf._refine_best_fit(conf, alg, cluster, debug=False)
+        if conf.config['bootstrap'] > 0:
+            conf.check_bootstrap_supported(resumed=False)
+            # Keep the main fit's res_dir and trajectory on the returned Algorithm:
+            # _run_bootstrapping mutates alg.res_dir / alg.trajectory for each replicate.
+            main_res_dir = alg.res_dir
+            main_trajectory = alg.trajectory
+            _pybnf._run_bootstrapping(conf, alg, cluster, debug=False)
+            alg.res_dir = main_res_dir
+            alg.trajectory = main_trajectory
     finally:
         _core.as_completed = saved
     return alg

@@ -467,7 +467,7 @@ class Algorithm(ABC):
         self.job_group_dir = dict()
         self.fail_count = 0
         self.success_count = 0
-        self.max_iterations = config.config['max_iterations']
+        self.max_iterations = config.config.get('max_iterations')
 
         logger.debug('Creating output directory')
         if not os.path.isdir(self.config.config['output_dir']):

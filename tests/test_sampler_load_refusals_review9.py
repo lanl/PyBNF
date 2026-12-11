@@ -89,6 +89,8 @@ def _expected_refusals(job_type, settings, var_lines):
         if [float(b) for b in settings.get('beta', '1').split()] != [1.0]:
             why.append('beta')
     if job_type == 'hmc':
+        if 'max_iterations' in settings:
+            why.append('max_iterations')
         if int(float(settings.get('num_samples', 1000))) < 1:
             why.append('num_samples')
     else:

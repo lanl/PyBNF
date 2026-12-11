@@ -2074,7 +2074,9 @@ def _write_conf(path, *, model_filenames, job_type, objective_directives, free_p
     lines.append('')
     lines.extend(free_param_lines)
     lines.append('')
-    for key in ('population_size', 'max_iterations', 'verbosity'):
+    emitted_keys = (('population_size', 'verbosity') if job_type == 'hmc'
+                    else ('population_size', 'max_iterations', 'verbosity'))
+    for key in emitted_keys:
         lines.append(f'{key} = {settings[key]}')
     path.write_text('\n'.join(lines) + '\n')
 

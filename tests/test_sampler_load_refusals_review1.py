@@ -209,10 +209,14 @@ def test_a_run_stopped_by_rhat_before_its_first_draw_is_not_silent(tmp_path, mon
 # #935 / #862: the value in the issue's own reproduction
 # =============================================================================================
 
+def _window_for(job_type):
+    return ['num_warmup = 10', 'num_samples = 10'] if job_type == 'hmc' else _WINDOW
+
+
 @pytest.mark.parametrize('job_type', SAMPLERS)
 def test_bootstrap_one_is_refused(tmp_path, monkeypatch, job_type):
     """#862 reproduces with ``bootstrap = 1``; the author's cases use 2 only."""
-    lines = _HEAD + ['job_type = %s' % job_type] + _WINDOW + _per_sampler(job_type)
+    lines = _HEAD + ['job_type = %s' % job_type] + _window_for(job_type) + _per_sampler(job_type)
     assert _loads(tmp_path, monkeypatch, lines)
     with pytest.raises(printing.PybnfError, match='bootstrap is not supported'):
         _load(tmp_path, monkeypatch, lines + ['bootstrap = 1'])
@@ -228,7 +232,7 @@ def test_any_beta_that_is_not_one_is_refused(tmp_path, monkeypatch, job_type, be
     """A beta above 1, and a list with a single value off 1, are ignored just as 0.25 is."""
     with pytest.raises(printing.PybnfError, match="'beta' is not read by job_type"):
         _load(tmp_path, monkeypatch,
-              _HEAD + ['job_type = %s' % job_type] + _WINDOW + ['beta = %s' % beta])
+              _HEAD + ['job_type = %s' % job_type] + _window_for(job_type) + ['beta = %s' % beta])
 
 
 # Author edit (review round 1): xfail removed with the fix.
@@ -238,7 +242,7 @@ def test_a_beta_list_does_not_set_the_chain_count_of_a_sampler_that_ignores_beta
     lines = [line for line in _HEAD if not line.startswith('population_size')]
     try:
         conf = _load(tmp_path, monkeypatch, lines + [
-            'job_type = %s' % job_type, 'population_size = 8', 'beta = 1 1 1'] + _WINDOW)
+            'job_type = %s' % job_type, 'population_size = 8', 'beta = 1 1 1'] + _window_for(job_type))
     except printing.PybnfError:
         return                                      # refusing the line is also a fix
     assert conf.config['population_size'] == 8
@@ -271,7 +275,7 @@ def _start_point_rows(path):
 @pytest.mark.parametrize('job_type', SAMPLERS)
 def test_every_sampler_starts_every_chain_at_starting_params(tmp_path, monkeypatch, job_type):
     alg = _algorithm(tmp_path, monkeypatch, _SP_HEAD + [
-        'job_type = %s' % job_type, 'starting_params = 9 80 2'] + _WINDOW
+        'job_type = %s' % job_type, 'starting_params = 9 80 2'] + _window_for(job_type)
         + _per_sampler(job_type))
     os.makedirs(alg.res_dir, exist_ok=True)
     first = alg.start_run()
@@ -292,7 +296,7 @@ def test_a_value_that_fits_another_parameters_box_is_still_refused_by_position(
     kcat). 80 is inside Km's box but lands on kcat, whose box ends at 50."""
     with pytest.raises(printing.PybnfError, match="start point out of bounds for 'kcat'"):
         _load(tmp_path, monkeypatch, _SP_HEAD + [
-            'job_type = %s' % job_type, 'starting_params = 80 2 9'] + _WINDOW
+            'job_type = %s' % job_type, 'starting_params = 80 2 9'] + _window_for(job_type)
             + _per_sampler(job_type))
 
 

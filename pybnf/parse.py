@@ -193,7 +193,7 @@ strkeylist = ['bng_command', 'output_dir', 'fit_type', 'job_type', 'objfunc', 'o
               'initialization_distribution',
               'cluster_type', 'scheduler_node', 'scheduler_file', 'de_strategy', 'sbml_integrator',
               'sbml_backend', 'bngl_backend', 'stochastic_seed', 'simulation_dir',
-              'outlier_method', 'refine_method', 'noise_location',
+              'outlier_method', 'proposal', 'refine_method', 'noise_location',
               # CMA-ES restart schedule (job_type = cmaes, #498/ADR-0070): ipop | bipop.
               'cmaes_restart_strategy',
               # multiple shooting (job_type = ms, #563): where the knots go --
@@ -874,7 +874,7 @@ def ploop(ls):  # parse loop
     d = {}
     models = set()
     exp_data = set()
-    for i, line in enumerate(ls):
+    for i, line in enumerate(ls, start=1):
         if re.match(r'\s*$', line) or re.match(r'\s*#', line):
             continue
         try:
@@ -1297,25 +1297,29 @@ def ploop(ls):  # parse loop
         except pp.ParseBaseException:
             # Split on space, '=', and ':' so a colon-form key (the new-era
             # ``model:`` / ``experiment:`` / ... syntax) reports the bare keyword.
-            key = re.split('[ =:]', line)[0].lower()
+            key = re.split('[ =:]', line.strip())[0].lower()
             fmt = ''
-            if key in numkeys_int:
+            if key in {k.lower() for k in numkeys_int}:
                 fmt = f"'{key}=x' where x is an integer"
             elif key == 'sbml_atol':
                 fmt = ("'sbml_atol=x' where x is a positive decimal number, or "
                        "'sbml_atol=auto' (derive it from the model's own species scale, in "
                        "both directions), or 'sbml_atol=tracking [decades]' (auto, plus an "
                        "absolute tolerance that follows the trajectory)")
-            elif key in numkeys_float:
+            elif key in {k.lower() for k in numkeys_float}:
                 fmt = f"'{key}=x' where x is a decimal number"
-            elif key in multnumkeys:
+            elif key in {k.lower() for k in multnumkeys}:
                 fmt = f"'{key}=x1 x2 ...' where x1, x2, ... is a list of numbers"
-            elif key in var_def_keys:
+            elif key in {k.lower() for k in multstrkeys}:
+                fmt = f"'{key}=s1 s2 ...' (or comma-separated) where s1, s2, ... are strings"
+            elif key in {k.lower() for k in one_param_var_keys}:
+                fmt = f"'{key}=v x' where v is a variable name and x is a number"
+            elif key in {k.lower() for k in var_def_keys}:
                 fmt = f"'{key}=v x y' where v is a variable name, and x and y are numbers"
-            elif key in b_var_def_keys:
+            elif key in {k.lower() for k in b_var_def_keys}:
                 fmt = f"'{key}=v x y z' where v is a variable name, x and y are numbers, and z is optional and specifies " \
                       "whether or not the variable should be bounded ('u' is unbounded, 'b' or left blank is bounded)"
-            elif key in var_def_keys_1or2nums:
+            elif key in {k.lower() for k in var_def_keys_1or2nums}:
                 fmt = f"'{key}=v x' or '{key}=v x y' where v is a variable name, and x and y are decimal numbers"
             elif key == 'lwf_parameter_jitter':
                 fmt = ("'lwf_parameter_jitter = v h' where v is the name of one free parameter and h "
@@ -1324,8 +1328,25 @@ def ploop(ls):  # parse loop
                 fmt = ("'start_point = v x' where v is the name of one declared free parameter and x is "
                        "a decimal number, in that parameter's own units (not log space) whatever its "
                        "parameter_scale. One line per parameter")
-            elif key in strkeylist:
+            elif key == 'objective':
+                fmt = ("'objective = <name>' (e.g. 'chi_sq', 'sos', 'score', 'expression', 'callable'), "
+                       "or an inline analytical target 'objective = <target>[, <const> = <number> ...]' "
+                       "(e.g. 'objective = banana, a = 1, b = 100')")
+            elif key in {k.lower() for k in strkeylist}:
                 fmt = f"'{key}=s' where s is a string"
+            elif key == 'noise_model':
+                fmt = ("'noise_model [<obs>] = <family>, <param> = <verb> [<arg>][, ...]' where "
+                       "<verb> is one of 'fit', 'read_exp_file', 'fix_at', 'relative', "
+                       "'column_mean', 'formula', or 'prediction_formula' (e.g. "
+                       "'noise_model = normal, sigma = fix_at 4' or "
+                       "'noise_model A = normal, sigma = fit s_A__FREE')")
+            elif key == 'mode':
+                fmt = ("'mode: weight = <w>, mean = <m1 m2 ...>, variance = <v1 v2 ...>' "
+                       "(one line per mixture component of 'objective = multimodal')")
+            elif key == 'expression':
+                fmt = "'expression = <formula>' where <formula> is a PEtab-math expression (with 'objective = expression')"
+            elif key == 'callable':
+                fmt = "'callable = <module:func>' (or '<path/to/file.py:func>', with 'objective = callable')"
             elif key == 'model':
                 fmt = "'model=modelfile.bngl : datafile.exp' or 'model=modelfile.bngl : datafile1.exp, datafile2.exp'" \
                       " (legacy), or the new-era declaration 'model: modelfile.bngl' or " \
@@ -1337,8 +1358,9 @@ def ploop(ls):  # parse loop
                       " PKD 1e-3, CERT 1e-2' (bngsim SBML/Antimony models only)." \
                       " Supported modelfile extensions are .bngl, .xml, .ant, and .target"
             elif key == 'normalization':
-                fmt = f"'{key}=s' or '{key}=s : datafile1.exp, datafile2.exp' where s is a string ('init', 'peak', " \
-                      "'unit', or 'zero')"
+                fmt = (f"'{key}=s' or '{key}=s : datafile1.exp, datafile2.exp' (legacy), or "
+                       f"'{key} <obs> = <chain>' / '{key} <exp>.<obs> = <chain>' (edition >= 2), "
+                       "where transforms include 'init', 'peak', 'unit', 'zero', 'scale', 'floor'")
             elif key == 'generate_network':
                 fmt = "'generate_network = <options>' where <options> is a BNGL generate_network options fragment, " \
                       "e.g. 'max_stoich=>{EGF=>4,EGFR=>4}' or 'max_stoich=>{EGF=>4,EGFR=>4}, max_iter=>3, max_agg=>8'"
@@ -1375,8 +1397,8 @@ def ploop(ls):  # parse loop
                       "presented to the callable as a name->Data mapping keyed by file stem " \
                       "(ADR-0050). Valid only with 'objective = callable'"
             elif key == 'observable':
-                fmt = "'observable: entity, column: header' mapping a model observable/function name to a " \
-                      "differently-named data column header (requires edition >= 2)"
+                fmt = ("'observable: entity, column: header' or 'observable: id, formula: <expr>' "
+                       "(requires edition >= 2)")
             elif key == 'parameter':
                 fmt = "'parameter: id, prior: <family>, <field>: <num>, ...' with named fields -- e.g. " \
                       "'parameter: k, prior: normal, mean: 0, sd: 1, lower: -5, upper: 5' or " \

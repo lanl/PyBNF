@@ -266,17 +266,33 @@ class Configuration:
         self._user_objfunc = 'objfunc' in d
         # Raw presence: main() later writes a drawn seed into config['random_seed'].
         self.random_seed_given = 'random_seed' in d
+        # Raw presence for hmc's unread-max_iterations check (#1077).
+        self._user_max_iterations = 'max_iterations' in d
         _ed = d.get('edition')
         _modern_hint = isinstance(_ed, int) and not isinstance(_ed, bool) and _ed >= 2
         if not self._user_objfunc and not _modern_hint:
             print1('Warning: objfunc was not specified. Defaulting to chi_sq.')
-        if not self._req_user_params() <= d.keys() and d['fit_type'] not in _NO_SEARCH_RUNS:
+        req_params = self._req_user_params(d['fit_type'])
+        if not req_params <= d.keys() and d['fit_type'] not in _NO_SEARCH_RUNS:
             unspecified_keys = []
-            for k in self._req_user_params():
+            for k in req_params:
                 if k not in d.keys():
                     unspecified_keys.append(k)
             raise UnspecifiedConfigurationKeyError(
                 "The following configuration keys must be specified:\n\t"+",".join(unspecified_keys))
+
+        if 'proposal' in d and d['fit_type'] != 'dream':
+            if d['fit_type'] == 'p_dream':
+                raise PybnfError(
+                    "Config key 'proposal' cannot be set with job_type = p_dream",
+                    "Config key 'proposal' cannot be set with job_type = p_dream: "
+                    "p_dream pins the DREAM proposal operator to 'whitened'.",
+                    "Remove 'proposal', or use 'job_type = dream' to choose 'proposal = de', "
+                    "'whitened', or 'kalman'.")
+            raise PybnfError(
+                f"Config key 'proposal' is only valid for job_type = dream, not job_type = {d['fit_type']}",
+                f"Config key 'proposal' is only valid for job_type = dream, not job_type = {d['fit_type']}.",
+                "Remove 'proposal', or use 'job_type = dream' with proposal = de, whitened, or kalman.")
 
         if d['fit_type'] == 'check':
             # Model checking cannot run refine or bootstrap; strip them so they do
@@ -815,8 +831,10 @@ class Configuration:
         return conf_dict
 
     @staticmethod
-    def _req_user_params():
+    def _req_user_params(fit_type=None):
         """Configuration keys that the user must specify"""
+        if fit_type == 'hmc':
+            return {'models', 'population_size'}
         return {'models', 'population_size', 'max_iterations'}
 
     @staticmethod
@@ -4577,6 +4595,13 @@ class Configuration:
         from .algorithms.samplers.base import BETA_READERS
         if fit_type not in BETA_READERS:
             self._refuse_unread_beta(fit_type, BETA_READERS, resumed)
+
+        if fit_type == 'hmc' and not resumed and getattr(self, '_user_max_iterations', False):
+            raise PybnfError(
+                "'max_iterations' is not read by job_type = hmc",
+                "This config file sets 'max_iterations', but job_type = hmc does not read it: "
+                "NUTS controls its run length with 'num_warmup' and 'num_samples'.",
+                "Remove the 'max_iterations' line and set 'num_warmup' and 'num_samples' instead.")
 
         try:
             entry.cls.check_run_budget(self.config, max_iterations)

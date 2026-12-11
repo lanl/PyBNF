@@ -45,7 +45,8 @@ _WINDOW = ['max_iterations = 40', 'burn_in = 20', 'adaptive = 5', 'sample_every 
 
 
 def _lines(job_type, *extra, window=True):
-    return _HEAD + ['job_type = %s' % job_type] + (_WINDOW if window else []) + list(extra)
+    w = (['num_warmup = 10', 'num_samples = 10'] if job_type == 'hmc' else _WINDOW) if window else []
+    return _HEAD + ['job_type = %s' % job_type] + w + list(extra)
 
 
 def _configuration(tmp_path, monkeypatch, lines):
@@ -115,9 +116,9 @@ def test_sample_every_below_one_is_refused(tmp_path, monkeypatch, job_type):
 
 
 def test_hmc_does_not_read_burn_in(tmp_path, monkeypatch):
-    """hmc keeps every post-warmup draw, so a burn_in above max_iterations means nothing to it
-    and must not be refused."""
-    conf = _load(tmp_path, monkeypatch, _lines('hmc', 'max_iterations = 20', 'num_warmup = 10',
+    """hmc keeps every post-warmup draw, so burn_in means nothing to it and must not be
+    refused."""
+    conf = _load(tmp_path, monkeypatch, _lines('hmc', 'num_warmup = 10',
                                                'num_samples = 10', window=False))
     assert conf.config['burn_in'] == 10000
 
@@ -211,10 +212,11 @@ _SP = ['uniform_var = kcat 0.5 50', 'uniform_var = Km 1 500', 'loguniform_var = 
 
 def _sp_lines(job_type, *extra):
     head = [line for line in _HEAD if not line.startswith(('uniform_var', 'objective'))]
+    w = ['num_warmup = 10', 'num_samples = 10'] if job_type == 'hmc' else _WINDOW
     return (head + ['objective = expression',
                     'expression = 0.5*((kcat - 7)/2)^2 + 0.5*((Km - 70)/20)^2'
                     ' + 0.5*((alpha - 3)/1)^2']
-            + _SP + ['job_type = %s' % job_type] + _WINDOW + list(extra))
+            + _SP + ['job_type = %s' % job_type] + w + list(extra))
 
 
 @pytest.mark.petab
@@ -437,7 +439,7 @@ def test_a_list_of_ones_is_refused_because_it_sets_population_size(tmp_path, mon
 # =============================================================================================
 
 def test_hmc_needs_at_least_one_draw(tmp_path, monkeypatch):
-    error = _refusal(tmp_path, monkeypatch, _lines('hmc', 'max_iterations = 20',
+    error = _refusal(tmp_path, monkeypatch, _lines('hmc',
                                                    'num_warmup = 10', 'num_samples = 0',
                                                    window=False))
     assert error.log_message == 'num_samples must be at least 1, got 0'

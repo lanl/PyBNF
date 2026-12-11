@@ -397,7 +397,7 @@ class BayesianAlgorithm(Algorithm):
     def __init__(self, config):
         super().__init__(config)
         self.num_parallel = config.config['population_size']
-        self.max_iterations = config.config['max_iterations']
+        self.max_iterations = config.config.get('max_iterations', config.config.get('num_samples', 0))
         self.step_size = config.config['step_size']
         self.n_dim = len(self.variables)
 
