@@ -83,18 +83,27 @@ runs:
         # cache-suffix input).
         cache-suffix: ${{ inputs.cache-suffix }}
 
-    - name: Install BioNetGen 2.9.3
+    - name: Install BioNetGen 2.9.5
       shell: bash
+      env:
+        BNG_URL: https://github.com/RuleWorld/bionetgen/releases/download/BioNetGen-2.9.5/BioNetGen-2.9.5-linux.tar.gz
+        # The digest GitHub publishes for the release asset.
+        BNG_SHA256: 857aae078d30e02c47a54db02f1d94c565abb96c0c0b9dc2a582eba91ee2deca
       run: |
         # BioNetGen is free/open-source and provides BNG2.pl (Perl is
         # preinstalled on ubuntu runners). It is NOT vendored into the repo or
         # the pybnf wheel -- it is fetched onto the ephemeral runner each run,
         # mirroring the developer prerequisite (BNGPATH on a local machine).
-        curl -fsSL \
-          https://github.com/RuleWorld/bionetgen/releases/download/BioNetGen-2.9.3/BioNetGen-2.9.3-linux.tar.gz \
-          -o "$RUNNER_TEMP/bionetgen.tar.gz"
-        tar -xzf "$RUNNER_TEMP/bionetgen.tar.gz" -C "$RUNNER_TEMP"
-        echo "BNGPATH=$RUNNER_TEMP/BioNetGen-2.9.3" >> "$GITHUB_ENV"
+        curl -fsSL "$BNG_URL" -o "$RUNNER_TEMP/bionetgen.tar.gz"
+        echo "$BNG_SHA256  $RUNNER_TEMP/bionetgen.tar.gz" | sha256sum -c -
+        mkdir "$RUNNER_TEMP/bionetgen"
+        tar -xzf "$RUNNER_TEMP/bionetgen.tar.gz" -C "$RUNNER_TEMP/bionetgen"
+        BNG2=$(find "$RUNNER_TEMP/bionetgen" -name BNG2.pl -print -quit)
+        test -n "$BNG2"
+        echo "BNGPATH=$(dirname "$BNG2")" >> "$GITHUB_ENV"
+        # Also put BNG2.pl on PATH: tests/conftest.py skips every test marked
+        # bionetgen unless shutil.which("BNG2.pl") finds it.
+        dirname "$BNG2" >> "$GITHUB_PATH"
 
     - name: Create venv and install pybnf
       shell: bash

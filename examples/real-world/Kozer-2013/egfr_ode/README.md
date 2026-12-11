@@ -104,7 +104,7 @@ portable PEtab v2 field, so this gallery does not publish a generated PEtab bund
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Kozer-2013/egfr_ode
 pybnf -c egfr_ode.conf                # cluster-scale: raise population/iterations on a cluster
 ```

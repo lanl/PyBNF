@@ -121,7 +121,7 @@ a very different MLE, that may indicate a configuration issue.
 2. **BioNetGen** installed with `BNGPATH` environment variable set (required for all
    problems except Banana, Gaussian_d10, and Multimodal):
    ```bash
-   export BNGPATH=/path/to/BioNetGen-2.9.3
+   export BNGPATH=/path/to/BioNetGen-2.9.5
    ```
 3. **SLURM** cluster access (for cluster runs) or a local machine with sufficient cores
 

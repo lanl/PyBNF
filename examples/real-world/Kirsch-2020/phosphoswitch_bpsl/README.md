@@ -95,7 +95,7 @@ Attaching **any** `.prop`/`.con` makes the job native-only: `export_job` raises
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Kirsch-2020/phosphoswitch_bpsl
 ./make_models.sh                                     # (re)generate the mutant models
 pybnf -c phosphoswitch_bpsl.conf                     # fit the cell params to the qualitative facts

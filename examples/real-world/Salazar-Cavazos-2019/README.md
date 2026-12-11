@@ -62,7 +62,7 @@ L858R-mutant fits, and the parallel-tempering UQ (`fit_pt.conf`).
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Salazar-Cavazos-2019/egfr_simpull
 pybnf -c egfr_simpull.conf
 # reproduction figure (model at the authors' best-fit vs. the SiMPull data):

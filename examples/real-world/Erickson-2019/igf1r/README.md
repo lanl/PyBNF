@@ -142,7 +142,7 @@ preincubation (`equil_t_end: 7200`) is a leading period at time `-7200` (#896).
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl (network generation)
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl (network generation)
 cd examples/real-world/Erickson-2019/igf1r
 
 pybnf -c igf1r.conf            # edition-2 ODE fit (needs bngsim >= 0.11.34; ~4 scans per evaluation)

@@ -124,8 +124,16 @@ BNGsim does not replace all uses of BioNetGen in PyBNF. BNGL workflows can still
 
 BioNetGen
 ^^^^^^^^^
-PyBNF is designed to work with simulators present in the BioNetGen software suite, version 2.3 or higher, available for download from
-the `BioNetGen`_ website. 
+PyBNF is designed to work with simulators present in the BioNetGen software suite, available for download from
+the `BioNetGen`_ website or from its `GitHub releases page <https://github.com/RuleWorld/bionetgen/releases>`_.
+Use the current release, BioNetGen 2.9.5, which is the version PyBNF is tested with. Releases before 2.9.4 have bugs
+that can change simulation results, for example in how a network file computes ``-2^x`` or ``if()``.
+BioNetGen 2.9.4 and later also bundle NFsim 2, whose network-free results can differ from those of earlier
+releases; BioNetGen's ``CHANGES.txt`` lists the differences. BioNetGen 2.9.4 and 2.9.5 have one known bug that
+can reach a fit: in a network-free simulation, ``a && b`` with both operands nonzero takes the value of ``b`` rather
+than 1 (`RuleWorld/bionetgen#377 <https://github.com/RuleWorld/bionetgen/issues/377>`_).
+On macOS, run ``xattr -dr com.apple.quarantine BioNetGen-2.9.5`` once after unpacking the download, or macOS may stop
+``run_network`` and ``NFsim`` from running.
 Note that for Linux distributions other than Ubuntu, the pre-built binary is unreliable, and it is necessary to rebuild BioNetGen from source. 
 For Windows, Perl must be installed separately, as described :ref:`above <windows_install>`.
 The current BioNetGen distribution includes support for both network-based simulations and network-free simulations. 

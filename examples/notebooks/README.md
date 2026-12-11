@@ -42,7 +42,7 @@ GitHub without a kernel. To re-run them:
 
 ```bash
 # from the repo root, with the project's virtualenv active
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # your BioNetGen install
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # your BioNetGen install
 jupyter lab examples/notebooks/          # …or execute headless:
 jupyter nbconvert --to notebook --execute --inplace examples/notebooks/01_quickstart.ipynb
 ```

@@ -32,16 +32,19 @@ nested operator, and ``run_network``, NFsim and bngsim parse that text. The cons
 were run through BNG2.pl with ``run_network`` and bngsim (and the refused ones also through
 NFsim); three findings shape the refusals:
 
-* A negative numeric literal as the base of ``^`` is written unbracketed, because the sign
-  is part of the number: ``-2^x`` and even ``(-2)^x`` (the parentheses are dropped at
-  parse time) reach the network file as ``-2^x``, which all three simulators evaluate as
-  ``-(2^x)`` while BNG2.pl's own parser means ``(-2)^x``. The value depends on which part
-  of BioNetGen is asked, so it is refused. ``-(2)^x`` and ``-(2^x)`` are unambiguous and
-  are accepted.
-* ``if(c, a, b)`` is ``a`` in run_network only when ``c`` exceeds 0.5 (Network3's ``If``),
-  but whenever ``c`` is nonzero in bngsim, NFsim and BNG2.pl's parser. The two agree when
-  ``c`` is a comparison or ``&&``/``||``, which is exactly 1 or 0, so any other condition is
-  refused (review of #908).
+* In BioNetGen 2.9.3 and earlier, a negative numeric literal as the base of ``^`` is
+  written unbracketed, because the sign is part of the number: ``-2^x`` and even
+  ``(-2)^x`` (the parentheses are dropped at parse time) reach the network file as
+  ``-2^x``, which all three simulators evaluate as ``-(2^x)`` while BNG2.pl's own parser
+  means ``(-2)^x``. The value depends on which part of BioNetGen is asked, so it is
+  refused. ``-(2)^x`` and ``-(2^x)`` are unambiguous and are accepted. BioNetGen 2.9.4
+  writes ``(-2)^x`` (RuleWorld/bionetgen#341), but the exported problem may be simulated
+  with an earlier release, so the refusal stays.
+* In BioNetGen 2.9.3 and earlier, ``if(c, a, b)`` is ``a`` in run_network only when ``c``
+  exceeds 0.5 (Network3's ``If``), but whenever ``c`` is nonzero in bngsim, NFsim and
+  BNG2.pl's parser. The two agree when ``c`` is a comparison or ``&&``/``||``, which is
+  exactly 1 or 0, so any other condition is refused (review of #908). BioNetGen 2.9.4
+  fixed run_network (RuleWorld/bionetgen#342); the refusal stays for earlier releases.
 * ``**``, ``~=``, ``!`` and ``~`` are accepted by BNG2.pl but rejected by ``run_network``
   and NFsim (muParser) and bngsim (ExprTk), so a model whose function uses one cannot be
   simulated at all. They are refused as malformed rather than given a meaning no simulator
@@ -251,10 +254,11 @@ class _Parser:
             if node[0] == 'lit' and node[2]:
                 raise NotImplementedError(
                     "it raises a negative number to a power (a literal such as '-2^x' or "
-                    "'(-2)^x'). BNG2.pl reads that as (-2)^x, but it writes the literal into "
-                    "the network file as '-2^x', which run_network, NFsim and bngsim evaluate "
-                    "as -(2^x), so the value depends on which part of BioNetGen computes it. "
-                    "Write '-(2^x)' or '(-(2))^x' to say which one is meant")
+                    "'(-2)^x'). BNG2.pl reads that as (-2)^x, but BioNetGen 2.9.3 and earlier "
+                    "write the literal into the network file as '-2^x', which run_network, "
+                    "NFsim and bngsim evaluate as -(2^x), so the value depends on which part "
+                    "of BioNetGen computes it. Write '-(2^x)' or '(-(2))^x' to say which one "
+                    "is meant")
             node = ('pow', node, self._operand())
         return node
 
@@ -303,10 +307,11 @@ class _Parser:
                 # picks the same branch; any other condition value may not be.
                 raise NotImplementedError(
                     "its if() condition is not a comparison or a logical expression. "
-                    "run_network (BNG2.pl's ODE and SSA simulator) takes the first branch only "
-                    "when the condition exceeds 0.5, while bngsim, NFsim and BNG2.pl's own "
-                    "parser take it whenever the condition is nonzero, so the value depends on "
-                    "which part of BioNetGen computes it. Write the condition as a comparison, "
+                    "In BioNetGen 2.9.3 and earlier, run_network (BNG2.pl's ODE and SSA "
+                    "simulator) takes the first branch only when the condition exceeds 0.5, "
+                    "while bngsim, NFsim and BNG2.pl's own parser take it whenever the "
+                    "condition is nonzero, so the value depends on which part of BioNetGen "
+                    "computes it. Write the condition as a comparison, "
                     "such as 'if(x != 0, a, b)' or 'if(x > 0.5, a, b)', to say which is meant")
             return ('call', name, tuple(args))
         if name in self._callable:

@@ -29,7 +29,9 @@ at l.2036):
 * ``_pi`` and ``_e`` are zero-argument *functions*, written ``_pi()``/``_e()``.
   Bare ``_pi`` is not a name BNG2.pl resolves.
 * Comparison and logical operators yield 1.0/0.0, and ``if(cond, a, b)`` selects
-  on ``cond != 0``. BNG2.pl evaluates all three arguments before selecting, so
+  on ``cond != 0``. (BNG2.pl 2.9.4 and 2.9.5 give ``2&&3`` as 3, the last operand, where
+  2.9.3, run_network and bngsim give 1, RuleWorld/bionetgen#377; the table in the tests
+  records the exception.) BNG2.pl evaluates all three arguments before selecting, so
   ``if(1, 5, 1/0)`` is an error there and here.
 * Division is floating point throughout.
 
@@ -316,10 +318,10 @@ class _Parser:
         if self._source == "bngl" and base and literal:
             raise BnglExpressionError(
                 f"{self._text!r} raises a negative number to a power, which BioNetGen reads "
-                "two ways. BNG2.pl's arithmetic gives -2^2 as (-2)^2 = 4, but BNG2.pl copies "
-                "the text unchanged into the network file it writes, and run_network and "
-                "bngsim read it there as -(2^2) = -4. Add parentheses to say which is meant, "
-                "as in (-2)^2 or -(2^2)."
+                "two ways. BNG2.pl's arithmetic gives -2^2 as (-2)^2 = 4, but BioNetGen 2.9.3 "
+                "and earlier copy the text unchanged into the network file they write, and "
+                "run_network and bngsim read it there as -(2^2) = -4. Add parentheses to say "
+                "which is meant, as in (-2)^2 or -(2^2)."
             )
         return value
 

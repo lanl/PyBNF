@@ -48,6 +48,8 @@ from pybnf.petab._bngl import parse_model
 from pybnf.petab.formula import bngl_body_to_petab_math
 from pybnf.printing import PybnfError
 
+from ._bionetgen import BIONETGEN_2_9_4, bionetgen_version
+
 # A crafted BNGL model whose measurement model is a Boehm-style quotient of sums over
 # observables (obsA/obsB) and parameters (kA/kB/kC) -- a multi-operator expression with
 # no SBML required. Actionless (new-era, ADR-0028): export reads the experiment surface
@@ -229,6 +231,8 @@ class TestExportInlineTranslator:
 # and the numbers below are the function columns of the .gdat at t = 0 and t = 1, where obsA
 # is 10 and 9.048374519482. bngsim 0.15.1 reading the same .net computes the same numbers.
 # test_bng_oracle_table_matches_a_live_bng2pl re-derives the table when BNG2.pl is on PATH.
+# BioNetGen 2.9.5 gives the same numbers, except for the rows of BNG_ORACLE_SIMULATOR_ONLY
+# that 2.9.4 changed (BNG_ORACLE_SIMULATOR_ONLY_2_9_4).
 
 BNG_ORACLE_MODEL = """\
 begin model
@@ -322,15 +326,25 @@ BNG_ORACLE = [
 ]
 
 #: Bodies the simulators evaluate differently from BNG2.pl's own parser, or from one another,
-#: which the exporter therefore refuses: the network file carries ``-2^2`` (parentheses and
-#: all are dropped), which run_network and bngsim read as -(2^2), while BNG2.pl's parser
-#: means (-2)^2 = 4; and run_network's if() takes the first branch only when the condition
-#: exceeds 0.5 (Network3's If()), where bngsim, NFsim and BNG2.pl's parser take it whenever
-#: the condition is nonzero, so r3 is kB = 3 here and kA = 2 in bngsim.
+#: in BioNetGen 2.9.3, which the exporter therefore refuses: the network file carries ``-2^2``
+#: (parentheses and all are dropped), which run_network and bngsim read as -(2^2), while
+#: BNG2.pl's parser means (-2)^2 = 4; and run_network's if() takes the first branch only when
+#: the condition exceeds 0.5 (Network3's If()), where bngsim, NFsim and BNG2.pl's parser take
+#: it whenever the condition is nonzero, so r3 is kB = 3 here and kA = 2 in bngsim.
+#: BioNetGen 2.9.4 fixed both (:data:`BNG_ORACLE_SIMULATOR_ONLY_2_9_4`), but users of an
+#: earlier release still get the old values, so the refusals stay.
 BNG_ORACLE_SIMULATOR_ONLY = [
     ('r1', '-2^2 + obsA', 6.0, 5.048374519482),
     ('r2', '(-2)^2 + obsA', 6.0, 5.048374519482),
     ('r3', 'if(kD - 0.5, kA, kB)', 3.0, 3.0),
+]
+
+#: What run_network gives for the rows above from BioNetGen 2.9.4 on: ``(-2)^2`` is written
+#: in parentheses (RuleWorld/bionetgen#341), and if() takes any nonzero condition (#342).
+BNG_ORACLE_SIMULATOR_ONLY_2_9_4 = [
+    ('r1', '-2^2 + obsA', 14.0, 13.04837451948),
+    ('r2', '(-2)^2 + obsA', 14.0, 13.04837451948),
+    ('r3', 'if(kD - 0.5, kA, kB)', 2.0, 2.0),
 ]
 
 
@@ -489,9 +503,11 @@ class TestBioNetGenGrammar:
 
     @pytest.mark.bionetgen
     def test_simulators_disagree_on_an_if_whose_condition_is_not_a_comparison(self, tmp_path):
-        """Why if(c, a, b) is refused unless c is a comparison or a logical expression: BNG2.pl's
-        run_network and bngsim, reading the same network file, pick different branches when c
-        is 0.2, while with c written as a comparison they agree, and that form exports."""
+        """Why if(c, a, b) is refused unless c is a comparison or a logical expression: in
+        BioNetGen 2.9.3, run_network and bngsim, reading the same network file, pick different
+        branches when c is 0.2, while with c written as a comparison they agree, and that form
+        exports. From 2.9.4 run_network agrees with bngsim (RuleWorld/bionetgen#342), but a
+        network file is simulated by whatever run_network the user has, so the refusal stays."""
         import shutil
         import subprocess
         pytest.importorskip('petab')
@@ -508,7 +524,9 @@ class TestBioNetGenGrammar:
         result = bngsim.Simulator(bngsim.Model.from_net(str(tmp_path / 'm.net')),
                                   method='ode').run(t_span=(0.0, 1.0), n_points=2)
         by_bngsim = dict(zip(result.expression_names, np.asarray(result.expressions)[0]))
-        assert (run_network['fi'], by_bngsim['fi']) == (3.0, 2.0)   # kB, kA
+        fixed = bionetgen_version(shutil.which('BNG2.pl')) >= BIONETGEN_2_9_4
+        assert (run_network['fi'], by_bngsim['fi']) == ((2.0, 2.0) if fixed    # kA, kA
+                                                        else (3.0, 2.0))       # kB, kA
         assert (run_network['fc'], by_bngsim['fc']) == (2.0, 2.0)
         ent = parse_model(BNG_ORACLE_MODEL.format(functions=functions))
         with pytest.raises(NotImplementedError, match=r'if\(\) condition'):
@@ -518,8 +536,9 @@ class TestBioNetGenGrammar:
 
     @pytest.mark.bionetgen
     def test_bng_oracle_table_matches_a_live_bng2pl(self, tmp_path):
-        """Re-derive BNG_ORACLE and BNG_ORACLE_SIMULATOR_ONLY from BNG2.pl itself, and check
-        every emitted formula against the live .gdat, so the table cannot quietly rot."""
+        """Re-derive BNG_ORACLE and BNG_ORACLE_SIMULATOR_ONLY (for the BioNetGen installed)
+        from BNG2.pl itself, and check every emitted formula against the live .gdat, so the
+        table cannot quietly rot."""
         import shutil
         import subprocess
         pytest.importorskip('petab')
@@ -533,7 +552,10 @@ class TestBioNetGenGrammar:
         live = [dict(zip(header, map(float, ln.split()))) for ln in lines[1:]]
         assert [row['obsA'] for row in live] == pytest.approx(BNG_ORACLE_OBS_A, rel=1e-12)
         ent = parse_model(_oracle_model_text())
-        for name, body, v0, v1 in BNG_ORACLE + BNG_ORACLE_SIMULATOR_ONLY:
+        simulator_only = (BNG_ORACLE_SIMULATOR_ONLY_2_9_4
+                          if bionetgen_version(shutil.which('BNG2.pl')) >= BIONETGEN_2_9_4
+                          else BNG_ORACLE_SIMULATOR_ONLY)
+        for name, body, v0, v1 in BNG_ORACLE + simulator_only:
             assert [row[name] for row in live] == pytest.approx([v0, v1], rel=1e-12), name
         for name, body, _v0, _v1 in BNG_ORACLE:
             formula = bngl_body_to_petab_math(body, ent, function_name=name)

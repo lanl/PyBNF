@@ -118,7 +118,7 @@ bundle on demand; generated copies are deliberately not committed in this galler
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Kozer-2013/egfr_nf
 pybnf -c egfr_nf.conf                 # NFsim is cluster-scale: run large fits on a cluster
 python make_petab.py                 # generate and validate a local PEtab bundle

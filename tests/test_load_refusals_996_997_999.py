@@ -27,10 +27,11 @@ import numpy as np
 import pytest
 from scipy import integrate, optimize, special, stats
 
+from ._bionetgen import BIONETGEN_2_9_4, bionetgen_version
 from .context import algorithms, config, objective, parse, printing, pset
 from pybnf import bngsim_model
 from pybnf.algorithms import base as algorithm_base
-from pybnf.bngsim_model.grid import bng2pl_network_free_refusals
+from pybnf.bngsim_model.grid import BNG2PL_NF_GRID, bng2pl_network_free_refusals
 from pybnf.config_schema import _default_bng_command
 from pybnf.data import Data
 from pybnf.noise import NegBinomial
@@ -699,13 +700,23 @@ def test_bng2pl_refuses_exactly_the_network_free_actions_the_predicate_lists(tmp
     assert len(written) == 3                                     # what PyBNF writes for each
     run_dir = tmp_path / 'bng'
     run_dir.mkdir()
+    nfsim_2 = bionetgen_version(bng) >= BIONETGEN_2_9_4
     for i, action in enumerate(written + _HAND_WRITTEN):
         path = run_dir / ('a%d.bngl' % i)
         path.write_text(_NF_MODEL + action + '\n')
         done = subprocess.run([bng, path.name], cwd=run_dir, capture_output=True, text=True,
                               timeout=120)
         listed = bng2pl_network_free_refusals([action])
-        if listed:
+        if listed and nfsim_2 and listed[0][3] == BNG2PL_NF_GRID and 'sample_times' in action:
+            # NFsim 2 (BioNetGen 2.9.4) runs sample_times when the action has no t_end, and
+            # stops, with a message that does not name the cause, when it has one
+            # (RuleWorld/bionetgen#378). The
+            # predicate refuses both, as BioNetGen 2.9.3 needs.
+            assert (done.returncode == 0) == ('t_end' not in action), (action,
+                                                                         done.stdout[-2000:])
+            if 't_end' in action:
+                assert 'values must be strictly increasing' in done.stdout, action
+        elif listed:
             assert done.returncode != 0, action
             assert listed[0][2] in done.stdout + done.stderr, action
         else:

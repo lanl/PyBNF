@@ -67,6 +67,8 @@ from pybnf.petab.measurements import (
     row_varying_observable_ids,
 )
 
+from ._bionetgen import BIONETGEN_2_9_4, bionetgen_version
+
 # The #894 column-mean fixture and its three objective oracles live with the exporter tests.
 from .test_petab_export import (
     _COLUMN_MEAN_SPELLINGS,
@@ -5488,10 +5490,24 @@ class TestFixedModelParameterImport:
     def test_a_directive_that_runs_the_protocol_block_is_refused(self, tmp_path):
         model = ((FIXEDSIGMA_DIR / 'fixedsigma_model.bngl').read_text()
                  + '\nbegin protocol\n  setParameter("v3", 3)\nend protocol\n')
+        # BNG2.pl 2.9.3 runs the protocol block from inside the call's options, so v3 ends at
+        # the protocol's 3. BioNetGen 2.9.4 still evaluates the options as Perl, but they can
+        # no longer reach the model, so it stops. PyBNF refuses the line either way.
         call = 'generate_network({overwrite=>1, ($model->simulate_protocol({})) x 0})'
-        assert _v3_after_bng2pl(
-            tmp_path / 'bng', model.replace('    v3 3\n', '    v3 10\n')
-            + f'begin actions\n{call}\nwriteModel({{prefix=>"after"}})\nend actions\n') == 3.0
+        actions = (model.replace('    v3 3\n', '    v3 10\n')
+                   + f'begin actions\n{call}\nwriteModel({{prefix=>"after"}})\nend actions\n')
+        if bionetgen_version(shutil.which('BNG2.pl')) >= BIONETGEN_2_9_4:
+            import subprocess
+            run_dir = tmp_path / 'bng'
+            run_dir.mkdir()
+            (run_dir / 'm.bngl').write_text(actions)
+            stopped = subprocess.run([shutil.which('BNG2.pl'), 'm.bngl'], cwd=run_dir,
+                                     capture_output=True, text=True)
+            assert stopped.returncode != 0 and not (run_dir / 'after.bngl').exists()
+            assert ("Can't call method \"simulate_protocol\" on an undefined value"
+                    in stopped.stdout + stopped.stderr)
+        else:
+            assert _v3_after_bng2pl(tmp_path / 'bng', actions) == 3.0
         yaml = _fixed_v3_problem(tmp_path,
                                  model_text=model + f'begin actions\n  {call}\nend actions\n')
         with pytest.raises(PybnfError, match="A directive's arguments must be plain values"):

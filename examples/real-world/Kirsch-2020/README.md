@@ -51,7 +51,7 @@ deposition exists.
 ## Run
 
 ```bash
-export BNGPATH="$HOME/Simulations/BioNetGen-2.9.3"   # folder with BNG2.pl
+export BNGPATH="$HOME/Simulations/BioNetGen-2.9.5"   # folder with BNG2.pl
 cd examples/real-world/Kirsch-2020/phosphoswitch_bpsl
 pybnf -c phosphoswitch_bpsl.conf
 ```
