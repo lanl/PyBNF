@@ -337,3 +337,101 @@ def test_parameter_scan_over_a_name_a_function_reads(method, tmp_path, monkeypat
     assert list(out['kd']) == list(points)
     for kd, count in zip(points, out['Atot']):
         assert _within_binomial(count, _N0, math.exp(-2 * kd)), (kd, count)
+
+
+# --------------------------------------------------------------------------------------
+# Second round: legacy __FREE tokens set by actions and conditions (the #874 fix)
+
+# A decays at 2*kd__FREE, written inline in the rule, and starts at A0__FREE: both tokens are
+# read only outside the parameters block. On origin/main every check below failed: the
+# tokens kept their values in the XML.
+_TOKENS_BLOCK = 'kq 1\n'
+
+
+@needs_bng2
+@pytest.mark.bngsim
+@pytest.mark.parametrize('method', [
+    pytest.param('nf', marks=pytest.mark.bngsim_nfsim),
+    pytest.param('rm', marks=pytest.mark.bngsim_rulemonkey),
+])
+def test_a_free_token_set_by_a_scan_a_set_parameter_or_a_condition_reaches_the_session(
+        method, tmp_path, monkeypatch):
+    from pybnf.pset import Mutation, MutationSet
+    text = ('begin model\nbegin parameters\n' + _TOKENS_BLOCK + 'end parameters\n'
+            'begin molecule types\n  A()\nend molecule types\n'
+            'begin seed species\n  A()  A0__FREE\nend seed species\n'
+            'begin observables\n  Molecules Atot A()\nend observables\n'
+            'begin reaction rules\n  A() -> 0  2*kd__FREE\nend reaction rules\nend model\n')
+    sim = 'simulate({{method=>"{m}",t_start=>0,t_end=>1,n_steps=>1,suffix=>"{s}"}})'
+    text += ('begin actions\n'
+             + sim.format(m=method, s='tc') + '\n'
+             + f'parameter_scan({{method=>"{method}",parameter=>"kd__FREE",'
+               'par_scan_vals=>[0.25,1.0],t_start=>0,t_end=>1,n_steps=>1,suffix=>"scan"})\n'
+             + 'setParameter("A0__FREE", 5000)\nresetConcentrations()\n'
+             + sim.format(m=method, s='p2') + '\nend actions\n')
+    model = _model(text, tmp_path)
+    assert set(model.param_names) == {'A0__FREE', 'kd__FREE'}
+    model.mutants = [MutationSet([Mutation('kd__FREE', '=', 1.0)], suffix='_fast'),
+                     MutationSet([Mutation('A0__FREE', '=', 5000.0)], suffix='_small')]
+    xml = _staged_xml(model, {'kd__FREE': 0.1, 'A0__FREE': 100.0}, tmp_path, 'backend')
+    fitted = pset.PSet([pset.FreeParameter('kd__FREE', 'uniform_var', 0, 1e5, value=0.5),
+                        pset.FreeParameter('A0__FREE', 'uniform_var', 0, 1e5, value=20000.0)])
+    out = _backend(model, xml, monkeypatch).copy_with_param_set(fitted).execute(
+        str(tmp_path), 'job', 60)
+
+    # By hand: the fit gives 20000 molecules decaying at 2*0.5 = 1 (the XML's defaults give
+    # 100 at 0.2); each scan point decays at 2*kd__FREE; setParameter and the reset start p2
+    # from 5000; the conditions give rate 2, and a start of 5000.
+    assert out['tc']['Atot'][0] == _N0
+    assert _within_binomial(out['tc']['Atot'][-1], _N0, math.exp(-1.0))
+    for kd, count in zip(out['scan']['kd__FREE'], out['scan']['Atot']):
+        assert _within_binomial(count, _N0, math.exp(-2 * kd)), (kd, count)
+    assert out['p2']['Atot'][0] == 5000
+    assert _within_binomial(out['p2']['Atot'][-1], 5000, math.exp(-1.0))
+    assert _within_binomial(out['tc_fast']['Atot'][-1], _N0, math.exp(-2.0))
+    assert out['tc_small']['Atot'][0] == 5000
+
+
+# --------------------------------------------------------------------------------------
+# Second round: a parameter defined as exactly another parameter's name (#1101, the general
+# form of #878)
+
+_BARE_REFERENCE_REASON = (
+    '#1101, pre-existing (origin/main does the same), the general form of #878: '
+    '_evaluate_bngl_params '
+    'tries "the right-hand side is a key" before "the name is a key", so a parameter whose '
+    'definition is exactly another set name takes that name\'s value and ignores the value '
+    'set on it directly. #878 reports it for `kdeg kdeg__FREE`; it is not limited to __FREE '
+    'tokens.')
+
+
+@needs_bng2
+@pytest.mark.xfail(strict=True, reason=_BARE_REFERENCE_REASON)
+def test_a_parameter_defined_as_another_fitted_parameter_keeps_its_own_fitted_value(
+        tmp_path, monkeypatch):
+    # Edition 2: ka and kb are both fitted (bound by id); ka's nominal definition is kb.
+    model = _model(_text('kb 1\nka kb\n', 'ka'), tmp_path)
+    fitted = {'ka': 2.0, 'kb': 0.5}
+    oracle, _ = _bng2_values(_staged_xml(model, fitted, tmp_path, 'oracle'))
+    assert (oracle['ka'], oracle['kb']) == (2.0, 0.5)       # BNG2.pl: each its own fit
+    xml = _staged_xml(model, {'ka': 1.0, 'kb': 1.0}, tmp_path, 'backend')
+    run = _backend(model, xml, monkeypatch).copy_with_param_set(
+        pset.PSet([_free(n, v) for n, v in fitted.items()]))
+    session = _RecordingSession()
+    run._apply_param_overrides(session, run._build_nf_param_overrides())
+    assert _session_view(xml, session.set)['ka'] == 2.0     # the backend gives 0.5
+
+
+@needs_bng2
+@pytest.mark.xfail(strict=True, reason=_BARE_REFERENCE_REASON)
+def test_set_parameter_on_a_parameter_defined_as_another_set_one(tmp_path, monkeypatch):
+    # setParameter("kb", 0.5) then setParameter("ka", 2): BNG2.pl writes ka = 2.
+    actions = ['setParameter("kb", 0.5)', 'setParameter("ka", 2.0)']
+    oracle, _ = _bng2_values(_write_xml(
+        _text('kb 1\nka kb\n', 'ka', actions=[*actions, 'writeXML()']), tmp_path, 'oracle'))
+    assert (oracle['ka'], oracle['kb']) == (2.0, 0.5)
+    model = _model(_text('kb 1\nka kb\n', 'ka', actions=actions), tmp_path)
+    backend = _backend(model, _staged_xml(model, {}, tmp_path, 'backend'), monkeypatch)
+    # The inputs execute() holds after the two actions.
+    overrides = backend._build_nf_param_overrides({'kb': 0.5, 'ka': 2.0})
+    assert overrides['ka'] == oracle['ka']                   # the backend gives 0.5
