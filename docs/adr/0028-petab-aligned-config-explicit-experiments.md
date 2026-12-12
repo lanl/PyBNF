@@ -439,7 +439,10 @@ function that calls it, are refused. On a function line with neither `()` nor `=
 exporter still reads `f`, as before, so there it can refuse a name libpetab-python would accept,
 and a data column naming `f` (functions not inlined) or an inlined function calling `f` gives a
 problem libpetab-python's lint refuses. A measurement-model or noise formula from the
-configuration is written as given.
+configuration is written as given. A parameter line is read as BioNetGen reads it (#1095), so on
+one with a label libpetab-python reads otherwise (`lab : k 1`) the exporter checks `k` where
+libpetab-python reads `lab` or nothing: it can refuse a name libpetab-python accepts and miss one
+it refuses, and a job fitting `k` gives a problem libpetab-python's lint refuses.
 
 Renaming a clashing id was the alternative. PEtab has no place to record that an id was
 renamed, so the imported job would carry a name the original did not have, and a reader of the

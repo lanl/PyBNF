@@ -202,8 +202,13 @@ reads ``f``, as before: there it can refuse a name ``f`` that libpetab-python wo
 data column named ``f`` (when functions are not inlined; inlined, it is refused, as ``f`` has no
 body to inline) or an inlined function that calls ``f`` gives a problem libpetab-python's lint
 refuses. A measurement-model or noise formula from the configuration is written as given, so one
-that names a function libpetab-python cannot find gives such a problem too. In an SBML model, the
-names checked are the ids of its SBML core elements; ids on elements of SBML packages (``fbc``,
+that names a function libpetab-python cannot find gives such a problem too. A parameter line is
+read as BioNetGen reads it, so on one with a label libpetab-python 0.11.0 reads otherwise
+(``lab : k 1``, ``_l: k 1``, ``1 lab: k 1``) the export checks ``k`` where libpetab-python reads
+a parameter named by the label or none: there it can refuse a name ``k`` that libpetab-python
+would accept and miss a name ``lab`` that it refuses, and a job that fits ``k`` gives a problem
+libpetab-python's lint refuses. In an SBML model, the names checked are the ids of its SBML core
+elements; ids on elements of SBML packages (``fbc``,
 ``layout``, ...), and on the layout a Level 2 model keeps in an annotation, are left to a PEtab
 reader's own check.
 
