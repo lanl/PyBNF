@@ -323,6 +323,51 @@ def parse_model(text):
     )
 
 
+# The parts of an SBML model whose ids are not model entities in PEtab's sense (#1084). A unit
+# definition's id names a unit, a reaction's local parameter is scoped to its kinetic law, and an
+# id inside an annotation or notes belongs to another vocabulary. libpetab-python finds a model
+# entity with libsbml's ``getElementBySId``, which finds none of these, nor the ``<model>``
+# element's own id.
+_NON_ENTITY_SUBTREES = frozenset({'listOfUnitDefinitions', 'kineticLaw', 'annotation', 'notes'})
+
+
+def _is_sbml_core_tag(tag):
+    """True for an element of SBML core: a Level 1 or 2 namespace, a Level 3 ``.../core``
+    namespace, or no namespace at all. A Level 3 package element (``fbc``, ``layout``, ...) is
+    not core."""
+    if not tag.startswith('{'):
+        return True
+    ns = tag[1:].split('}', 1)[0]
+    return ns.startswith('http://www.sbml.org/sbml/level') and (
+        '/level3/' not in ns or ns.endswith('/core'))
+
+
+def entity_ids(text):
+    """``{id: element name}`` for every id PEtab v2 counts as an entity of the SBML model
+    ``text`` (#1084): the id of each SBML core element inside ``<model>`` -- a species,
+    parameter, compartment, reaction, species reference, event, function definition, and so on
+    -- except a unit definition, a reaction's local parameter, the ``<model>`` element itself,
+    and anything inside an ``<annotation>`` or ``<notes>``. This is the set libpetab-python's
+    ``CheckGloballyUniqueIds`` compares a problem's ids with."""
+    root = ET.fromstring(text)
+    model = _find_child(root, 'model')
+    if model is None:
+        model = root
+    ids = {}
+
+    def walk(element):
+        for child in element:
+            if not _is_sbml_core_tag(child.tag) or _local(child.tag) in _NON_ENTITY_SUBTREES:
+                continue
+            sid = child.get('id')
+            if sid:
+                ids.setdefault(sid, _local(child.tag))
+            walk(child)
+
+    walk(model)
+    return ids
+
+
 def set_parameter_values(text, values, note):
     """Set global ``<parameter>`` ``value`` attributes of the SBML ``text`` (#907).
 

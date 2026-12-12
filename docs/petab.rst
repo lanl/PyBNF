@@ -170,6 +170,16 @@ change into a ``condition:`` or into the model itself. A job that also binds dat
 way (``model = b.bngl : b.exp``) is refused too, naming the model and its data: the fit scores
 that data with the model's own actions as its protocol, which PEtab cannot carry.
 
+PEtab v2 also requires each id in a problem to be unique and to differ from every name the
+model declares (libpetab-python 0.11.0 checks this). PyBNF does not require that of a job's
+names, so the export refuses a job whose names would break the rule, naming each id and the
+names it comes from. The model's id is its file name without the extension, an experiment's id
+is its name (``<name>_<i>`` for dose ``i`` of a dose-response), a condition's is ``cond_<name>``
+and an observable's is ``obs_<name>`` or ``func_<name>``. So an experiment named like its model
+file is refused, as is a model parameter named ``cond_<condition>``. Rename one of the two names.
+The export does not rename an id itself: the re-imported job would then carry a name the
+original did not have.
+
 .. _petab_bngl_loader:
 
 The BNGL model loader

@@ -416,3 +416,22 @@ A `condition:` may declare that it changes nothing: `condition: basal, perturbat
 equilibration of the model as it stands, PEtab v2's `-inf` period with a blank `conditionId`;
 as a measured `condition:` it is the same as omitting one. The decision and the alternatives it
 beat are in ADR-0150 (#906).
+
+## Addendum (2026-12-11, #1084): the ids an export writes must be unique
+
+PEtab v2 requires each condition, experiment, observable, model and placeholder id, each
+mapping-table `petabEntityId` and each parameter id to be defined once in a problem and to
+differ from every name the model declares; a parameter row for a model entity refers to that
+entity, so it is the one id that may share an entity's name. libpetab-python 0.11.0 checks this
+(`CheckGloballyUniqueIds`). The names this ADR turns into ids carry no such rule in PyBNF: an
+experiment may share its model file's name, and the shipped Mitra-2019 jobs did. The exporter
+now checks the rule on the rows it is about to write and the cleaned model text, and refuses
+the job before writing any file, naming each id and every name in the job it comes from. With
+more than one model an id is compared with the models it is used with, as libpetab-python's
+`Problem.split_by_model` assigns them; a model id and a mapping-table id are compared with
+every model.
+
+Renaming a clashing id was the alternative. PEtab has no place to record that an id was
+renamed, so the imported job would carry a name the original did not have, and a reader of the
+problem could not tell. A refusal costs the user one rename in the conf or the model; the two
+Mitra-2019 jobs now name their experiment `ligand_response`.

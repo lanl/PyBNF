@@ -63,6 +63,9 @@ measurement-time marginalization, whose latent sampling time a PEtab measurement
 exact ``time`` cannot carry (#738); a fixed-duration equilibration (``equil_t_end:``) on a
 model that reads the simulation time, whose clock a PEtab period cannot restart (#896); a
 ``postprocess`` script (#899); a ``.con``/``.prop`` Constraint; an Antimony (``.ant``) model.
+A job whose names would give two PEtab ids the same value, or an id the name of a model entity,
+is refused with a ``PybnfError`` naming each id (#1084, :func:`_refuse_ids_that_are_not_unique`):
+PEtab v2 requires the ids in a problem to be unique.
 A BNGL model whose actions are more than its network definition (``generate_network``,
 ``setOption``) is refused as the fitter refuses it, with a ``PybnfError`` naming the file and
 the line (#969): under edition 2 the conf, not the model, defines the protocol. The job's
@@ -75,6 +78,7 @@ oracle is petab's full ``default_validation_tasks`` via ``Problem.from_yaml`` + 
 import logging
 import math
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -97,8 +101,11 @@ from ..pset import (
 )
 from ._bng_species import locate_bng2, network_species_names
 from ._bngl import parse_model as parse_bngl_model
+from ._sbml import entity_ids as sbml_entity_ids
 from ._sbml import parse_model as parse_sbml_model
 from .conditions import (
+    CONDITION_ID_PREFIX,
+    REF_MARKER,
     WILDTYPE_CONDITION_ID,
     PetabMappingRow,
     build_dose_response_conditions,
@@ -285,6 +292,10 @@ def export_job(conf_path, out_dir, inline_functions=False):
     # half-written problem behind.
     for mf in models:
         _model_text(mf)
+    # The ids are checked against the cleaned models, the text a PEtab reader loads (#1084).
+    _refuse_ids_that_are_not_unique(
+        conf, models, languages, model_texts, observable_rows, measurement_rows,
+        condition_rows, experiment_rows, parameter_rows, mapping_rows)
 
     write_parameter_table(parameter_rows, out_dir / 'parameters.tsv')
     write_observable_table(observable_rows, out_dir / 'observables.tsv')
@@ -677,6 +688,165 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
     # condition, so mapping.tsv / problem.yaml mapping_files stay absent then.
     return observable_rows, measurement_rows, condition_rows, experiment_rows, \
         surrogate_params, mapping_rows
+
+
+# ---------------------------------------------------------------------------
+# Globally unique ids (#1084)
+# ---------------------------------------------------------------------------
+
+def _refuse_ids_that_are_not_unique(conf, models, languages, model_texts, observable_rows,
+                                    measurement_rows, condition_rows, experiment_rows,
+                                    parameter_rows, mapping_rows):
+    """Refuse an export whose ids are not unique across the PEtab problem (#1084).
+
+    PEtab v2 requires each condition, experiment, observable, model and placeholder id, each
+    mapping-table ``petabEntityId`` other than an identity mapping, and each parameter id to be
+    defined once in the problem and to differ from every name the model declares (an entity).
+    A parameter row for a model entity refers to that entity, so a parameter id is the one id
+    that may equal an entity's name. libpetab-python 0.11.0 checks this rule
+    (``CheckGloballyUniqueIds``) and refuses a problem that breaks it. PyBNF asks no such thing
+    of a job's names: an experiment may share its model file's name, as the shipped Mitra-2019
+    examples did. So the exporter checks the rule here, on the rows it is about to write and
+    the cleaned model text a PEtab reader loads, and refuses the job naming each id and every
+    name in the job that it comes from. Renaming an id quietly instead would break the link
+    between a PyBNF name and the PEtab id it is written as.
+
+    The entities of a BNGL model are its parameters, observables, functions, molecule types,
+    compartments and seed species (:meth:`~pybnf.petab._bngl.BnglEntities.entity_kinds`); those
+    of an SBML model are the ids of its elements (:func:`~pybnf.petab._sbml.entity_ids`). With
+    more than one model, an id is compared with the entities of the models it is used with, as
+    libpetab-python's ``Problem.split_by_model`` assigns them: an experiment id with the model
+    of its measurements, a condition id with the models of the experiments that apply it, and
+    an observable id and its placeholders with the models of the measurements that use it. A
+    model id and a mapping-table id are compared with every model.
+    """
+    stem_of = {mf: Path(mf).stem for mf in models}
+    model_of_stem = {stem: mf for mf, stem in stem_of.items()}
+
+    # Each id the export defines -> [(role, detail), ...], one entry per place it is defined.
+    sources = defaultdict(list)
+
+    def add(pairs, role):
+        first = {}
+        for id_, detail in pairs:
+            if id_:
+                first.setdefault(id_, detail)
+        for id_, detail in first.items():
+            sources[id_].append((role, detail))
+
+    add(((r.condition_id, r.condition_id) for r in condition_rows), 'condition')
+    add(((r.experiment_id, r.experiment_id) for r in experiment_rows), 'experiment')
+    add(((r.observable_id, r.observable_id) for r in observable_rows), 'observable')
+    add(((stem_of[mf], mf) for mf in models), 'model')
+    placeholders = {}
+    for r in observable_rows:
+        declared = [p.strip() for column in (r.observable_placeholders, r.noise_placeholders)
+                    if column for p in column.split(';') if p.strip()]
+        placeholders[r.observable_id] = declared
+        for p in declared:   # not deduplicated: a placeholder is declared once in a problem
+            sources[p].append(('placeholder', r.observable_id))
+    add(((r.petab_id, r.model_id) for r in mapping_rows if r.petab_id != r.model_id),
+        'mapping')
+    mapped = {r.petab_id for r in mapping_rows}
+    add(((r.parameter_id, r.parameter_id) for r in parameter_rows
+         if r.parameter_id not in mapped), 'parameter')
+
+    entities = {mf: (sbml_entity_ids(model_texts[mf]) if languages[mf] == 'sbml'
+                     else parse_bngl_model(model_texts[mf]).entity_kinds())
+                for mf in models}
+    shared = {id_ for id_, defined in sources.items()
+              if any(role in ('model', 'mapping') for role, _detail in defined)}
+    if len(models) == 1:
+        used = {models[0]: set(sources)}
+    else:
+        used = {mf: set(shared) for mf in models}
+        experiment_models = defaultdict(set)
+        for r in measurement_rows:
+            mf = model_of_stem[r.model_id]
+            used[mf].add(r.observable_id)
+            used[mf].update(placeholders.get(r.observable_id, ()))
+            if r.experiment_id:
+                used[mf].add(r.experiment_id)
+                experiment_models[r.experiment_id].add(mf)
+        for r in experiment_rows:
+            if r.condition_id:
+                for mf in experiment_models[r.experiment_id]:
+                    used[mf].add(r.condition_id)
+    for mf in models:
+        for id_ in sorted(used[mf]):
+            if [role for role, _detail in sources[id_]] == ['parameter']:
+                continue   # a parameter row for a model entity refers to the entity
+            if id_ in entities[mf]:
+                sources[id_].append(('entity', (entities[mf][id_], mf)))
+
+    clashes = {id_: defined for id_, defined in sources.items() if len(defined) > 1}
+    if not clashes:
+        return
+
+    def conf_names(kind):
+        return {k[1] for k in conf if isinstance(k, tuple) and len(k) == 2 and k[0] == kind}
+
+    experiment_names = conf_names('experiment')
+    condition_names = conf_names('condition')
+    measurement_models = set(_read_measurement_models(conf))
+
+    def dose_point(id_):
+        m = re.fullmatch(r'(.+)_(\d+)', id_)
+        return (m[1], m[2]) if m and m[1] in experiment_names else None
+
+    def describe(id_, role, detail):
+        if role == 'model':
+            return (f"the model id of {Path(detail).name} (the file name without its "
+                    f"extension)")
+        if role == 'experiment':
+            if id_ in experiment_names:
+                return f"the experimentId of experiment '{id_}'"
+            point = dose_point(id_)
+            if point:
+                return f"the experimentId of dose {point[1]} of experiment '{point[0]}'"
+            return "an experimentId"
+        if role == 'condition':
+            if id_ == WILDTYPE_CONDITION_ID:
+                return "the conditionId of the base condition the exporter writes"
+            name = id_[len(CONDITION_ID_PREFIX):] if id_.startswith(CONDITION_ID_PREFIX) else ''
+            if name in condition_names:
+                return f"the conditionId of condition '{name}'"
+            point = dose_point(name) if name else None
+            if point:
+                return f"the conditionId of dose {point[1]} of experiment '{point[0]}'"
+            return "a conditionId"
+        if role == 'observable':
+            if id_ in measurement_models:
+                return f"the observableId of measurement model '{id_}'"
+            for prefix, kind in (('obs_', 'model observable'), ('func_', 'model function')):
+                if id_.startswith(prefix):
+                    return f"the observableId of the {kind} '{id_[len(prefix):]}'"
+            return "an observableId"
+        if role == 'placeholder':
+            return f"a placeholder of observable '{detail}'"
+        if role == 'mapping':
+            return f"the petabEntityId of the species '{detail}'"
+        if role == 'parameter':
+            if id_.endswith(REF_MARKER):
+                return (f"the parameterId the exporter writes for fit parameter "
+                        f"'{id_[:-len(REF_MARKER)]}'")
+            return f"the parameterId of free parameter '{id_}'"
+        kind, mf = detail
+        return f"the {kind} '{id_}' declared in {Path(mf).name}"
+
+    def joined(parts):
+        return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+    found = '; '.join(
+        f"'{id_}' for {joined([describe(id_, role, detail) for role, detail in defined])}"
+        for id_, defined in sorted(clashes.items()))
+    raise PybnfError(
+        f"This job cannot be exported to PEtab v2. PEtab requires each id in a problem to be "
+        f"unique and to differ from every name its model declares, but the export would use "
+        f"{found}. A PEtab reader refuses such a problem (libpetab-python 0.11.0 reports it "
+        f"in CheckGloballyUniqueIds). Rename one name in each case: an experiment, a "
+        f"condition or a measurement model in the conf, a model file, or a name in the "
+        f"model.")
 
 
 def _read_experiments(conf, conf_path, models):

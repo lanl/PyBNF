@@ -1,0 +1,388 @@
+"""The PEtab v2 export refuses a job whose ids would not be unique across the problem (#1084).
+
+PEtab v2 requires each condition, experiment, observable, model and placeholder id, each
+mapping-table ``petabEntityId`` and each parameter id to be defined once in a problem and to
+differ from every name the model declares; a parameter row for a model entity refers to that
+entity, so it is the one id that may share an entity's name. libpetab-python 0.11.0 checks this
+as ``CheckGloballyUniqueIds``. PyBNF asks no such thing of a job's names, so before #1084 the
+exporter wrote problems that 0.11.0 refuses, among them the two shipped Mitra-2019 examples
+(their experiment shared the model file's name).
+
+The oracle is libpetab-python itself. Each job below is exported once with the exporter's check
+turned off, and libpetab's ``CheckGloballyUniqueIds`` is run on the problem it writes. With the
+check on, the exporter must refuse exactly the jobs libpetab finds a clash in, and name the same
+ids. Those tests skip on a libpetab-python without the check (before 0.11.0). The two entity
+readers the check uses are compared with libpetab's own BNGL and SBML readers.
+"""
+
+import os
+import re
+import shutil
+from importlib import import_module
+from pathlib import Path
+
+import pytest
+
+from pybnf.petab import export as export_module
+from pybnf.petab.export import export_job
+from pybnf.printing import PybnfError
+
+# The two model readers the check uses.
+bngl_reader = import_module('pybnf.petab._bngl')
+sbml_reader = import_module('pybnf.petab._sbml')
+
+EXAMPLES =Path(__file__).resolve().parents[1] / 'examples'
+DEMO = EXAMPLES / 'demo'
+PROTOCOLS = EXAMPLES / 'tutorial' / '29_petab_protocols'
+SBML_TUTORIAL = EXAMPLES / 'tutorial' / '11_interop'
+MIXED = EXAMPLES / 'tutorial' / '31_bngl_sbml_fit'
+MITRA = EXAMPLES / 'real-world' / 'Mitra-2019'
+
+
+def _unique_ids_task():
+    """libpetab-python's CheckGloballyUniqueIds, or a skip where it has none (< 0.11.0)."""
+    lint = pytest.importorskip('petab.v2.lint')
+    task = getattr(lint, 'CheckGloballyUniqueIds', None)
+    if task is None:
+        pytest.skip('this libpetab-python has no CheckGloballyUniqueIds (added in 0.11.0)')
+    return task()
+
+
+def _ids_libpetab_finds_clashing(problem_yaml):
+    """The ids libpetab-python's CheckGloballyUniqueIds reports for an exported problem."""
+    task = _unique_ids_task()
+    from petab.v2 import Problem
+    issue = task.run(Problem.from_yaml(str(problem_yaml)))
+    if issue is None:
+        return set()
+    # "Identifiers must be unique within the PEtab problem: `a` (x, y); `b` (x, z)"
+    return set(re.findall(r'`([^`]+)` \(', issue.message))
+
+
+def _ids_the_exporter_refuses(message):
+    # "... the export would use 'a' for X and Y; 'b' for X and Z. ..."
+    return set(re.findall(r"'([^']+)' for ", message))
+
+
+# ---------------------------------------------------------------------------
+# The jobs: shipped examples, as shipped and with one name changed
+# ---------------------------------------------------------------------------
+
+def _copy(src, tmp_path):
+    job = tmp_path / 'job'
+    shutil.copytree(src, job, ignore=shutil.ignore_patterns('output*'))
+    return job
+
+
+def _replace(path, old, new):
+    text = path.read_text()
+    assert text.count(old) == 1, (path, old)
+    path.write_text(text.replace(old, new))
+
+
+def _add_bngl_parameter(model, name):
+    _replace(model, 'begin parameters', f'begin parameters\n  {name} 1')
+
+
+def _washout(tmp_path, experiment=None, parameter=None):
+    job = _copy(PROTOCOLS, tmp_path)
+    conf = job / 'washout.conf'
+    if experiment:
+        _replace(conf, 'experiment: washout,', f'experiment: {experiment},')
+    if parameter:
+        _add_bngl_parameter(job / 'inducible_gene.bngl', parameter)
+    return conf
+
+
+def _species_wash(tmp_path, parameter=None):
+    """The washout job with its wash also setting the species A() to 0, which the export writes
+    through the mapping table as ``species_A``. Naming the species needs BNG2.pl."""
+    bngpath = os.environ.get('BNGPATH')
+    if not bngpath or not (Path(bngpath) / 'BNG2.pl').is_file():
+        pytest.skip('BNG2.pl not resolvable (set BNGPATH)')
+    conf = _washout(tmp_path, parameter=parameter)
+    _replace(conf, 'condition: stim_off, perturbations: Stimulus_isOn = 0',
+             'condition: stim_off, perturbations: Stimulus_isOn = 0, "A()" = 0')
+    return conf
+
+
+def _placeholder_named_like_a_parameter(tmp_path):
+    """The demo job reads its sigmas from _SD columns, so each observable declares a noise
+    placeholder (``noiseParameter1_obs_x`` for the observable x)."""
+    job = _copy(DEMO, tmp_path)
+    _add_bngl_parameter(job / 'parabola_v2.bngl', 'noiseParameter1_obs_x')
+    return job / 'demo_bng_v2.conf'
+
+
+def _dose_response(tmp_path, parameter):
+    job = _copy(PROTOCOLS, tmp_path)
+    conf = job / 'dose_response.conf'
+    _replace(conf, 'experiment: doseresponse,', 'experiment: dr,')
+    _add_bngl_parameter(job / 'inducible_gene.bngl', parameter)
+    return conf
+
+
+def _model_file_named_like_its_parameter(tmp_path):
+    job = _copy(DEMO, tmp_path)
+    (job / 'parabola_v2.bngl').rename(job / 'v1.bngl')
+    _replace(job / 'demo_bng_v2.conf', 'model: parabola_v2.bngl', 'model: v1.bngl')
+    return job / 'demo_bng_v2.conf'
+
+
+def _mitra(tmp_path, folder, experiment=None):
+    job = _copy(MITRA / folder, tmp_path)
+    conf = job / f'{folder}.conf'
+    if experiment:
+        _replace(conf, 'experiment: ligand_response,', f'experiment: {experiment},')
+    return conf
+
+
+def _sbml(tmp_path, experiment='timecourse', model_file=None, measurement_model=None):
+    """The SBML tutorial job (decay.xml: species A and B, parameter k, reaction conv), with
+    its experiment given a condition so that it has an experimentId to clash."""
+    job = _copy(SBML_TUTORIAL, tmp_path)
+    conf = job / 'fit_sbml.conf'
+    _replace(conf, 'experiment: timecourse, data: decay.exp',
+             f'condition: fast, perturbations: k = 2\n'
+             f'experiment: {experiment}, condition: fast, data: decay.exp')
+    if model_file:
+        (job / 'decay.xml').rename(job / model_file)
+        _replace(conf, '\nmodel: decay.xml\n', f'\nmodel: {model_file}\n')
+    if measurement_model:
+        _replace(conf, 'observable: Obs_A, formula: A',
+                 f'observable: {measurement_model}, formula: A')
+        _replace(job / 'decay.exp', 'Obs_A', measurement_model)
+    return conf
+
+
+def _mixed(tmp_path, low=None, high=None, sbml_file=None, bngl_parameter=None):
+    """The two-model tutorial job (binding_low.bngl: parameters kf kr A0 B0 C0; binding_high.xml:
+    species A B C, reactions assoc and dissoc), each experiment given a condition of its own
+    model (low_c, high_c) so that both have an experimentId."""
+    job = _copy(MIXED, tmp_path)
+    conf = job / 'bngl_sbml_fit.conf'
+    if bngl_parameter:
+        _add_bngl_parameter(job / 'binding_low.bngl', bngl_parameter)
+    if sbml_file:
+        (job / 'binding_high.xml').rename(job / sbml_file)
+        text = conf.read_text().replace('binding_high.xml', sbml_file)
+        conf.write_text(text)
+    _replace(conf, 'experiment: low_ligand,  model: binding_low.bngl,  data: bind_low.exp',
+             'condition: low_c, model: binding_low.bngl, perturbations: C0 = 0\n'
+             f'experiment: {low or "low_ligand"}, model: binding_low.bngl, condition: low_c, '
+             'data: bind_low.exp')
+    sbml = sbml_file or 'binding_high.xml'
+    _replace(conf, f'experiment: high_ligand, model: {sbml}, data: bind_high.exp',
+             f'condition: high_c, model: {sbml}, perturbations: kr = 0.3\n'
+             f'experiment: {high or "high_ligand"}, model: {sbml}, condition: high_c, '
+             'data: bind_high.exp')
+    return conf
+
+
+JOBS = {
+    # As shipped: nothing clashes.
+    'washout as shipped': lambda t: _washout(t),
+    'Mitra receptor as shipped': lambda t: _mitra(t, 'receptor'),
+    'Mitra receptor_nf as shipped': lambda t: _mitra(t, 'receptor_nf'),
+    # The rows of the issue's table.
+    'experiment named like the model file (Mitra before #1084)':
+        lambda t: _mitra(t, 'receptor', experiment='receptor'),
+    'experiment named like the model file, network-free':
+        lambda t: _mitra(t, 'receptor_nf', experiment='receptor_nf'),
+    'model file named like its own parameter': _model_file_named_like_its_parameter,
+    'experiment named like a condition id': lambda t: _washout(t, experiment='cond_stim_off'),
+    'experiment named like an observable id': lambda t: _washout(t, experiment='obs_A_tot'),
+    'model parameter named like a condition id':
+        lambda t: _washout(t, parameter='cond_stim_on'),
+    'dose point named like a model parameter': lambda t: _dose_response(t, parameter='dr_0'),
+    # Beyond the issue's table.
+    'experiment named like a model parameter': lambda t: _washout(t, experiment='k_prod'),
+    'experiment named like a model observable': lambda t: _washout(t, experiment='A_tot'),
+    'dose condition named like a model parameter':
+        lambda t: _dose_response(t, parameter='cond_dr_1'),
+    'SBML job as given a condition': lambda t: _sbml(t),
+    'SBML experiment named like a reaction': lambda t: _sbml(t, experiment='conv'),
+    'SBML experiment named like the SBML model element, not an entity':
+        lambda t: _sbml(t, experiment='decay', model_file='decay_model.xml'),
+    'SBML measurement model named like a species': lambda t: _sbml(t, measurement_model='B'),
+    'two models, each experiment given a condition': lambda t: _mixed(t),
+    'two models, experiment named like an entity of its own model':
+        lambda t: _mixed(t, high='assoc'),
+    'two models, experiment named like an entity of the other model only':
+        lambda t: _mixed(t, low='assoc'),
+    'two models, SBML experiment named like a BNGL-only parameter':
+        lambda t: _mixed(t, high='A0'),
+    'two models, experiment named like the other model file':
+        lambda t: _mixed(t, low='binding_high'),
+    'two models, model file named like a parameter of the other model only':
+        lambda t: _mixed(t, sbml_file='A0.xml'),
+    'two models, condition id named like a parameter of its own model':
+        lambda t: _mixed(t, bngl_parameter='cond_low_c'),
+    'two models, condition id named like a parameter of the other model only':
+        lambda t: _mixed(t, bngl_parameter='cond_high_c'),
+    'noise placeholder named like a model parameter': _placeholder_named_like_a_parameter,
+    'species wash': lambda t: _species_wash(t),
+    'species wash, species id named like a model parameter':
+        lambda t: _species_wash(t, parameter='species_A'),
+}
+
+# The jobs that must clash, and the ids that must be named, by the issue's reproduction and by
+# reading PEtab's rule (the oracle test below checks the same against libpetab itself).
+EXPECTED_CLASHES = {
+    'experiment named like the model file (Mitra before #1084)': {'receptor'},
+    'experiment named like the model file, network-free': {'receptor_nf'},
+    'model file named like its own parameter': {'v1'},
+    'experiment named like a condition id': {'cond_stim_off'},
+    'experiment named like an observable id': {'obs_A_tot'},
+    'model parameter named like a condition id': {'cond_stim_on'},
+    'dose point named like a model parameter': {'dr_0'},
+    'experiment named like a model parameter': {'k_prod'},
+    'experiment named like a model observable': {'A_tot'},
+    'dose condition named like a model parameter': {'cond_dr_1'},
+    'SBML experiment named like a reaction': {'conv'},
+    'SBML measurement model named like a species': {'B'},
+    'two models, experiment named like an entity of its own model': {'assoc'},
+    'two models, experiment named like the other model file': {'binding_high'},
+    'two models, model file named like a parameter of the other model only': {'A0'},
+    'two models, condition id named like a parameter of its own model': {'cond_low_c'},
+    'noise placeholder named like a model parameter': {'noiseParameter1_obs_x'},
+    'species wash, species id named like a model parameter': {'species_A'},
+}
+
+
+@pytest.mark.parametrize('name', sorted(JOBS))
+def test_export_refuses_exactly_the_ids_that_are_not_unique(name, tmp_path):
+    conf = JOBS[name](tmp_path)
+    expected = EXPECTED_CLASHES.get(name, set())
+    if expected:
+        with pytest.raises(PybnfError, match='CheckGloballyUniqueIds') as refused:
+            export_job(conf, tmp_path / 'out')
+        assert _ids_the_exporter_refuses(str(refused.value)) == expected
+        # The refusal comes before any file is written.
+        assert list((tmp_path / 'out').iterdir()) == []
+    else:
+        export_job(conf, tmp_path / 'out')
+        assert (tmp_path / 'out' / 'problem.yaml').is_file()
+
+
+@pytest.mark.parametrize('name', sorted(JOBS))
+def test_refusals_agree_with_libpetab(name, tmp_path, monkeypatch):
+    """The independent oracle: libpetab-python's own check on the problem the exporter writes
+    with its check turned off finds a clash in exactly the jobs the exporter refuses, and in the
+    same ids."""
+    _unique_ids_task()
+    conf = JOBS[name](tmp_path)
+    try:
+        export_job(conf, tmp_path / 'checked')
+        refused = set()
+    except PybnfError as e:
+        refused = _ids_the_exporter_refuses(str(e))
+    monkeypatch.setattr(export_module, '_refuse_ids_that_are_not_unique',
+                        lambda *args, **kwargs: None)
+    unchecked = export_job(conf, tmp_path / 'unchecked')
+    assert refused == _ids_libpetab_finds_clashing(unchecked / 'problem.yaml')
+
+
+def test_refusal_names_every_name_an_id_comes_from(tmp_path):
+    conf = _mitra(tmp_path, 'receptor', experiment='receptor')
+    with pytest.raises(PybnfError) as refused:
+        export_job(conf, tmp_path / 'out')
+    message = str(refused.value)
+    assert ("'receptor' for the experimentId of experiment 'receptor' and the model id of "
+            "receptor.bngl (the file name without its extension)") in message
+    assert 'Rename one name in each case' in message
+
+
+def test_refusal_names_a_dose_point_and_a_model_entity(tmp_path):
+    conf = _dose_response(tmp_path, parameter='dr_0')
+    with pytest.raises(PybnfError) as refused:
+        export_job(conf, tmp_path / 'out')
+    assert ("'dr_0' for the experimentId of dose 0 of experiment 'dr' and the parameter 'dr_0' "
+            "declared in inducible_gene.bngl") in str(refused.value)
+
+
+def test_refusal_names_all_three_places_an_id_comes_from(tmp_path):
+    conf = _model_file_named_like_its_parameter(tmp_path)
+    with pytest.raises(PybnfError) as refused:
+        export_job(conf, tmp_path / 'out')
+    assert ("'v1' for the model id of v1.bngl (the file name without its extension), the "
+            "parameterId of free parameter 'v1' and the parameter 'v1' declared in v1.bngl"
+            ) in str(refused.value)
+
+
+# ---------------------------------------------------------------------------
+# The entity readers, against libpetab-python's own
+# ---------------------------------------------------------------------------
+
+_SBML_L3 = '''<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+ <model id="the_model">
+  <listOfFunctionDefinitions><functionDefinition id="fdef"><math xmlns="http://www.w3.org/1998/Math/MathML"><lambda><bvar><ci>x</ci></bvar><ci>x</ci></lambda></math></functionDefinition></listOfFunctionDefinitions>
+  <listOfUnitDefinitions><unitDefinition id="per_second"><listOfUnits><unit kind="second" exponent="-1" scale="0" multiplier="1"/></listOfUnits></unitDefinition></listOfUnitDefinitions>
+  <listOfCompartments><compartment id="cell" spatialDimensions="3" size="1" constant="true"/></listOfCompartments>
+  <listOfSpecies><species id="S1" compartment="cell" initialAmount="1" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"><annotation><tag xmlns="http://example.org/a" id="annotated"/></annotation></species></listOfSpecies>
+  <listOfParameters><parameter id="k1" value="1" constant="false"/></listOfParameters>
+  <listOfReactions><reaction id="R1" reversible="false" fast="false"><listOfReactants><speciesReference id="S1_in_R1" species="S1" stoichiometry="1" constant="true"/></listOfReactants>
+   <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><ci>k_local</ci><ci>S1</ci></apply></math><listOfLocalParameters><localParameter id="k_local" value="2"/></listOfLocalParameters></kineticLaw></reaction></listOfReactions>
+  <listOfEvents><event id="E1" useValuesFromTriggerTime="true"><trigger initialValue="true" persistent="true"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><gt/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>1</cn></apply></math></trigger><listOfEventAssignments><eventAssignment variable="k1"><math xmlns="http://www.w3.org/1998/Math/MathML"><cn>2</cn></math></eventAssignment></listOfEventAssignments></event></listOfEvents>
+ </model>
+</sbml>'''
+
+_SBML_L2 = '''<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level2/version4" level="2" version="4">
+ <model id="m2">
+  <listOfCompartments><compartment id="cell" size="1"/></listOfCompartments>
+  <listOfSpecies><species id="S1" compartment="cell" initialAmount="1"/></listOfSpecies>
+  <listOfParameters><parameter id="k1" value="1"/></listOfParameters>
+  <listOfReactions><reaction id="R1" reversible="false"><listOfReactants><speciesReference species="S1"/></listOfReactants>
+   <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><ci>k_l2</ci><ci>S1</ci></apply></math><listOfParameters><parameter id="k_l2" value="2"/></listOfParameters></kineticLaw></reaction></listOfReactions>
+ </model>
+</sbml>'''
+
+
+def _libpetab_sbml_entities(text):
+    """The ids of an SBML document that libpetab-python's SBML model counts as entities."""
+    libsbml = pytest.importorskip('libsbml')
+    sbml_model = pytest.importorskip('petab._models.sbml_model')
+    document = libsbml.readSBMLFromString(text)
+    assert document.getNumErrors(libsbml.LIBSBML_SEV_ERROR) == 0, \
+        document.getErrorLog().toString()
+    is_entity = sbml_model.SbmlModel(document.getModel())._get_model_entity_checker()
+    every_id = set(re.findall(r'\bid="([^"]+)"', text))
+    return {id_ for id_ in every_id if is_entity(id_)}
+
+
+@pytest.mark.parametrize('text', [_SBML_L3, _SBML_L2], ids=['level 3', 'level 2'])
+def test_sbml_entities_are_libpetabs(text):
+    assert set(sbml_reader.entity_ids(text)) == _libpetab_sbml_entities(text)
+
+
+def test_sbml_entities_leave_out_what_libpetab_leaves_out():
+    # Read off the documents above: not the model's own id, a unit definition, a local
+    # parameter, or an id inside an annotation.
+    ids = sbml_reader.entity_ids(_SBML_L3)
+    assert set(ids) == {'fdef', 'cell', 'S1', 'k1', 'R1', 'S1_in_R1', 'E1'}
+    assert ids['R1'] == 'reaction' and ids['S1_in_R1'] == 'speciesReference'
+    assert set(sbml_reader.entity_ids(_SBML_L2)) == {'cell', 'S1', 'k1', 'R1'}
+
+
+@pytest.mark.parametrize('model', sorted(str(p.relative_to(EXAMPLES))
+                                         for p in EXAMPLES.rglob('*.xml')
+                                         if p.read_text(errors='replace').lstrip()
+                                         .startswith('<?xml')
+                                         and '<sbml' in p.read_text(errors='replace')))
+def test_shipped_sbml_model_entities_are_libpetabs(model):
+    text = (EXAMPLES / model).read_text()
+    assert set(sbml_reader.entity_ids(text)) == _libpetab_sbml_entities(text)
+
+
+@pytest.mark.parametrize('model', sorted(str(p.relative_to(EXAMPLES))
+                                         for p in EXAMPLES.rglob('*.bngl')))
+def test_shipped_bngl_model_entities_are_libpetabs(model):
+    bngl_model = pytest.importorskip('petab._models.bngl_model')
+    text = (EXAMPLES / model).read_text(errors='replace')
+    theirs = bngl_model.parse_bngl(text)
+    expected = (set(theirs.parameters) | set(theirs.observable_names)
+                | set(theirs.function_names) | set(theirs.molecule_type_names)
+                | set(theirs.compartment_names) | set(theirs.seed_species))
+    assert set(bngl_reader.parse_model(text).entity_kinds()) == expected

@@ -86,6 +86,22 @@ class BnglEntities:
     seed_species: frozenset      # {'counter()'}  (concrete species patterns)
     compartment_names: frozenset
 
+    def entity_kinds(self):
+        """``{name: kind}`` for every name PEtab v2 counts as an entity of this model (#1084):
+        its parameters, observables, functions, molecule types, compartments and seed species,
+        the namespace libpetab-python's BNGL model compares a problem's ids with. A name
+        declared as two kinds is reported as the one listed first here."""
+        kinds = {}
+        for kind, names in (('parameter', self.parameters),
+                            ('observable', self.observable_names),
+                            ('function', self.function_names),
+                            ('molecule type', self.molecule_type_names),
+                            ('compartment', self.compartment_names),
+                            ('seed species', self.seed_species)):
+            for name in names:
+                kinds.setdefault(name, kind)
+        return kinds
+
 
 def parse_model(text):
     """Parse BNGL ``text`` into a :class:`BnglEntities` (no BNG, no simulation)."""
