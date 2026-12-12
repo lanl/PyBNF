@@ -20,7 +20,10 @@ The grammar this reader is hardened against is BNG2.pl itself (the ``is_valid``
 oracle; cross-checked against the reference in the sibling ``BNG_vscode_extension``
 repo, ``docs/bngl-grammar.md``): line continuations (a trailing ``\\``), the
 ``species`` block alias (``begin species`` = ``begin seed species``), the seed-
-species ``$`` clamp marker, and the observable/function/compartment line shapes.
+species ``$`` clamp marker, and the observable/function/compartment line shapes. The
+parameters block, and the joining of continued lines, come from :mod:`pybnf._bngl_parameters`,
+the reader the model loader and the network-free bngsim backend also use, so all three read
+the same parameters and refuse the same malformed lines (#1095).
 
 One function here writes rather than reads: :func:`set_parameter_values` sets a
 ``begin parameters`` entry to the value a PEtab parameters table fixes (``estimate =
@@ -41,6 +44,8 @@ of a species, the exporter asks BNG2.pl (:mod:`._bng_species`).
 import re
 from dataclasses import dataclass
 
+from .._bngl_parameters import logical_line_spans as _logical_line_spans
+from .._bngl_parameters import parameter_definitions
 from ._tsv import num
 
 # The three observable keywords that open an observable declaration line.
@@ -89,11 +94,10 @@ class BnglEntities:
 
 def parse_model(text):
     """Parse BNGL ``text`` into a :class:`BnglEntities` (no BNG, no simulation)."""
-    parameters = {}
-    for line in _block_lines(text, 'parameters'):
-        nv = _parameter_name_value(line)
-        if nv is not None:
-            parameters[nv[0]] = nv[1]
+    # The shared parameters-block reader (#1095): a line that defines no parameter is refused
+    # with its line number, where it used to be skipped. A name defined twice keeps the
+    # last value, as BNG2.pl does.
+    parameters = {d.name: d.rhs for d in parameter_definitions(text.splitlines())}
     function_bodies = {}
     for line in _block_lines(text, 'functions'):
         nb = _function_name_body(line)
@@ -115,37 +119,6 @@ def _names(text, block_name, extractor):
     """The non-empty names ``extractor`` yields over a block's lines, as a set."""
     return frozenset(
         n for n in (extractor(line) for line in _block_lines(text, block_name)) if n)
-
-
-def _logical_line_spans(raw_lines):
-    """The comment-stripped *logical* lines of ``raw_lines`` (the physical lines of a
-    model, without line endings), each as ``(line, first, last)``: physical lines with
-    BNGL line continuations joined, plus the indices of the first and last physical line
-    the logical line was read from.
-
-    Mirrors BNG2.pl's ``readFile`` (``Perl2/BNGModel.pm``): strip the ``#``
-    comment first, then while the line ends with ``\\`` (as the last non-whitespace
-    character) drop that ``\\`` and append the next comment-stripped physical line
-    **directly** -- no separating space, so a token split across the break
-    (``1e\\`` + ``3`` -> ``1e3``) rejoins correctly. Without this, a continued
-    parameter / function / observable is truncated at the ``\\`` (e.g. a
-    ``k = \\`` line would read as the value ``'\\'``). The physical span is what lets
-    :func:`set_parameter_values` edit a parameter the reader found without a second parser.
-    """
-    out = []
-    i, n = 0, len(raw_lines)
-    while i < n:
-        first = i
-        line = raw_lines[i].split('#', 1)[0]
-        i += 1
-        while re.search(r'\\\s*$', line):
-            line = re.sub(r'\\\s*$', '', line)
-            if i >= n:
-                break                       # a dangling continuation at EOF
-            line += raw_lines[i].split('#', 1)[0]
-            i += 1
-        out.append((line.strip(), first, i - 1))
-    return out
 
 
 def _logical_lines(text):
@@ -260,11 +233,10 @@ def set_parameter_values(text, values, note):
     bare = text.splitlines()
     replacements = {}               # first physical index -> (last index, new line)
     changed = {}
-    for line, first, last in _block_line_spans(bare, 'parameters'):
-        nv = _parameter_name_value(line)
-        if nv is None or nv[0] not in values:
+    for d in parameter_definitions(bare):
+        if d.name not in values:
             continue
-        name, rhs = nv
+        name, rhs, first, last, line = d.name, d.rhs, d.first, d.last, d.line
         value = float(values[name])
         if _NUMBER.match(rhs) and float(rhs) == value:
             continue
@@ -316,13 +288,6 @@ def _strip_line_label(line):
     """
     m = re.match(r'^\d+\s+(.*)$', line) or re.match(r'^[A-Za-z]\w*:\s+(.*)$', line)
     return m.group(1) if m else line
-
-
-def _parameter_name_value(line):
-    """``(name, rhs)`` for a ``[LineLabel] Name (WS | '=') MathExpression`` line."""
-    line = _strip_line_label(line)
-    m = re.match(r'^(\w+)\s*=\s*(.+)$', line) or re.match(r'^(\w+)\s+(.+)$', line)
-    return (m.group(1), m.group(2).strip()) if m else None
 
 
 def _observable_name(line):
