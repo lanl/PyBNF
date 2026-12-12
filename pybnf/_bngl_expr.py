@@ -456,9 +456,8 @@ def evaluate_parameters(parameters: dict[str, str]) -> dict[str, float]:
     ``parameters`` maps a parameter name to its raw right-hand side, literal or
     expression, as :func:`pybnf.petab._bngl.parse_model` collects it. Values are
     resolved lazily in dependency order, so a parameter may be defined before
-    the ones it depends on. (BNG2.pl itself is stricter here -- it drops a
-    forward-referencing parameter -- but accepting the order-independent form
-    costs nothing and loses no model BNG2.pl would have accepted.)
+    the ones it depends on, as BNG2.pl allows within one parameters block (it
+    writes such a parameter as a global function, with the same value, #1096).
 
     Raises :class:`CircularParameterError` on a definition that depends on
     itself, and :class:`BnglExpressionError` on anything unparseable or on a

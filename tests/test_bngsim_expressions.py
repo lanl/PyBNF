@@ -2,7 +2,7 @@
 
 No bngsim wheel required, so these run on the bngsim-less CI tier. They pin BNGL
 evaluation of action arguments (the ROB-5 ``rint`` and no code execution), the
-top-to-bottom BNGL parameter evaluation with free-parameter overrides, and the
+BNGL parameter evaluation (BNG2.pl's order, #1096) with free-parameter overrides, and the
 BNGL/.net block parsers — none of which had direct coverage before #408. BNG2.pl
 oracles for the arithmetic itself are in test_bngl_math_eval.py.
 """
@@ -80,6 +80,62 @@ def test_evaluate_bngl_params_reads_a_parameter_named_e_or_pi_as_the_parameter()
 def test_evaluate_bngl_params_ordered_dependency():
     # b references a defined earlier -> top-to-bottom evaluation.
     assert expressions._evaluate_bngl_params([('a', '2'), ('b', 'a * 3')]) == {'a': 2.0, 'b': 6.0}
+
+
+# BNG2.pl reads the whole block before it evaluates it (#1096); the BNG2.pl oracle for these
+# is test_bngsim_nf_parameter_order.py. Each case: definitions, overrides, values by hand.
+@pytest.mark.parametrize('definitions, overrides, expected', [
+    # The last definition counts everywhere, so b reads a = 3, not the a defined above it.
+    ([('a', '1'), ('b', 'a + 1'), ('a', '3')], {}, {'a': 3.0, 'b': 4.0}),
+    # A definition reads a name defined below it.
+    ([('b', '2 * a'), ('a', '5')], {}, {'b': 10.0, 'a': 5.0}),
+    # A forward reference to a parameter set from a free one, and to one bound by id.
+    ([('b', '2 * a'), ('a', 'a__FREE')], {'a__FREE': 0.5}, {'b': 1.0, 'a': 0.5}),
+    ([('b', '2 * a'), ('a', '5')], {'a': 0.5}, {'b': 1.0, 'a': 0.5}),
+    # A redefined parameter bound by id takes its bound value for every reader.
+    ([('a', '1'), ('b', 'a + 1'), ('a', '3')], {'a': 10.0}, {'a': 10.0, 'b': 11.0}),
+    # A free token inside arithmetic, read above the parameter it feeds.
+    ([('c', 'b * 2'), ('b', 'k__FREE / 4')], {'k__FREE': 8.0}, {'c': 4.0, 'b': 2.0}),
+    # An override breaks what would otherwise be a cycle (the backend's XML has it as a number).
+    ([('a', 'b'), ('b', 'a')], {'a': 2.0}, {'a': 2.0, 'b': 2.0}),
+])
+def test_evaluate_bngl_params_reads_the_block_as_bng2_does(definitions, overrides, expected):
+    assert expressions._evaluate_bngl_params(definitions, overrides) == expected
+
+
+@pytest.mark.parametrize('definitions, cycle', [
+    ([('a', '5'), ('a', '2 * a')], 'a -> a'),             # was a = 10, top to bottom
+    ([('x', 'a'), ('a', 'b + 1'), ('b', 'a')], 'a -> b -> a'),
+])
+def test_evaluate_bngl_params_refuses_a_parameter_defined_in_terms_of_itself(definitions,
+                                                                             cycle):
+    with pytest.raises(PybnfError, match='defined in terms of itself \\(%s\\)' % cycle):
+        expressions._evaluate_bngl_params(definitions)
+
+
+def test_evaluate_bngl_params_follows_a_long_chain_of_forward_references():
+    # p0 reads p1, which reads p2, and so on; the last is defined at the bottom. A recursive
+    # evaluator hit Python's recursion limit near 80 links (#1096 review).
+    n = 5000
+    chain = [(f'p{i}', f'p{i + 1} + 1') for i in range(n)] + [(f'p{n}', '0')]
+    values = expressions._evaluate_bngl_params(chain)
+    assert values['p0'] == n and values[f'p{n}'] == 0
+
+
+def test_evaluate_bngl_params_names_the_parameter_whose_definition_fails():
+    # b reads a, defined below it, whose own definition reads a name nobody defines.
+    with pytest.raises(PybnfError, match="could not evaluate param a = 'nope \\* 2'"):
+        expressions._evaluate_bngl_params([('b', 'a + 1'), ('a', 'nope * 2')])
+
+
+def test_bngl_forward_references():
+    found = expressions._bngl_forward_references(
+        [('x', 'exp(k) + k__FREE'), ('k', '1'), ('y', 'k * z'), ('z', '2'), ('k', 'z')],
+        given=('k__FREE',))
+    # exp is called, not read, and k__FREE is given. x reads k above its first definition and
+    # y reads z above its; by the second definition of k, z is defined.
+    assert found == [('x', 'k'), ('y', 'z')]
+    assert expressions._bngl_forward_references([('a', '1'), ('b', 'a'), ('a', '2')]) == []
 
 
 def test_evaluate_bngl_params_override_whole_rhs():

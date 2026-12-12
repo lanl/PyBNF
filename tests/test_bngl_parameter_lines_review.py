@@ -250,12 +250,9 @@ def test_a_unicode_line_break_inside_a_comment_stays_in_the_comment(separator, t
     assert _bngl.parse_model(text).parameters == {'k1': '1.0', 'k2': '5'}
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    '#1096: Pre-existing, not introduced by #1095: the network-free backend evaluates the block top '
-    'to bottom, so a parameter that reads a name before that name is redefined keeps the old '
-    'value. BNG2.pl evaluates after the whole block is read, and the backend pushes its own '
-    'value into NFsim over the one BNG2.pl wrote into the XML.'))
 def test_network_free_evaluation_of_a_redefined_parameter_matches_bng2():
+    # Fixed by #1096: the backend used to evaluate the block top to bottom, so kx kept the
+    # value kd had before it was redefined, and pushed that over the one in the XML.
     defs = parameter_definitions(
         ['begin parameters', '  kd 5', '  kx 2*kd', '  kd 6', 'end parameters'])
     values = _evaluate_bngl_params([(d.name, d.rhs) for d in defs])
