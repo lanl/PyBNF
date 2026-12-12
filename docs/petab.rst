@@ -195,7 +195,9 @@ rename an id itself: the re-imported job would then carry a name the original di
 A function line in a BNGL model is read as BioNetGen reads it. libpetab-python 0.11.0 finds
 no function on a line with a label or an index (``lab: f() = ...``, ``1 f() = ...``) or on one
 with neither ``()`` nor ``=`` (``f 1``), so there the export can refuse a name ``f`` that
-libpetab-python would accept. In an SBML model, the names
+libpetab-python would accept. A data column that names a function declared on a line with a
+label or an index is refused unless the export inlines functions (``inline_functions=True``):
+an observable naming the function would name a symbol libpetab-python cannot find. In an SBML model, the names
 checked are the ids of its SBML core elements; ids on elements of SBML packages (``fbc``,
 ``layout``, ...), and on the layout a Level 2 model keeps in an annotation, are left to a PEtab
 reader's own check.

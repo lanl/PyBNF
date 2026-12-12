@@ -455,6 +455,39 @@ def test_refusal_names_both_the_time_course_and_the_dose_that_write_one_id(tmp_p
             "'dr' and the parameter") in message
 
 
+def _washout_fitting_a_function(tmp_path, label):
+    """The washout job with a function ``twice() = A_tot * 2`` declared after ``label`` and its
+    data column renamed from ``A_tot`` to ``twice``."""
+    job = _copy(PROTOCOLS, tmp_path)
+    line = '    prod_rate()  k_prod * Stimulus_isOn\n'
+    _replace(job / 'inducible_gene.bngl', line, line + f'    {label}twice() = A_tot * 2\n')
+    _replace(job / 'washout.exp', '# time\tA_tot\n', '# time\ttwice\n')
+    return job / 'washout.conf'
+
+
+@pytest.mark.parametrize('label', ['lab: ', '1 ', 'lab : ', '1 lab: '])
+def test_a_data_column_on_a_labelled_function_line_is_refused_unless_inlined(tmp_path, label):
+    # libpetab-python 0.11.0's BNGL reader finds no function on a line with a label or an
+    # index, so an observableFormula naming the function fails its lint ("Missing
+    # parameter(s)"); main 50e61336 refused the job too, reading a function named by the label.
+    conf = _washout_fitting_a_function(tmp_path, label)
+    with pytest.raises(PybnfError, match="Exp column 'twice' is the function 'twice'.*line label"):
+        export_job(conf, tmp_path / 'out')
+    assert not (tmp_path / 'out').exists() or not list((tmp_path / 'out').iterdir())
+    # Inlined, the observable is the function's body, which names model entities libpetab-python
+    # reads; its full default lint accepts the problem.
+    petab_v2 = pytest.importorskip('petab.v2')
+    out = export_job(conf, tmp_path / 'inlined', inline_functions=True)
+    issues = petab_v2.Problem.from_yaml(str(Path(out) / 'problem.yaml')).validate()
+    assert [i.message for i in issues if type(i).__name__ == 'ValidationError'] == []
+
+
+def test_a_data_column_on_an_unlabelled_function_line_still_exports(tmp_path):
+    conf = _washout_fitting_a_function(tmp_path, '')
+    out = export_job(conf, tmp_path / 'out')
+    assert 'func_twice' in (Path(out) / 'observables.tsv').read_text()
+
+
 def _sbml_with_an_id_on_every_element(level, version, packages=False):
     """An SBML document with one element of each SBML core kind (and, with ``packages``, of
     the fbc, groups, layout, qual and comp packages), built with libsbml, in which every

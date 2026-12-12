@@ -85,6 +85,10 @@ class BnglEntities:
     molecule_type_names: frozenset  # {'counter'}
     seed_species: frozenset      # {'counter()'}  (concrete species patterns)
     compartment_names: frozenset
+    # The functions declared on a line with a line label or an index (``lab: y() = ...``,
+    # ``1 y() = ...``): BNG2.pl reads the function, and libpetab-python 0.11.0's BNGL reader
+    # does not (#1084).
+    labelled_function_names: frozenset = frozenset()
 
     def entity_kinds(self):
         """``{name: kind}`` for every name PEtab v2 counts as an entity of this model (#1084):
@@ -111,10 +115,13 @@ def parse_model(text):
         if nv is not None:
             parameters[nv[0]] = nv[1]
     function_bodies = {}
+    labelled_functions = set()
     for line in _block_lines(text, 'functions'):
         nb = _function_name_body(line)
         if nb is not None:
             function_bodies[nb[0]] = nb[1]
+            if _strip_function_line_label(line) != line:
+                labelled_functions.add(nb[0])
     return BnglEntities(
         text=text,
         parameters=parameters,
@@ -124,6 +131,7 @@ def parse_model(text):
         molecule_type_names=_names(text, 'molecule types', _molecule_type_name),
         seed_species=_names(text, 'seed species', _seed_species_pattern),
         compartment_names=_names(text, 'compartments', _compartment_name),
+        labelled_function_names=frozenset(labelled_functions),
     )
 
 

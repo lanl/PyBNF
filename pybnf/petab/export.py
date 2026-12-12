@@ -1815,12 +1815,25 @@ def _classify_column(col, model, model_file, measurement_models, inline_function
     A conf-declared measurement model wins first (it is model-agnostic, ADR-0036); else the
     column must be a model observable or function (its bare name being the
     ``observableFormula``). A column matching nothing in this model raises -- naming the
-    model so a multi-model job points at the right namespace (ADR-0041)."""
+    model so a multi-model job points at the right namespace (ADR-0041).
+
+    A column that is a BNGL function declared on a line with a line label or an index
+    (``lab: y() = ...``) is refused unless functions are inlined: BNG2.pl reads the function,
+    but libpetab-python 0.11.0's BNGL reader finds none on such a line, so an observable whose
+    formula names it fails a PEtab reader's lint (#1084)."""
     if col in measurement_models:
         return 'measurement', measurement_models[col]   # the conf observableFormula, verbatim
     if col in model.observable_names:
         return 'observable', None
     if col in model.function_names:
+        if col in model.labelled_function_names and not inline_functions:
+            raise PybnfError(
+                f"Exp column '{col}' is the function '{col}' of model '{model_file}', declared "
+                f"on a line with a line label or an index ('lab: {col}() = ...'). BioNetGen "
+                f"reads that line as the function '{col}', but libpetab-python 0.11.0's BNGL "
+                f"reader finds no function on it, so the exported observable would name a "
+                f"symbol a PEtab reader cannot find. Remove the label from the line, or export "
+                f"with inline_functions=True to write the function's body instead.")
         formula = _inlined_formula(col, 'function', model, model_file) \
             if inline_functions else None
         return 'function', formula
@@ -2372,6 +2385,7 @@ class _SbmlModelView:
     compartment_names: frozenset
     function_names: frozenset = frozenset()
     function_bodies: dict = field(default_factory=dict)
+    labelled_function_names: frozenset = frozenset()
 
 
 def _model_language(model_file):

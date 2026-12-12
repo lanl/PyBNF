@@ -378,7 +378,9 @@ def entity_ids(text):
             if tag in _NOT_SEARCHED:
                 continue
             # libsbml also reads an id written with the element's own namespace prefix
-            # (``s:id``); with both forms on one element, the one written first.
+            # (``s:id``); with both forms on one element, the one written first, as libsbml
+            # takes it where it reads such a document without an error (Level 2 Version 1,
+            # Level 3 Version 1; at Level 3 Version 2 it logs errors and takes ``id``).
             prefixed = child.tag.split('}', 1)[0] + '}id' if child.tag.startswith('{') else None
             sid = next((v for k, v in child.attrib.items() if k in ('id', prefixed)), None)
             counted = not (tag in _NOT_ENTITIES
