@@ -482,6 +482,9 @@ def test_a_data_column_naming_a_function_on_a_labelled_line_is_refused(tmp_path,
 
 
 def test_a_function_calling_a_function_on_a_labelled_line_is_refused_when_inlined(tmp_path):
+    # Inlining translates the function body with the PEtab math translator, the optional
+    # 'petab' extra; without it the export stops first, naming the missing extra.
+    pytest.importorskip('petab')
     conf = _washout_fitting_a_function(tmp_path, 'lab: ')
     bngl = conf.parent / 'inducible_gene.bngl'
     _replace(bngl, '    lab: twice() = A_tot * 2\n',
