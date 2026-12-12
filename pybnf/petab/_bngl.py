@@ -356,7 +356,11 @@ def _function_name_body(line):
     function with arguments is recognised (its name captured) but yields an empty body:
     only zero-arg global functions (the BNGL measurement-model convention) are inlinable,
     and the translator raises on a non-empty argument list rather than mis-synthesizing it.
+
+    A leading line label (``1 f() = ...`` or ``lab: f() = ...``; see :func:`_strip_line_label`)
+    is dropped first, so the label is not read as the function's name (#1084).
     """
+    line = _strip_line_label(line)
     m = re.match(r'(\w+)\s*\(([^)]*)\)\s*=\s*(.+)$', line)
     if m:
         return (m.group(1), '' if m.group(2).strip() else m.group(3).strip())

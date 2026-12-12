@@ -170,15 +170,24 @@ change into a ``condition:`` or into the model itself. A job that also binds dat
 way (``model = b.bngl : b.exp``) is refused too, naming the model and its data: the fit scores
 that data with the model's own actions as its protocol, which PEtab cannot carry.
 
-PEtab v2 also requires each id in a problem to be unique and to differ from every name the
-model declares (libpetab-python 0.11.0 checks this). PyBNF does not require that of a job's
-names, so the export refuses a job whose names would break the rule, naming each id and the
-names it comes from. The model's id is its file name without the extension, an experiment's id
-is its name (``<name>_<i>`` for dose ``i`` of a dose-response), a condition's is ``cond_<name>``
-and an observable's is ``obs_<name>`` or ``func_<name>``. So an experiment named like its model
-file is refused, as is a model parameter named ``cond_<condition>``. Rename one of the two names.
-The export does not rename an id itself: the re-imported job would then carry a name the
-original did not have.
+PEtab v2 also requires identifiers to be globally unique within a problem, and
+libpetab-python 0.11.0 counts the names the model declares among them. PyBNF does not require
+that of a job's names, so the export refuses a job whose names would break the rule, naming each
+id and the names it is written for. The ids are these:
+
+- the model's id is its file name without the extension;
+- an experiment's id is its name, written when it is pre-equilibrated, applies a condition, or
+  when a condition changes a fitted parameter; dose ``i`` of a dose-response is
+  ``<name>_<i>``;
+- a condition's id is ``cond_<name>``, and that of dose ``i`` is ``cond_<experiment>_<i>``;
+- an observable's id is ``obs_<name>`` for a model observable, ``func_<name>`` for a model
+  function, and a measurement model's own name.
+
+So an experiment that applies a condition and is named like its model file is refused, as is a
+model parameter named ``cond_<condition>``. Rename one of the two names. The export does not
+rename an id itself: the re-imported job would then carry a name the original did not have. In
+an SBML model, the names checked are the ids of its SBML core elements; ids on elements of SBML
+packages (``fbc``, ``layout``, ...) are left to a PEtab reader's own check.
 
 .. _petab_bngl_loader:
 

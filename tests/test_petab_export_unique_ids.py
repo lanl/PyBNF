@@ -366,6 +366,191 @@ def test_sbml_entities_leave_out_what_libpetab_leaves_out():
     assert set(sbml_reader.entity_ids(_SBML_L2)) == {'cell', 'S1', 'k1', 'R1'}
 
 
+def _dose_response_beside(tmp_path, lines, parameter):
+    """The dose-response job (experiment renamed dr, five doses: ids dr_0..dr_4 and
+    cond_dr_0..cond_dr_4) with ``lines`` added to its conf and ``parameter`` to its model."""
+    conf = _dose_response(tmp_path, parameter)
+    _replace(conf, 'experiment: dr,', '\n'.join(lines) + '\nexperiment: dr,')
+    return conf
+
+
+def _refusal_text(conf, tmp_path):
+    with pytest.raises(PybnfError, match='CheckGloballyUniqueIds') as refused:
+        export_job(conf, tmp_path / 'out')
+    return str(refused.value)
+
+
+def test_refusal_does_not_name_a_time_course_that_writes_no_experiment_id(tmp_path):
+    # A time course with no condition, when no condition changes a fitted parameter, writes no
+    # experimentId (the model as it stands), so the id dr_0 comes from the scan's dose 0 alone.
+    conf = _dose_response_beside(tmp_path, ['experiment: dr_0, data: washout.exp'], 'dr_0')
+    message = _refusal_text(conf, tmp_path)
+    assert _ids_the_exporter_refuses(message) == {'dr_0'}
+    assert "'dr_0' for the experimentId of dose 0 of experiment 'dr' and the parameter" \
+        in message
+    assert "experiment 'dr_0'" not in message
+
+
+def test_refusal_does_not_name_a_condition_that_writes_no_row(tmp_path):
+    # A `perturbations: none` condition changes nothing and writes no conditions row, so the id
+    # cond_dr_0 comes from the scan's dose 0 alone.
+    conf = _dose_response_beside(
+        tmp_path, ['condition: dr_0, perturbations: none',
+                   'experiment: tc, condition: dr_0, data: washout.exp'], 'cond_dr_0')
+    message = _refusal_text(conf, tmp_path)
+    assert _ids_the_exporter_refuses(message) == {'cond_dr_0'}
+    assert "'cond_dr_0' for the conditionId of dose 0 of experiment 'dr' and the parameter" \
+        in message
+    assert "condition 'dr_0'" not in message
+
+
+def test_refusal_does_not_name_a_none_preequilibration_condition(tmp_path):
+    # Pre-equilibrating with a `perturbations: none` condition writes its -inf period with no
+    # condition, so the id cond_dr_0 comes from the scan's dose 0 alone.
+    conf = _dose_response_beside(
+        tmp_path, ['condition: dr_0, perturbations: none',
+                   'experiment: tc, preequilibrate: dr_0, data: washout.exp'], 'cond_dr_0')
+    message = _refusal_text(conf, tmp_path)
+    assert _ids_the_exporter_refuses(message) == {'cond_dr_0'}
+    assert "'cond_dr_0' for the conditionId of dose 0 of experiment 'dr' and the parameter" \
+        in message
+
+
+def test_refusal_does_not_name_a_scan_by_its_own_name(tmp_path):
+    # A condition that changes the fitted k_deg makes every time course write its own name,
+    # but a scan still writes only '<name>_<i>': the id dr_1 is dose 1 of dr, not the scan dr_1.
+    conf = _dose_response_beside(
+        tmp_path, ['condition: slow, perturbations: k_deg = 0.5',
+                   'experiment: tc, condition: slow, data: washout.exp',
+                   'experiment: dr_1, data: dose_response.exp'], 'dr_1')
+    message = _refusal_text(conf, tmp_path)
+    assert _ids_the_exporter_refuses(message) == {'dr_1'}
+    assert "'dr_1' for the experimentId of dose 1 of experiment 'dr' and the parameter" \
+        in message
+
+
+def test_refusal_names_both_the_time_course_and_the_dose_that_write_one_id(tmp_path):
+    # With a condition, the time course dr_0 writes its own name, as dose 0 of dr does: the
+    # message names both (that the two share one experiment is not refused here; see the
+    # docstring of the check).
+    conf = _dose_response_beside(
+        tmp_path, ['condition: off, perturbations: Stimulus_isOn = 0',
+                   'experiment: dr_0, condition: off, data: washout.exp'], 'dr_0')
+    message = _refusal_text(conf, tmp_path)
+    assert ("'dr_0' for the experimentId of experiment 'dr_0' and of dose 0 of experiment "
+            "'dr' and the parameter") in message
+
+
+def _sbml_with_an_id_on_every_element(level, version, packages=False):
+    """An SBML document with one element of each SBML core kind (and, with ``packages``, of
+    the fbc, groups, layout, qual and comp packages), built with libsbml, in which every
+    element that may carry an id at this Level and Version has one."""
+    libsbml = pytest.importorskip('libsbml')
+    doc = libsbml.SBMLDocument(level, version)
+    if packages:
+        for name, uri in (('fbc', libsbml.FbcExtension.getXmlnsL3V1V2()),
+                          ('groups', libsbml.GroupsExtension.getXmlnsL3V1V1()),
+                          ('layout', libsbml.LayoutExtension.getXmlnsL3V1V1()),
+                          ('qual', libsbml.QualExtension.getXmlnsL3V1V1()),
+                          ('comp', libsbml.CompExtension.getXmlnsL3V1V1())):
+            assert doc.enablePackage(uri, name, True) == libsbml.LIBSBML_OPERATION_SUCCESS
+            doc.setPackageRequired(name, name in ('comp', 'qual'))
+    model = doc.createModel()
+    model.setId('the_model')
+    math = libsbml.parseL3Formula
+    fd = model.createFunctionDefinition(); fd.setId('f'); fd.setMath(math('lambda(x, x)'))
+    ud = model.createUnitDefinition(); ud.setId('ud')
+    unit = ud.createUnit(); unit.setKind(libsbml.UNIT_KIND_SECOND)
+    unit.setExponent(1); unit.setScale(0); unit.setMultiplier(1)
+    if level == 2:
+        model.createCompartmentType().setId('ctype')
+        model.createSpeciesType().setId('stype')
+    c = model.createCompartment(); c.setId('c'); c.setSize(1); c.setConstant(True)
+    for sid in ('s1', 's2'):
+        sp = model.createSpecies(); sp.setId(sid); sp.setCompartment('c')
+        sp.setInitialAmount(1); sp.setHasOnlySubstanceUnits(False)
+        sp.setBoundaryCondition(False); sp.setConstant(False)
+    for pid in ('p', 'q', 'r', 'a'):
+        par = model.createParameter(); par.setId(pid); par.setValue(1)
+        par.setConstant(pid == 'p')
+    ia = model.createInitialAssignment(); ia.setSymbol('q'); ia.setMath(math('2'))
+    ar = model.createAssignmentRule(); ar.setVariable('r'); ar.setMath(math('p'))
+    rr = model.createRateRule(); rr.setVariable('a'); rr.setMath(math('0'))
+    model.createConstraint().setMath(math('p > 0'))
+    rx = model.createReaction(); rx.setId('rx'); rx.setReversible(False); rx.setFast(False)
+    for create, species in ((rx.createReactant, 's1'), (rx.createProduct, 's2')):
+        ref = create(); ref.setSpecies(species); ref.setStoichiometry(1); ref.setConstant(True)
+    rx.createModifier().setSpecies('s2')
+    law = rx.createKineticLaw(); law.setMath(math('kloc * s1'))
+    local = law.createLocalParameter() if level == 3 else law.createParameter()
+    local.setId('kloc'); local.setValue(1)
+    ev = model.createEvent(); ev.setId('ev'); ev.setUseValuesFromTriggerTime(True)
+    trigger = ev.createTrigger(); trigger.setMath(math('time > 1'))
+    trigger.setPersistent(True); trigger.setInitialValue(False)
+    ev.createDelay().setMath(math('1'))
+    if level == 3:
+        ev.createPriority().setMath(math('1'))
+    ea = ev.createEventAssignment(); ea.setVariable('q'); ea.setMath(math('3'))
+    if packages:
+        fbc = model.getPlugin('fbc'); fbc.setStrict(False)
+        objective = fbc.createObjective(); objective.setId('obj'); objective.setType('maximize')
+        fbc.setActiveObjectiveId('obj')
+        flux = objective.createFluxObjective(); flux.setReaction('rx'); flux.setCoefficient(1)
+        fbc.createGeneProduct().setLabel('g1')
+        association = rx.getPlugin('fbc').createGeneProductAssociation()
+        association.createGeneProductRef().setGeneProduct('z_gp')
+        group = model.getPlugin('groups').createGroup(); group.setKind('classification')
+        group.createMember().setIdRef('s1')
+        layout = model.getPlugin('layout').createLayout()
+        layout.setDimensions(libsbml.Dimensions(libsbml.LayoutPkgNamespaces(3, 1, 1), 1.0, 1.0))
+        layout.createSpeciesGlyph().setSpeciesId('s1')
+        qual = model.getPlugin('qual')
+        qs = qual.createQualitativeSpecies(); qs.setId('qs'); qs.setCompartment('c')
+        qs.setConstant(False)
+        model.getPlugin('comp').createPort().setIdRef('p')
+    n = 0
+    for element in model.getListOfAllElements():
+        if not element.isSetIdAttribute():
+            n += 1
+            element.setIdAttribute(f'z{n}_{element.getElementName()}')
+    if packages:   # the gene product the association names
+        model.getPlugin('fbc').getGeneProduct(0).setId('z_gp')
+    text = libsbml.writeSBMLToString(doc)
+    return text, {e.getIdAttribute(): (e.getPackageName(), e.getElementName())
+                  for e in model.getListOfAllElements() if e.isSetIdAttribute()}
+
+
+def _libpetab_finds(text, ids):
+    libsbml = pytest.importorskip('libsbml')
+    sbml_model = pytest.importorskip('petab._models.sbml_model')
+    document = libsbml.readSBMLFromString(text)
+    assert document.getNumErrors(libsbml.LIBSBML_SEV_ERROR) == 0, \
+        document.getErrorLog().toString()
+    is_entity = sbml_model.SbmlModel(document.getModel())._get_model_entity_checker()
+    return {id_ for id_ in ids if is_entity(id_)}
+
+
+@pytest.mark.parametrize('level, version', [(2, 4), (3, 1), (3, 2)],
+                         ids=['level 2 version 4', 'level 3 version 1', 'level 3 version 2'])
+def test_sbml_entities_are_libpetabs_with_an_id_on_every_core_element(level, version):
+    text, ids = _sbml_with_an_id_on_every_element(level, version)
+    assert set(sbml_reader.entity_ids(text)) == _libpetab_finds(text, set(ids) | {'the_model'})
+
+
+@pytest.mark.parametrize('version', [1, 2])
+def test_sbml_package_ids_are_the_only_ones_left_out(version):
+    # The documented limit: on SBML core the reader is libpetab's; of the package elements'
+    # ids, libsbml finds some (an fbc objective) and not others (a comp port), and the reader
+    # reads none of them.
+    text, ids = _sbml_with_an_id_on_every_element(3, version, packages=True)
+    ours = set(sbml_reader.entity_ids(text))
+    theirs = _libpetab_finds(text, set(ids))
+    core = {id_ for id_, (package, _name) in ids.items() if package == 'core'}
+    assert ours == theirs & core
+    assert theirs - core   # some package ids are libpetab entities, so the limit is real
+    assert {'obj', 'qs'} <= theirs - ours
+
+
 @pytest.mark.parametrize('model', sorted(str(p.relative_to(EXAMPLES))
                                          for p in EXAMPLES.rglob('*.xml')
                                          if p.read_text(errors='replace').lstrip()

@@ -419,17 +419,20 @@ beat are in ADR-0150 (#906).
 
 ## Addendum (2026-12-11, #1084): the ids an export writes must be unique
 
-PEtab v2 requires each condition, experiment, observable, model and placeholder id, each
-mapping-table `petabEntityId` and each parameter id to be defined once in a problem and to
-differ from every name the model declares; a parameter row for a model entity refers to that
-entity, so it is the one id that may share an entity's name. libpetab-python 0.11.0 checks this
-(`CheckGloballyUniqueIds`). The names this ADR turns into ids carry no such rule in PyBNF: an
-experiment may share its model file's name, and the shipped Mitra-2019 jobs did. The exporter
-now checks the rule on the rows it is about to write and the cleaned model text, and refuses
-the job before writing any file, naming each id and every name in the job it comes from. With
-more than one model an id is compared with the models it is used with, as libpetab-python's
-`Problem.split_by_model` assigns them; a model id and a mapping-table id are compared with
-every model.
+PEtab v2 requires identifiers to be globally unique within a problem. libpetab-python 0.11.0
+checks this as `CheckGloballyUniqueIds`, reading it to cover the names the model declares: each
+condition, experiment, observable, model and placeholder id, each mapping-table
+`petabEntityId` and each parameter id must be defined once in a problem and must differ from
+every model entity, except that a parameter row for a model entity refers to that entity and so
+may share its name. The names this ADR turns into ids carry no such rule in PyBNF: an experiment
+may share its model file's name, and the shipped Mitra-2019 jobs did. The exporter now checks
+the rule on the rows it is about to write and the cleaned model text, and refuses the job before
+writing any file, naming each id and the names in the job it is written for. With more than one
+model an id is compared with the models it is used with, as libpetab-python's
+`Problem.split_by_model` assigns them; a model id and a mapping-table id are compared with every
+model. In an SBML model the entities read are the ids of SBML core elements that libsbml's
+`getElementBySId` finds; which ids of a package element it finds depends on the package and the
+element, so those are left to a PEtab reader's check.
 
 Renaming a clashing id was the alternative. PEtab has no place to record that an id was
 renamed, so the imported job would carry a name the original did not have, and a reader of the

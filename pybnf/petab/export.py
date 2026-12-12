@@ -63,9 +63,9 @@ measurement-time marginalization, whose latent sampling time a PEtab measurement
 exact ``time`` cannot carry (#738); a fixed-duration equilibration (``equil_t_end:``) on a
 model that reads the simulation time, whose clock a PEtab period cannot restart (#896); a
 ``postprocess`` script (#899); a ``.con``/``.prop`` Constraint; an Antimony (``.ant``) model.
-A job whose names would give two PEtab ids the same value, or an id the name of a model entity,
-is refused with a ``PybnfError`` naming each id (#1084, :func:`_refuse_ids_that_are_not_unique`):
-PEtab v2 requires the ids in a problem to be unique.
+A job whose names would break PEtab v2's rule that identifiers be globally unique, as
+libpetab-python 0.11.0 checks it (an id that another table or the model also uses), is refused
+with a ``PybnfError`` naming each id (#1084, :func:`_refuse_ids_that_are_not_unique`).
 A BNGL model whose actions are more than its network definition (``generate_network``,
 ``setOption``) is refused as the fitter refuses it, with a ``PybnfError`` naming the file and
 the line (#969): under edition 2 the conf, not the model, defines the protocol. The job's
@@ -294,8 +294,8 @@ def export_job(conf_path, out_dir, inline_functions=False):
         _model_text(mf)
     # The ids are checked against the cleaned models, the text a PEtab reader loads (#1084).
     _refuse_ids_that_are_not_unique(
-        conf, models, languages, model_texts, observable_rows, measurement_rows,
-        condition_rows, experiment_rows, parameter_rows, mapping_rows)
+        conf, conf_path, models, languages, model_texts, observable_rows, measurement_rows,
+        condition_rows, experiment_rows, parameter_rows, mapping_rows, surrogate_params)
 
     write_parameter_table(parameter_rows, out_dir / 'parameters.tsv')
     write_observable_table(observable_rows, out_dir / 'observables.tsv')
@@ -694,31 +694,36 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
 # Globally unique ids (#1084)
 # ---------------------------------------------------------------------------
 
-def _refuse_ids_that_are_not_unique(conf, models, languages, model_texts, observable_rows,
-                                    measurement_rows, condition_rows, experiment_rows,
-                                    parameter_rows, mapping_rows):
+def _refuse_ids_that_are_not_unique(conf, conf_path, models, languages, model_texts,
+                                    observable_rows, measurement_rows, condition_rows,
+                                    experiment_rows, parameter_rows, mapping_rows,
+                                    surrogate_params):
     """Refuse an export whose ids are not unique across the PEtab problem (#1084).
 
-    PEtab v2 requires each condition, experiment, observable, model and placeholder id, each
-    mapping-table ``petabEntityId`` other than an identity mapping, and each parameter id to be
-    defined once in the problem and to differ from every name the model declares (an entity).
-    A parameter row for a model entity refers to that entity, so a parameter id is the one id
-    that may equal an entity's name. libpetab-python 0.11.0 checks this rule
-    (``CheckGloballyUniqueIds``) and refuses a problem that breaks it. PyBNF asks no such thing
-    of a job's names: an experiment may share its model file's name, as the shipped Mitra-2019
-    examples did. So the exporter checks the rule here, on the rows it is about to write and
-    the cleaned model text a PEtab reader loads, and refuses the job naming each id and every
-    name in the job that it comes from. Renaming an id quietly instead would break the link
-    between a PyBNF name and the PEtab id it is written as.
+    PEtab v2 requires identifiers to be globally unique within a problem. libpetab-python
+    0.11.0 checks this as ``CheckGloballyUniqueIds``: each condition, experiment, observable,
+    model and placeholder id, each mapping-table ``petabEntityId`` other than an identity
+    mapping, and each parameter id must be defined once in the problem and must differ from
+    every name the model declares (an entity). A parameter row for a model entity refers to that
+    entity, so a parameter id is the one id that may equal an entity's name. PyBNF asks no such
+    thing of a job's names: an experiment may share its model file's name, as the shipped
+    Mitra-2019 examples did. So the exporter checks the rule here, on the rows it is about to
+    write and the cleaned model text a PEtab reader loads, and refuses the job naming each id
+    and the names in the job it is written for. Renaming an id quietly instead would break the
+    link between a PyBNF name and the PEtab id it is written as.
 
     The entities of a BNGL model are its parameters, observables, functions, molecule types,
     compartments and seed species (:meth:`~pybnf.petab._bngl.BnglEntities.entity_kinds`); those
-    of an SBML model are the ids of its elements (:func:`~pybnf.petab._sbml.entity_ids`). With
-    more than one model, an id is compared with the entities of the models it is used with, as
-    libpetab-python's ``Problem.split_by_model`` assigns them: an experiment id with the model
-    of its measurements, a condition id with the models of the experiments that apply it, and
-    an observable id and its placeholders with the models of the measurements that use it. A
-    model id and a mapping-table id are compared with every model.
+    of an SBML model are the ids of its SBML core elements that libsbml's ``getElementBySId``
+    finds (:func:`~pybnf.petab._sbml.entity_ids`; ids on SBML package elements are not read).
+    With more than one model, an id is compared with the entities of the models it is used
+    with, as libpetab-python's ``Problem.split_by_model`` assigns them: an experiment id with
+    the model of its measurements, a condition id with the models of the experiments that apply
+    it, and an observable id and its placeholders with the models of the measurements that use
+    it. A model id and a mapping-table id are compared with every model.
+
+    Two of the job's names written as the same id of one table (a time course named ``dr_0``
+    beside a dose-response ``dr``) give one row set, not two ids, so they are not seen here.
     """
     stem_of = {mf: Path(mf).stem for mf in models}
     model_of_stem = {stem: mf for mf, stem in stem_of.items()}
@@ -783,38 +788,56 @@ def _refuse_ids_that_are_not_unique(conf, models, languages, model_texts, observ
     if not clashes:
         return
 
-    def conf_names(kind):
-        return {k[1] for k in conf if isinstance(k, tuple) and len(k) == 2 and k[0] == kind}
-
-    experiment_names = conf_names('experiment')
-    condition_names = conf_names('condition')
+    # What each id stands for, in the job's own names, for the message: read again only now
+    # that the job is refused. A dose-response experiment writes '<name>_<i>' and
+    # 'cond_<name>_<i>' for its dose i. Any other experiment writes its own name when it is
+    # pre-equilibrated, applies a condition, or when a condition changes a fitted parameter
+    # (every experiment then re-pins it, ADR-0027); otherwise it writes no experimentId. A
+    # condition is written as 'cond_<name>' when an experiment applies it and it is not
+    # `perturbations: none`.
+    experiments = _read_experiments(conf, conf_path, models)
+    scans = {e['name'] for e in experiments if e['type'] == 'parameter_scan'}
+    named_experiments = {
+        e['name'] for e in experiments if e['name'] not in scans and (
+            e.get('preequilibrate') is not None or e['condition'] is not None
+            or surrogate_params)}
+    unperturbed = {k[1] for k, v in conf.items()
+                   if isinstance(k, tuple) and len(k) == 2 and k[0] == 'condition' and not v[1]}
+    written_conditions = {c for e in experiments for c in (e['condition'], e.get('preequilibrate'))
+                          if c is not None and c not in unperturbed}
     measurement_models = set(_read_measurement_models(conf))
 
     def dose_point(id_):
         m = re.fullmatch(r'(.+)_(\d+)', id_)
-        return (m[1], m[2]) if m and m[1] in experiment_names else None
+        return (m[1], m[2]) if m and m[1] in scans else None
+
+    def origins(name, named):
+        """The job's names an experiment id (or a condition id without its prefix) is written
+        for: the experiment or condition of that name, and the dose of a scan."""
+        found = [name] if name in named else []
+        point = dose_point(name)
+        if point:
+            found.append(point)
+        return found
+
+    def of(found, kind):
+        return ' and of '.join(f"{kind} '{f}'" if isinstance(f, str)
+                               else f"dose {f[1]} of experiment '{f[0]}'" for f in found)
 
     def describe(id_, role, detail):
         if role == 'model':
             return (f"the model id of {Path(detail).name} (the file name without its "
                     f"extension)")
         if role == 'experiment':
-            if id_ in experiment_names:
-                return f"the experimentId of experiment '{id_}'"
-            point = dose_point(id_)
-            if point:
-                return f"the experimentId of dose {point[1]} of experiment '{point[0]}'"
-            return "an experimentId"
+            found = origins(id_, named_experiments)
+            return f"the experimentId of {of(found, 'experiment')}" if found else \
+                "an experimentId"
         if role == 'condition':
             if id_ == WILDTYPE_CONDITION_ID:
                 return "the conditionId of the base condition the exporter writes"
             name = id_[len(CONDITION_ID_PREFIX):] if id_.startswith(CONDITION_ID_PREFIX) else ''
-            if name in condition_names:
-                return f"the conditionId of condition '{name}'"
-            point = dose_point(name) if name else None
-            if point:
-                return f"the conditionId of dose {point[1]} of experiment '{point[0]}'"
-            return "a conditionId"
+            found = origins(name, written_conditions) if name else []
+            return f"the conditionId of {of(found, 'condition')}" if found else "a conditionId"
         if role == 'observable':
             if id_ in measurement_models:
                 return f"the observableId of measurement model '{id_}'"
@@ -841,12 +864,11 @@ def _refuse_ids_that_are_not_unique(conf, models, languages, model_texts, observ
         f"'{id_}' for {joined([describe(id_, role, detail) for role, detail in defined])}"
         for id_, defined in sorted(clashes.items()))
     raise PybnfError(
-        f"This job cannot be exported to PEtab v2. PEtab requires each id in a problem to be "
-        f"unique and to differ from every name its model declares, but the export would use "
-        f"{found}. A PEtab reader refuses such a problem (libpetab-python 0.11.0 reports it "
-        f"in CheckGloballyUniqueIds). Rename one name in each case: an experiment, a "
-        f"condition or a measurement model in the conf, a model file, or a name in the "
-        f"model.")
+        f"This job cannot be exported to PEtab v2. PEtab requires identifiers to be globally "
+        f"unique within a problem, and libpetab-python 0.11.0 counts the names the model "
+        f"declares among them (CheckGloballyUniqueIds), but the export would use {found}. "
+        f"Rename one name in each case: an experiment, a condition or a measurement model in "
+        f"the conf, a model file, or a name in the model.")
 
 
 def _read_experiments(conf, conf_path, models):
