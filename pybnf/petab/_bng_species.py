@@ -20,6 +20,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from .._bngl_parameters import split_lines
 from ..printing import PybnfError
 from ..pset import _subprocess_env
 
@@ -143,7 +144,8 @@ def _lookup(tmp, bng_command, stage, patterns, before, names_from, after=''):
 
 
 def _without_comments(text):
-    return '\n'.join(line.split('#', 1)[0] for line in text.splitlines())
+    # Split at \n only, as BNG2.pl does: text after a U+2028 in a comment is comment (#1097).
+    return '\n'.join(line.split('#', 1)[0] for line in split_lines(text))
 
 
 def _xml_species(path):

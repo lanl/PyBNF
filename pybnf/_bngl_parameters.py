@@ -39,6 +39,24 @@ line that starts with ``begin``, an ``end`` line that does not close it, and a b
 end are refused, as BNG2.pl's ``read_block_array`` refuses them. The value is returned as text:
 whether it is a valid expression is for the evaluator (:mod:`pybnf._bngl_expr`) or BNG2.pl to
 decide.
+
+Physical lines (#1097). BNG2.pl reads a model file a line at a time, and a line ends only at a
+line feed (``\\n``). ``str.splitlines()`` and Python's default newline translation also end
+a line at a lone ``\\r``, ``\\v``, ``\\f``, ``\\x1c``-``\\x1e``, ``\\x85``, U+2028 and U+2029.
+So when PyBNF split a model with them, text after one of these characters inside a comment
+became a line of the model: ``k2 5  # from the paper<U+2028>see table 2`` defined a parameter
+``see``. Every BNGL reader therefore reads the file with :func:`read_bngl_file` and splits it
+with :func:`split_lines`, which split as BNG2.pl does. A ``\\r\\n`` (Windows) line ending is
+read as a line ending, as before. In a comment the characters are kept, as BNG2.pl keeps
+them, except a lone ``\\r``. Outside a comment :func:`split_lines` refuses them, naming the
+line: BNG2.pl reads ``\\r``, ``\\f`` and (with Perl 5.18 or later) ``\\v`` as a space and the
+others as ordinary characters, and refuses most parameter lines that hold one of the others,
+so what the writer meant there is unclear. A lone ``\\r`` is refused in a comment too: it is a
+line ending (a file saved with classic Mac line endings has nothing else), and an editor
+shows the text after it as a line of its own, which BNG2.pl would read as part of the comment.
+No ``.bngl`` file among 2,941 (PyBNF's examples and tests, the bionetgen repository, RuleHub,
+BNGL-Models, BNGL_library) holds any of these characters, so the refusal turns away no model
+in use.
 """
 
 import re
@@ -101,6 +119,111 @@ class ParameterDefinition(NamedTuple):
     first: int
     last: int
     line: str
+
+
+# The characters other than \n at which str.splitlines() ends a line and BNG2.pl does not
+# (#1097), each as the message names it. A \r is one of them only when it is not the \r of a
+# \r\n line ending, which split_lines removes before it looks.
+_PYTHON_ONLY_LINE_BREAKS = {
+    '\r': 'a carriage return (\\r) that is not part of a \\r\\n line ending',
+    '\v': 'a vertical tab (\\v)',
+    '\f': 'a form feed (\\f)',
+    '\x1c': 'a file separator (U+001C)',
+    '\x1d': 'a group separator (U+001D)',
+    '\x1e': 'a record separator (U+001E)',
+    '\x85': 'a next-line character (U+0085)',
+    '\u2028': 'a line separator (U+2028)',
+    '\u2029': 'a paragraph separator (U+2029)',
+}
+_PYTHON_ONLY_LINE_BREAK = re.compile('[' + ''.join(_PYTHON_ONLY_LINE_BREAKS) + ']')
+
+
+class LineBreakCharacterError(PybnfError):
+    """A character that Python reads as a line break and BNG2.pl does not, where PyBNF cannot
+    tell which was meant (#1097): outside a comment, or a lone ``\\r`` anywhere.
+    ``line_number`` is 1-based, counting lines as BNG2.pl does (at ``\\n`` only); ``line`` is
+    the line, without its line ending. Like :class:`ParameterLineError`, the message does not
+    name the file."""
+
+    def __init__(self, line_number, line, character):
+        self.line_number = line_number
+        self.line = line
+        self.character = character
+        what = _PYTHON_ONLY_LINE_BREAKS[character]
+        # The line up to a little past the character, so a long line (or a whole file with
+        # classic Mac line endings, which is one line) is not quoted in full.
+        shown = line.strip(' \t')
+        end = max(60, shown.find(character) + 20)
+        shown = repr(shown[:end]) + (' ...' if len(shown) > end else '')
+        if character == '\r':
+            message = (f'Line {line_number} of the model, {shown}, holds {what}. BNG2.pl ends '
+                       'a line only at a line feed (\\n), so it does not end the line there, as '
+                       'Python and most editors do. A file saved with classic Mac line endings '
+                       'ends every line this way, and BNG2.pl reads it as one line.')
+            hint = 'Save the file with \\n or \\r\\n line endings, or remove the character.'
+        else:
+            message = (f'Line {line_number} of the model, {shown}, holds {what} outside a '
+                       'comment. BNG2.pl ends a line only at a line feed (\\n), so it does not '
+                       'read this character as a line break, as Python and some editors do. '
+                       'PyBNF refuses the line rather than guess what was meant.')
+            hint = ('Remove the character, or replace it with a line break or a space. In a '
+                    'comment (after #) it is allowed.')
+        super().__init__(message, hint=hint)
+
+    def __str__(self):
+        # As for ParameterLineError: ``args`` stay the constructor's, so it pickles.
+        return self.message
+
+
+def read_bngl_file(path):
+    """The text of the BNGL file at ``path``, as BNG2.pl reads it (#1097).
+
+    A ``\\r\\n`` line ending becomes ``\\n``, as Python's default newline translation makes it,
+    so the text of a Windows file is what it was before #1097. A ``\\r`` anywhere else is
+    kept: Python's translation would turn it into a line break, and BNG2.pl does not break a
+    line there. Split the text with :func:`split_lines`."""
+    with open(path, encoding='utf-8', errors='replace', newline='') as f:
+        return f.read().replace('\r\n', '\n')
+
+
+def split_lines(text, *, keepends=False, check=True):
+    """The physical lines of the BNGL ``text``, split as BNG2.pl splits them (#1097).
+
+    A line ends only at ``\\n``. ``str.splitlines()`` also ends one at a lone ``\\r``, ``\\v``,
+    ``\\f``, ``\\x1c``-``\\x1e``, ``\\x85``, U+2028 and U+2029, and none of these ends a line here.
+    Without ``keepends`` each line loses its ``\\n`` and the ``\\r`` of a ``\\r\\n`` ending, so
+    a Windows file reads as before. With ``keepends`` each line keeps its ending, so
+    ``''.join(split_lines(text, keepends=True)) == text``. Either way the lines are those
+    ``str.splitlines()`` gives for text that holds none of those characters: a final line
+    feed does not start an empty line, and the two forms have the same length, so an index
+    into one is an index into the other.
+
+    With ``check`` (the default), a line that holds one of those characters outside its
+    comment, or a lone ``\\r`` anywhere, is refused with :class:`LineBreakCharacterError`. In a
+    comment the others are kept, as BNG2.pl keeps them. Pass ``check=False`` only for text a
+    model loader has already read, where a refusal could no longer reach the user as a load
+    error.
+    """
+    lines = text.split('\n')
+    last = lines.pop()          # '' when text ends with \n, or is empty
+    if keepends:
+        out = [line + '\n' for line in lines]
+        if last:
+            out.append(last)
+    else:
+        out = [line[:-1] if line.endswith('\r') else line for line in lines]
+        if last:
+            out.append(last[:-1] if last.endswith('\r') else last)
+    if check:
+        for i, line in enumerate(out):
+            if keepends:
+                line = line.removesuffix('\n').removesuffix('\r')
+            found = _PYTHON_ONLY_LINE_BREAK.search(line.split('#', 1)[0])
+            if found:
+                raise LineBreakCharacterError(i + 1, line, found.group())
+            if '\r' in line:
+                raise LineBreakCharacterError(i + 1, line, '\r')
+    return out
 
 
 def logical_line_spans(raw_lines):

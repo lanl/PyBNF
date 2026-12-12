@@ -106,6 +106,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .._bngl_parameters import read_bngl_file
 from ..data import Data, observed_mean
 from ..printing import PybnfError, print0
 from ..priors import PRIOR_KEYWORD_MAP
@@ -349,7 +350,9 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     derived = {}                # SBML entity defined by others -> DerivedSymbol (inlined below, #493/#795)
     for m in models:
         loc, lang = m['location'], (m['language'] or 'bngl').lower()
-        text = (base / loc).read_text(encoding='utf-8', errors='replace')
+        # A BNGL file keeps a lone \r, which BNG2.pl does not read as a line break (#1097).
+        text = (read_bngl_file(base / loc) if lang == 'bngl'
+                else (base / loc).read_text(encoding='utf-8', errors='replace'))
         if lang == 'bngl':
             _require_no_protocol_actions(text, loc)
         model_texts[loc] = text

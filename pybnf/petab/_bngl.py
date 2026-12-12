@@ -21,9 +21,10 @@ oracle; cross-checked against the reference in the sibling ``BNG_vscode_extensio
 repo, ``docs/bngl-grammar.md``): line continuations (a trailing ``\\``), the
 ``species`` block alias (``begin species`` = ``begin seed species``), the seed-
 species ``$`` clamp marker, and the observable/function/compartment line shapes. The
-parameters block, and the joining of continued lines, come from :mod:`pybnf._bngl_parameters`,
-the reader the model loader and the network-free bngsim backend also use, so all three read
-the same parameters and refuse the same malformed lines (#1095).
+parameters block, the joining of continued lines, and the splitting of the text into lines
+(at ``\\n`` only, as BNG2.pl splits it, #1097) come from :mod:`pybnf._bngl_parameters`, the
+reader the model loader and the network-free bngsim backend also use, so all three read the
+same parameters and refuse the same malformed lines (#1095).
 
 One function here writes rather than reads: :func:`set_parameter_values` sets a
 ``begin parameters`` entry to the value a PEtab parameters table fixes (``estimate =
@@ -46,6 +47,7 @@ from dataclasses import dataclass
 
 from .._bngl_parameters import logical_line_spans as _logical_line_spans
 from .._bngl_parameters import parameter_definitions
+from .._bngl_parameters import split_lines
 from ._tsv import num
 
 # The three observable keywords that open an observable declaration line.
@@ -97,7 +99,7 @@ def parse_model(text):
     # The shared parameters-block reader (#1095): a line that defines no parameter is refused
     # with its line number, where it used to be skipped. A name defined twice keeps the
     # last value, as BNG2.pl does.
-    parameters = {d.name: d.rhs for d in parameter_definitions(text.splitlines())}
+    parameters = {d.name: d.rhs for d in parameter_definitions(split_lines(text))}
     function_bodies = {}
     for line in _block_lines(text, 'functions'):
         nb = _function_name_body(line)
@@ -123,7 +125,7 @@ def _names(text, block_name, extractor):
 
 def _logical_lines(text):
     """The comment-stripped *logical* lines of ``text`` (see :func:`_logical_line_spans`)."""
-    return [line for line, _, _ in _logical_line_spans(text.splitlines())]
+    return [line for line, _, _ in _logical_line_spans(split_lines(text))]
 
 
 def _block_line_spans(raw_lines, block_name):
@@ -157,7 +159,7 @@ def _block_lines(text, block_name):
     :func:`_logical_line_spans`), and the block is matched as in
     :func:`_block_line_spans`.
     """
-    return [line for line, _, _ in _block_line_spans(text.splitlines(), block_name)]
+    return [line for line, _, _ in _block_line_spans(split_lines(text), block_name)]
 
 
 # An action that assigns a parameter by name: ``setParameter("k", 1)``, or the swept
@@ -229,8 +231,8 @@ def set_parameter_values(text, values, note):
     rewritten lines is preserved, line endings included. A name absent from the block is
     ignored; the caller decides whether that is an error.
     """
-    ended = text.splitlines(keepends=True)
-    bare = text.splitlines()
+    ended = split_lines(text, keepends=True)
+    bare = split_lines(text)
     replacements = {}               # first physical index -> (last index, new line)
     changed = {}
     for d in parameter_definitions(bare):

@@ -81,6 +81,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import edition
+from .._bngl_parameters import read_bngl_file, split_lines
 from ..data import Data, observed_mean
 from ..objective import _NOISE_FAMILIES, _OBJECTIVE_DESUGAR
 from ..parameter_record import free_parameter_from_record
@@ -2203,7 +2204,9 @@ def _read_model(model_file, path, language):
     -- everything the language-agnostic classification reads. The dispatch is the export
     peer of the importer's :func:`~pybnf.petab.import_._model_namespace`.
     """
-    text = Path(path).read_text(encoding='utf-8', errors='replace')
+    # A BNGL file keeps a lone \r, which BNG2.pl does not read as a line break (#1097).
+    text = (read_bngl_file(path) if language == 'bngl'
+            else Path(path).read_text(encoding='utf-8', errors='replace'))
     if language == 'sbml':
         ent = parse_sbml_model(text)
         return _SbmlModelView(
@@ -2213,7 +2216,13 @@ def _read_model(model_file, path, language):
             parameters={p: ent.parameter_values.get(p) for p in ent.parameter_names},
             observable_names=ent.species_names,
             compartment_names=ent.compartment_names)
-    return parse_bngl_model(text)
+    try:
+        return parse_bngl_model(text)
+    except PybnfError as exc:
+        # The reader's refusals name the line but not the file; the importer and the
+        # configuration loader add it, and so does the exporter (#1097 review).
+        raise PybnfError(f"Model '{model_file}' could not be read as BNGL. {exc.log_message}",
+                         hint=exc.hints) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -2314,7 +2323,8 @@ def clean_model_for_petab(text, model_file='model.bngl', generate_network_option
     out = ''.join(
         _strip_action_line_index(line.lstrip()) if i in model.indexed_directive_line_indices
         else line
-        for i, line in enumerate(text.splitlines(keepends=True))
+        # Split as the loader split it (at \n only, #1097), so the indices agree.
+        for i, line in enumerate(split_lines(text, keepends=True))
         if i not in model.action_line_indices)
     if network_line is not None:
         if out and not out.endswith('\n'):
