@@ -29,7 +29,8 @@ Adapted by the author after the eighth commit, which changes texts and the wordi
 message only: its findings F1 (a function line with neither ``()`` nor ``=``) and F3 (a label
 with no white space after its colon) are the same on main 50e61336 and are not changed by this
 pull request; the docs, the ADR-0028 addendum and the changelog now state F1 and narrow the
-claim F3 tested. Their tests stay ``xfail``, now strict.
+claim F3 tested. Their tests stay ``xfail``, now strict, and after the ninth commit their two
+reasons say so before the reviewer's text.
 """
 
 import csv
@@ -219,6 +220,8 @@ def test_every_shipped_model_reads_as_libpetab_reads_it():
 
 
 _LABEL_WITHOUT_SPACE = (
+    "Same on main and not changed by this pull request; the changelog now says only that a "
+    "label followed by a space or a tab is not read as a function's name. As found at cf6a2475: "
     "FINDING F3 (trivial; main 50e61336 reads the same; BNG2.pl refuses these models): the "
     "changelog says the label is no longer read as a function's name, but on 'lab:twice() = "
     "A_tot * 2' and 'lab :twice() = A_tot * 2' (no white space after the colon) parse_model "
@@ -378,6 +381,8 @@ def test_a_column_named_like_the_label_is_refused(tmp_path):
 # ---------------------------------------------------------------------------
 
 _NEITHER_FORM_IS_WRITTEN = (
+    "Same on main and not changed by this pull request; the docs and the ADR-0028 addendum now "
+    "state it. As found at cf6a2475: "
     "FINDING F1 (low; main 50e61336 writes the same problems): the ADR addendum and the pull "
     "request say a problem the export writes never names a function a PEtab reader cannot "
     "find, and the docs give the line with neither '()' nor '=' only as a case of a refusal "

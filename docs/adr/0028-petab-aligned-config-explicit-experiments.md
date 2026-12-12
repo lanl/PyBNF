@@ -437,8 +437,8 @@ or an index declares no function to libpetab-python's BNGL reader, though BioNet
 so the exporter reads none there either: a data column naming such a function, and an inlined
 function that calls it, are refused. On a function line with neither `()` nor `=` (`f 1`) the
 exporter still reads `f`, as before, so there it can refuse a name libpetab-python would accept,
-and a data column or an inlined function naming `f` gives a problem libpetab-python's lint
-refuses. A measurement-model or noise formula from the configuration is written as given.
+and a data column naming `f` (functions not inlined) or an inlined function calling `f` gives a
+problem libpetab-python's lint refuses. A measurement-model or noise formula from the configuration is written as given.
 
 Renaming a clashing id was the alternative. PEtab has no place to record that an id was
 renamed, so the imported job would carry a name the original did not have, and a reader of the
