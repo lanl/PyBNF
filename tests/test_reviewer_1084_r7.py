@@ -152,11 +152,12 @@ USES = {
 
 
 def _documented(label, declaration, use, inline):
-    """The outcome docs/petab.rst states at 123fd36a, read by hand:
+    """The outcome docs/petab.rst states, read by hand (as adapted after the ninth commit):
 
     - with a label or an index: "a data column named f, or an inlined function that calls f, is
       refused";
-    - on ``f 1`` without a label: "a data column named f, or an inlined function that calls f,
+    - on ``f 1`` without a label: "a data column named f (when functions are not inlined;
+      inlined, it is refused, as f has no body to inline) or an inlined function that calls f
       gives a problem libpetab-python's lint refuses";
     - "A measurement-model or noise formula from the configuration is written as given, so one
       that names a function libpetab-python cannot find gives such a problem too" (it cannot
@@ -191,9 +192,8 @@ def _grid():
         for declaration in DECLARATIONS:
             for use in USES:
                 for inline in (False, True):
-                    marks = []
                     yield pytest.param(
-                        label, declaration, use, inline, marks=marks,
+                        label, declaration, use, inline,
                         id=f"{label}, {declaration}, {use}{', inlined' if inline else ''}")
 
 
@@ -289,7 +289,8 @@ def test_removing_the_label_or_the_index_is_enough_on_a_line_with_both(kept, tmp
 
 
 # ---------------------------------------------------------------------------
-# The changelog: "a line label of a form BioNetGen accepts is no longer read as a function's name"
+# The changelog (as the reviewer read it at 123fd36a): "a line label of a form BioNetGen accepts
+# is no longer read as a function's name"
 # ---------------------------------------------------------------------------
 
 _SPLIT_AFTER_THE_LABEL = (

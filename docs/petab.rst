@@ -201,10 +201,9 @@ neither ``()`` nor ``=`` (``f 1``) libpetab-python finds no function either, but
 reads ``f``, as before: there it can refuse a name ``f`` that libpetab-python would accept, and a
 data column named ``f`` (when functions are not inlined; inlined, it is refused, as ``f`` has no
 body to inline) or an inlined function that calls ``f`` gives a problem libpetab-python's lint
-refuses. A measurement-model or noise formula
-from the configuration is written as given, so one that names a function libpetab-python cannot
-find gives such a problem too. In an SBML model, the names
-checked are the ids of its SBML core elements; ids on elements of SBML packages (``fbc``,
+refuses. A measurement-model or noise formula from the configuration is written as given, so one
+that names a function libpetab-python cannot find gives such a problem too. In an SBML model, the
+names checked are the ids of its SBML core elements; ids on elements of SBML packages (``fbc``,
 ``layout``, ...), and on the layout a Level 2 model keeps in an annotation, are left to a PEtab
 reader's own check.
 
