@@ -434,10 +434,11 @@ model. In an SBML model the entities read are the ids of SBML core elements that
 `getElementBySId` finds; which ids of a package element it finds depends on the package and the
 element, so those are left to a PEtab reader's check. A BNGL function line with a line label
 or an index declares no function to libpetab-python's BNGL reader, though BioNetGen reads one,
-so the exporter reads none there either: a problem it writes never names a function a PEtab
-reader cannot find, and a data column naming such a function is refused. On a function line
-with neither `()` nor `=` (`f 1`) the exporter still reads `f`, so there it can refuse a name
-libpetab-python would accept.
+so the exporter reads none there either: a data column naming such a function, and an inlined
+function that calls it, are refused. On a function line with neither `()` nor `=` (`f 1`) the
+exporter still reads `f`, as before, so there it can refuse a name libpetab-python would accept,
+and a data column or an inlined function naming `f` gives a problem libpetab-python's lint
+refuses. A measurement-model or noise formula from the configuration is written as given.
 
 Renaming a clashing id was the alternative. PEtab has no place to record that an id was
 renamed, so the imported job would carry a name the original did not have, and a reader of the

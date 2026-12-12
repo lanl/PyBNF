@@ -67,7 +67,7 @@ _DOCUMENTED = ' Documented limit: the comment above _NOT_SEARCHED in pybnf/petab
 _READ_AS_LIBPETAB = (
     "Changed by the author (#1084, seventh commit): a function line with a line label or "
     "an index declares no function to the PEtab layer, as libpetab-python 0.11.0's BNGL "
-    "reader reads it, so the export never names a function a PEtab reader cannot find. "
+    "reader reads it: a data column or an inlined function naming it is refused. "
     "BNG2.pl reads the function after the label. Documented in docs/petab.rst, the "
     "ADR-0028 addendum and the changelog fragment for #1084.")
 _DOCUMENTED_BNGL = (' Documented: docs/petab.rst ("Exporting a PyBNF job"), the ADR-0028 '

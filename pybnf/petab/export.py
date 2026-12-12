@@ -1830,10 +1830,10 @@ def _classify_column(col, model, model_file, measurement_models, inline_function
     if col in model.labelled_function_names:
         raise PybnfError(
             f"Exp column '{col}' names the function '{col}' of model '{model_file}', declared "
-            f"on a line with a line label or an index ('lab: {col}() = ...'). BioNetGen reads "
-            f"that line as the function '{col}', but libpetab-python 0.11.0's BNGL reader finds "
-            f"no function on it, so a PEtab problem cannot refer to it. Remove the label or the "
-            f"index from the line.")
+            f"on a line that begins with a line label or an index (such as 'lab: ' or '1 '). "
+            f"BioNetGen reads that line as the function '{col}', but libpetab-python 0.11.0's "
+            f"BNGL reader finds no function on it, so a PEtab problem cannot refer to it. Remove "
+            f"the label or the index from the line.")
     raise PybnfError(
         f"Exp column '{col}' matches no observable, function, or measurement model in model "
         f"'{model_file}' (its observables: {sorted(model.observable_names)}; functions: "

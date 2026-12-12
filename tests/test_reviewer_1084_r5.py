@@ -18,7 +18,8 @@ index, unless functions are inlined. No expected value comes from PyBNF's own ou
    compared with the written ``observableFormula`` evaluated by sympy.
 5. **The output folder, listed by hand**, for whether a refused export wrote a file.
 
-A test that fails at a4855d53 is ``xfail(strict=False)`` with the finding in its reason.
+As written, a test that failed at a4855d53 was ``xfail(strict=False)`` with the finding in its
+reason.
 
 Adapted by the author after the seventh commit, which reads no function on a function line with
 a line label or an index, as libpetab-python 0.11.0's BNGL reader does, keeping the name BNG2.pl
