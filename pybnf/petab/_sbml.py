@@ -324,15 +324,20 @@ def parse_model(text):
 
 
 # Which ids of an SBML model are model entities in PEtab's sense (#1084). libpetab-python counts
-# an id when libsbml's ``Model.getElementBySId`` finds the element that carries it, and in SBML
-# core that search leaves out: the ``<model>`` element itself; a ``listOf...`` element written
-# directly in ``<model>``; a unit definition and its ``listOfUnits`` (a unit definition's id
-# names a unit, not a quantity), though not the ``<unit>`` elements inside it; a reaction's local
-# parameters and their list (Level 3 ``localParameter``, or a Level 2 ``<parameter>`` in a
-# ``kineticLaw``); and anything inside ``<annotation>`` or ``<notes>``. Every other core element
-# that carries an id is found, the ``kineticLaw``, a ``listOfReactants`` and an event's
-# ``trigger`` among them (Level 3 Version 2 allows an id on any element).
-_NOT_SEARCHED = frozenset({'annotation', 'notes'})
+# an id when libsbml's ``Model.getElementBySId`` finds the element that carries it, and in a
+# valid SBML core document that search leaves out: the ``<model>`` element itself; a
+# ``listOf...`` element written directly in ``<model>``; a unit definition and its
+# ``listOfUnits`` (a unit definition's id names a unit, not a quantity), though not the
+# ``<unit>`` elements inside it; a reaction's local parameters and their list (Level 3
+# ``localParameter``, or a Level 2 ``<parameter>`` in a ``kineticLaw``); and a constraint's
+# ``<message>``, ``<notes>`` and ``<annotation>`` with what they hold (in an annotation libsbml
+# does read a Level 2 layout, which is left out here with the packages; see ``entity_ids``). It
+# finds the other core elements' ids, the ``kineticLaw``, a ``listOfReactants`` and an event's
+# ``trigger`` among them (Level 3 Version 2 allows an id on any element). This reader does not
+# check that the document's Level and Version allow an id on an element: on an invalid document
+# (an id on a Level 3 Version 1 ``kineticLaw``, say) it counts an id libsbml does not read, and
+# libsbml reports the document invalid.
+_NOT_SEARCHED = frozenset({'annotation', 'notes', 'message'})
 _NOT_ENTITIES = frozenset({'unitDefinition', 'listOfUnits', 'localParameter',
                            'listOfLocalParameters'})
 
@@ -354,10 +359,11 @@ def entity_ids(text):
     ``Model.getElementBySId`` finds, which is the set libpetab-python's ``CheckGloballyUniqueIds``
     compares a problem's ids with. See ``_NOT_ENTITIES`` above for what that leaves out.
 
-    Elements of SBML Level 3 packages (``fbc``, ``groups``, ``layout``, ``qual``, ``comp``, ...)
-    are not read: which of their ids libsbml finds depends on the package and the element (an
-    ``fbc`` objective's id is found, a gene-product association's is not), so a clash with one
-    of them is left to a PEtab reader's own check."""
+    Elements of SBML Level 3 packages (``fbc``, ``groups``, ``layout``, ``qual``, ``comp``, ...),
+    and the layout a Level 2 document keeps in an annotation, are not read: which of their ids
+    libsbml finds depends on the package and the element (an ``fbc`` objective's id is found, a
+    gene-product association's is not), so a clash with one of them is left to a PEtab reader's
+    own check."""
     root = ET.fromstring(text)
     model = _find_child(root, 'model')
     if model is None:
@@ -372,6 +378,10 @@ def entity_ids(text):
             if tag in _NOT_SEARCHED:
                 continue
             sid = child.get('id')
+            if sid is None and child.tag.startswith('{'):
+                # An id written with the element's own namespace prefix (``s:id``), which
+                # libsbml reads as the id too.
+                sid = child.get(child.tag.split('}', 1)[0] + '}id')
             counted = not (tag in _NOT_ENTITIES
                            or (in_model and tag.startswith('listOf'))
                            or (in_kinetic_law and tag == 'parameter'))   # Level 2 local

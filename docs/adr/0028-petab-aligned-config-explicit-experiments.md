@@ -432,7 +432,10 @@ model an id is compared with the models it is used with, as libpetab-python's
 `Problem.split_by_model` assigns them; a model id and a mapping-table id are compared with every
 model. In an SBML model the entities read are the ids of SBML core elements that libsbml's
 `getElementBySId` finds; which ids of a package element it finds depends on the package and the
-element, so those are left to a PEtab reader's check.
+element, so those are left to a PEtab reader's check. A BNGL model's entities are read as
+BioNetGen reads them, which on a few function-line forms (a line label, `f 1`) finds a function
+that libpetab-python's BNGL reader does not; there the export refuses a name libpetab-python
+would accept.
 
 Renaming a clashing id was the alternative. PEtab has no place to record that an id was
 renamed, so the imported job would carry a name the original did not have, and a reader of the

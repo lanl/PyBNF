@@ -324,13 +324,14 @@ def set_parameter_values(text, values, note):
 def _strip_line_label(line):
     """Drop a leading BNGL line label so the entity, not the label, is read.
 
-    ``LineLabel = {Digit}, WS | Name, ":", [WS]`` (grammar) -- either a numeric
-    index (the legacy ``.net``-style ``1 L0 1`` form) or a named label
-    (``CD14: CD14(...)``). A valid BNGL identifier starts with a letter, so a
-    leading digit-run is always an index; a compartment prefix is ``@Name:`` (with
-    the ``@``), so a bare ``Name:`` at line start is unambiguously a label.
+    As BNG2.pl 2.9.3 reads a parameter, seed species or function line (``ParamList.pm``,
+    ``SpeciesList.pm``, ``Function.pm``): first an optional numeric index followed by white
+    space (the legacy ``.net``-style ``1 L0 1`` form), then an optional label, a name that does
+    not begin with a digit, optional white space, a colon and white space (``CD14: CD14(...)``,
+    ``lab : f() = ...``, ``_l: k 1``), so ``1 lab: f() = ...`` drops both. A compartment prefix
+    is ``@Name:`` (with the ``@``), so it is never taken for a label.
     """
-    m = re.match(r'^\d+\s+(.*)$', line) or re.match(r'^[A-Za-z]\w*:\s+(.*)$', line)
+    m = re.match(r'^\s*(?:\d+\s+(?:[A-Za-z_]\w*\s*:\s+)?|[A-Za-z_]\w*\s*:\s+)(.*)$', line)
     return m.group(1) if m else line
 
 

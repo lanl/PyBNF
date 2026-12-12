@@ -173,21 +173,32 @@ that data with the model's own actions as its protocol, which PEtab cannot carry
 PEtab v2 also requires identifiers to be globally unique within a problem, and
 libpetab-python 0.11.0 counts the names the model declares among them. PyBNF does not require
 that of a job's names, so the export refuses a job whose names would break the rule, naming each
-id and the names it is written for. The ids are these:
+id and the names it is written for. A job's names become these ids:
 
 - the model's id is its file name without the extension;
 - an experiment's id is its name, written when it is pre-equilibrated, applies a condition, or
   when a condition changes a fitted parameter; dose ``i`` of a dose-response is
   ``<name>_<i>``;
-- a condition's id is ``cond_<name>``, and that of dose ``i`` is ``cond_<experiment>_<i>``;
+- a condition's id is ``cond_<name>``, written when an experiment applies the condition and it
+  is not ``perturbations: none``; that of dose ``i`` is ``cond_<experiment>_<i>``;
 - an observable's id is ``obs_<name>`` for a model observable, ``func_<name>`` for a model
   function, and a measurement model's own name.
 
+The check also covers the ids the exporter adds: the base condition ``cond_wildtype``, the
+parameter ``<p>__REF`` for a fitted parameter that a condition sets, the noise and observable
+placeholders, and the ids that map a species condition onto the model.
+
 So an experiment that applies a condition and is named like its model file is refused, as is a
 model parameter named ``cond_<condition>``. Rename one of the two names. The export does not
-rename an id itself: the re-imported job would then carry a name the original did not have. In
-an SBML model, the names checked are the ids of its SBML core elements; ids on elements of SBML
-packages (``fbc``, ``layout``, ...) are left to a PEtab reader's own check.
+rename an id itself: the re-imported job would then carry a name the original did not have.
+
+A BNGL model's names are read as BioNetGen reads them. libpetab-python 0.11.0 reads some
+function lines differently: it finds no function on a line with a label or an index
+(``lab: f() = ...``, ``1 f() = ...``) or on one with neither ``()`` nor ``=`` (``f 1``), so the
+export can refuse a name ``f`` that libpetab-python would accept. In an SBML model, the names
+checked are the ids of its SBML core elements; ids on elements of SBML packages (``fbc``,
+``layout``, ...), and on the layout a Level 2 model keeps in an annotation, are left to a PEtab
+reader's own check.
 
 .. _petab_bngl_loader:
 

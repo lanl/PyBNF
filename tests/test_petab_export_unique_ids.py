@@ -429,6 +429,20 @@ def test_refusal_does_not_name_a_scan_by_its_own_name(tmp_path):
         in message
 
 
+@pytest.mark.parametrize('dose, written', [(4, True), (5, False)])
+def test_refusal_names_a_dose_only_if_the_scan_has_it(tmp_path, dose, written):
+    # dose_response.exp has five doses, so the scan dr writes dr_0 .. dr_4 (conditions.tsv has
+    # cond_dr_0 .. cond_dr_4): dr_4 is its last dose, and dr_5 comes from the time course alone.
+    name = f'dr_{dose}'
+    conf = _dose_response_beside(
+        tmp_path, ['condition: off, perturbations: Stimulus_isOn = 0',
+                   f'experiment: {name}, condition: off, data: washout.exp'], name)
+    message = _refusal_text(conf, tmp_path)
+    assert _ids_the_exporter_refuses(message) == {name}
+    assert (f"dose {dose} of experiment 'dr'" in message) is written
+    assert f"the experimentId of experiment '{name}'" in message
+
+
 def test_refusal_names_both_the_time_course_and_the_dose_that_write_one_id(tmp_path):
     # With a condition, the time course dr_0 writes its own name, as dose 0 of dr does: the
     # message names both (that the two share one experiment is not refused here; see the
