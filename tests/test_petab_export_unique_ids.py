@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from pybnf._bngl_parameters import ParameterLineError
 from pybnf.petab import export as export_module
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
@@ -621,6 +622,12 @@ def test_shipped_sbml_model_entities_are_libpetabs(model):
 def test_shipped_bngl_model_entities_are_libpetabs(model):
     bngl_model = pytest.importorskip('petab._models.bngl_model')
     text = (EXAMPLES / model).read_text(errors='replace')
+    if model == 'tutorial/13_petab_lint_clinic/malformed_bngl/decay.bngl':
+        # The lint clinic misspells "end parameters" on purpose; main's parameters-block reader
+        # (#1095) refuses the model, naming the line, so no export reads its names.
+        with pytest.raises(ParameterLineError, match='end paramters'):
+            bngl_reader.parse_model(text)
+        return
     theirs = bngl_model.parse_bngl(text)
     expected = (set(theirs.parameters) | set(theirs.observable_names)
                 | set(theirs.function_names) | set(theirs.molecule_type_names)

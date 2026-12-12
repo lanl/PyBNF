@@ -35,6 +35,13 @@ model's names are read as BioNetGen reads them. One f-string with no placeholder
 
 Adapted again by the author after the seventh commit, which reads no function on a function line
 with a line label or an index, as libpetab-python 0.11.0's BNGL reader does: its four function lines with a label or an index, whose oracle is BNG2.pl, become strict ``xfail``, and the reasons that said function lines follow BNG2.pl now say otherwise.
+
+Adapted again by the author after merging main at 058551cc, whose #1099 (#1095) reads a BNGL
+parameters block with one shared reader and BNG2.pl's rule: the parameter lines held
+against BNG2.pl with the reason ``_KEPT_AS_ON_MAIN`` now read as BNG2.pl reads them and lose
+their ``xfail``; the jobs on a labelled parameter line whose oracle is libpetab-python (its
+refusals, its lint) become strict ``xfail`` with the reason ``_CHANGED_ON_MAIN_BY_1099``. Seed
+species lines keep main's narrower rule and their marks.
 """
 
 import csv
@@ -48,6 +55,7 @@ from pathlib import Path
 
 import pytest
 
+from pybnf._bngl_parameters import ParameterLineError
 from pybnf.petab import export as export_module
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
@@ -66,16 +74,29 @@ def _limit(reason):
 
 
 _KEPT_AS_ON_MAIN = (
-    "Kept by the author (#1084, fifth commit): a parameter or seed species line is read with the "
-    "label rule of main 50e61336, which libpetab-python 0.11.0's BNGL reader copies, so the "
-    "export agrees with the check it stands in for. BNG2.pl drops more label forms than that "
-    "rule. main reads these lines the same way.")
+    "Kept by the author (#1084, fifth commit): a seed species line is read with the label rule "
+    "of main, which libpetab-python 0.11.0's BNGL reader copies, so the export agrees with the "
+    "check it stands in for. BNG2.pl drops more label forms than that rule. main reads these "
+    "lines the same way.")
 _READ_AS_LIBPETAB = (
     "Changed by the author (#1084, seventh commit): a function line with a line label or "
     "an index declares no function to the PEtab layer, as libpetab-python 0.11.0's BNGL "
     "reader reads it: a data column or an inlined function naming it is refused. "
     "BNG2.pl reads the function after the label. Documented in docs/petab.rst, the "
     "ADR-0028 addendum and the changelog fragment for #1084.")
+
+
+_CHANGED_ON_MAIN_BY_1099 = (
+    "Changed on main by #1099 (#1095), not by this pull request: main's parameters-block reader, "
+    "pybnf._bngl_parameters, applies BNG2.pl's rule (its wider label rule, and a refusal of a "
+    "line BNG2.pl refuses or reads unlike how it looks), where libpetab-python 0.11.0's BNGL "
+    "reader keeps the narrower label rule of main 50e61336. On this line the two readers find "
+    "different parameters, or PyBNF refuses the line.")
+
+
+def _changed_on_main(reason=_CHANGED_ON_MAIN_BY_1099):
+    return pytest.mark.xfail(strict=True, raises=(AssertionError, ParameterLineError),
+                             reason=reason)
 
 
 # ---------------------------------------------------------------------------
@@ -157,8 +178,9 @@ def _pybnf_reads(text):
 
 _KINDS = ('parameter', 'function', 'observable', 'molecule type', 'compartment')
 _LABEL_NOT_DROPPED_THERE = (
-    "Pre-existing and kept (review 3, F4): _strip_line_label is used for parameter and seed "
-    "species lines; a function line with a label declares no function. BNG2.pl 2.9.3 drops the "
+    "Pre-existing and kept (review 3, F4): _strip_line_label is used for seed species lines "
+    "(parameter lines, since #1099 on main, are read by pybnf._bngl_parameters with BNG2.pl's "
+    "rule); a function line with a label declares no function. BNG2.pl 2.9.3 drops the "
     "same label on an observable, molecule type or compartment line (Observable.pm, "
     "MoleculeTypesList.pm, CompartmentList.pm), so there PyBNF reads no observable, a molecule "
     "type named by the label, or a compartment named 'lab:'. main 50e61336 reads the same, and "
@@ -166,14 +188,14 @@ _LABEL_NOT_DROPPED_THERE = (
 LABELLED_LINES = [
     # (block, the block's lines), each a form BNG2.pl 2.9.3 reads without an error.
     ('parameters', '  k_prod 3.0\n  lab: k_deg 2.0\n  Stimulus_isOn 1', None),
-    ('parameters', '  k_prod 3.0\n  lab : k_deg 2.0\n  Stimulus_isOn 1', _KEPT_AS_ON_MAIN),
-    ('parameters', '  k_prod 3.0\n  _l: k_deg 2.0\n  Stimulus_isOn 1', _KEPT_AS_ON_MAIN),
+    ('parameters', '  k_prod 3.0\n  lab : k_deg 2.0\n  Stimulus_isOn 1', None),
+    ('parameters', '  k_prod 3.0\n  _l: k_deg 2.0\n  Stimulus_isOn 1', None),
     ('parameters', '  k_prod 3.0\n  1 k_deg 2.0\n  Stimulus_isOn 1', None),
-    ('parameters', '  k_prod 3.0\n  1 lab: k_deg 2.0\n  Stimulus_isOn 1', _KEPT_AS_ON_MAIN),
-    ('parameters', '  k_prod 3.0\n  12  lab_2 :  k_deg = 2.0\n  Stimulus_isOn 1', _KEPT_AS_ON_MAIN),
-    ('parameters', '  k_prod 3.0\n\tlab\t:\tk_deg\t2.0\n  Stimulus_isOn 1', _KEPT_AS_ON_MAIN),
-    ('parameters', '  k_prod 3.0\n  lab : \\\n   k_deg 2.0\n  Stimulus_isOn 1', _KEPT_AS_ON_MAIN),
-    ('parameters', '  k_prod 3.0\n  lab \\\n   : k_deg 2.0\n  Stimulus_isOn 1', _KEPT_AS_ON_MAIN),
+    ('parameters', '  k_prod 3.0\n  1 lab: k_deg 2.0\n  Stimulus_isOn 1', None),
+    ('parameters', '  k_prod 3.0\n  12  lab_2 :  k_deg = 2.0\n  Stimulus_isOn 1', None),
+    ('parameters', '  k_prod 3.0\n\tlab\t:\tk_deg\t2.0\n  Stimulus_isOn 1', None),
+    ('parameters', '  k_prod 3.0\n  lab : \\\n   k_deg 2.0\n  Stimulus_isOn 1', None),
+    ('parameters', '  k_prod 3.0\n  lab \\\n   : k_deg 2.0\n  Stimulus_isOn 1', None),
     ('parameters', '  k_prod 3.0\n  la\\\nb: k_deg 2.0\n  Stimulus_isOn 1', None),
     ('parameters', '  k_prod 3.0\n  k_deg2:  k_deg 2.0\n  Stimulus_isOn 1', None),
     ('parameters', '  k_prod 3.0\n  k_prod: k_deg 2.0 # note: here\n  Stimulus_isOn 1', None),
@@ -234,13 +256,13 @@ def test_a_label_on_a_seed_species_line_changes_no_species(line, plain, tmp_path
     'k_deg 2.0',
     'k_deg = 2.0',
     'lab: k_deg 2.0',
-    pytest.param('lab : k_deg 2.0', marks=_limit(_KEPT_AS_ON_MAIN)),
-    pytest.param('_l: k_deg = 2.0', marks=_limit(_KEPT_AS_ON_MAIN)),
+    'lab : k_deg 2.0',
+    '_l: k_deg = 2.0',
     '1 k_deg 2.0',
-    pytest.param('1 lab: k_deg 2.0', marks=_limit(_KEPT_AS_ON_MAIN)),
-    pytest.param('12  lab_2 :  k_deg   2.0   # the rate: fitted', marks=_limit(_KEPT_AS_ON_MAIN)),
-    pytest.param('\tlab\t:\tk_deg\t2.0', marks=_limit(_KEPT_AS_ON_MAIN)),
-    pytest.param('lab : \\\n   k_deg 2.0', marks=_limit(_KEPT_AS_ON_MAIN)),
+    '1 lab: k_deg 2.0',
+    '12  lab_2 :  k_deg   2.0   # the rate: fitted',
+    '\tlab\t:\tk_deg\t2.0',
+    'lab : \\\n   k_deg 2.0',
     'k_prod: k_deg 2.0',
 ])
 def test_a_value_set_on_a_labelled_parameter_line_is_the_value_bng_reads(line, tmp_path):
@@ -335,22 +357,22 @@ def _ids_libpetab_finds_clashing(problem_yaml):
 LABELLED_JOBS = {
     'parameter "lab : k_prod", experiment named like the label': (
         lambda t: _washed(t, 'lab', _K_PROD, '    lab : k_prod 3.0 '),
-        None),
+        _CHANGED_ON_MAIN_BY_1099),
     'parameter "1 lab : k_prod", experiment named like the label': (
         lambda t: _washed(t, 'lab', _K_PROD, '    1 lab : k_prod 3.0 '),
-        None),
+        _CHANGED_ON_MAIN_BY_1099),
     'seed species "lab : A()", experiment named like the label': (
         lambda t: _washed(t, 'lab', _SEED, '    lab : A()  0'),
         None),
     'parameter "lab : k_prod", experiment named like the parameter': (
         lambda t: _washed(t, 'k_prod', _K_PROD, '    lab : k_prod 3.0 '),
-        None),
+        _CHANGED_ON_MAIN_BY_1099),
     'parameter "_l: k_prod", experiment named like the parameter': (
         lambda t: _washed(t, 'k_prod', _K_PROD, '    _l: k_prod 3.0 '),
-        None),
+        _CHANGED_ON_MAIN_BY_1099),
     'parameter "1 lab: k_prod", experiment named like the parameter': (
         lambda t: _washed(t, 'k_prod', _K_PROD, '    1 lab: k_prod 3.0 '),
-        None),
+        _CHANGED_ON_MAIN_BY_1099),
     # The label forms both readers knew before the fix, and lines with no label.
     'parameter "lab: k_prod", experiment named like the label': (
         lambda t: _washed(t, 'lab', _K_PROD, '    lab: k_prod 3.0 '), None),
@@ -367,7 +389,8 @@ LABELLED_JOBS = {
 
 
 @pytest.mark.parametrize('name', [
-    pytest.param(name, id=name) for name, (_build, _reason) in LABELLED_JOBS.items()])
+    pytest.param(name, id=name, marks=[_changed_on_main(_reason)] if _reason else [])
+    for name, (_build, _reason) in LABELLED_JOBS.items()])
 def test_refusals_agree_with_libpetab_on_a_labelled_parameter_or_species_line(
         name, tmp_path, monkeypatch):
     _unique_ids_task()
@@ -387,13 +410,23 @@ def _lint_errors(problem_yaml):
 
 
 
+_LINT_CHANGED_ON_MAIN_BY_1099 = (
+    "Changed on main by #1099 (#1095), not by this pull request: main's parameters-block reader "
+    "reads this line's parameter as k_deg, as BNG2.pl does, and libpetab-python 0.11.0's BNGL "
+    "reader does not, so the export writes k_deg as a parameter to estimate and libpetab-python's "
+    "lint reports it as an extraneous parameter. At main 50e61336 the two readers agreed.")
+
+
 @pytest.mark.parametrize('line', [
     pytest.param('    k_deg 2.0 ', id='no label'),
     pytest.param('    lab: k_deg 2.0 ', id='lab: k_deg'),
     pytest.param('    1 k_deg 2.0 ', id='1 k_deg'),
-    pytest.param('    lab : k_deg 2.0 ', id='lab : k_deg'),
-    pytest.param('    _l: k_deg 2.0 ', id='_l: k_deg'),
-    pytest.param('    1 lab: k_deg 2.0 ', id='1 lab: k_deg'),
+    pytest.param('    lab : k_deg 2.0 ', id='lab : k_deg',
+                 marks=_changed_on_main(_LINT_CHANGED_ON_MAIN_BY_1099)),
+    pytest.param('    _l: k_deg 2.0 ', id='_l: k_deg',
+                 marks=_changed_on_main(_LINT_CHANGED_ON_MAIN_BY_1099)),
+    pytest.param('    1 lab: k_deg 2.0 ', id='1 lab: k_deg',
+                 marks=_changed_on_main(_LINT_CHANGED_ON_MAIN_BY_1099)),
 ])
 def test_an_exported_job_with_its_fitted_parameter_on_a_labelled_line_passes_lint(
         line, tmp_path):

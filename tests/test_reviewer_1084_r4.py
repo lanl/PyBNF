@@ -32,6 +32,17 @@ vertical-tab cases of finding F3, which main reads the same way, stay ``xfail``,
 
 Adapted again by the author after the seventh commit, which reads no function on a function line
 with a line label or an index, as libpetab-python 0.11.0's BNGL reader does: the cases of ``test_a_labelled_function_line_declares_the_function_bng_reads`` with a label, whose oracle is BNG2.pl, become strict ``xfail``. In ``test_refusals_agree_with_libpetab_when_both_label_rules_meet`` the documented extra refusal (the function of a labelled function line) no longer exists, so the two jobs that expected it now expect only what libpetab-python reports.
+
+Adapted again by the author after merging main at 058551cc, whose #1099 (#1095) reads a BNGL
+parameters block with one shared reader and BNG2.pl's rule: on a parameters line with a
+label form only BNG2.pl's wider rule drops, or a line BNG2.pl refuses or reads unlike how it
+looks, main's reader and libpetab-python 0.11.0's no longer agree, so those cases of the tests
+whose oracle is libpetab-python's reader of a parameters line become strict ``xfail`` with the
+reason ``_CHANGED_ON_MAIN_BY_1099``, as do two jobs of
+``test_refusals_agree_with_libpetab_when_both_label_rules_meet`` that label a parameter line.
+``test_a_function_line_never_hides_a_name_libpetab_reads`` labels the parameter line too, so
+``test_a_function_line_alone_never_hides_a_name_libpetab_reads`` (added by the author) checks the
+same on the function line alone, for every label.
 """
 
 import csv
@@ -45,6 +56,7 @@ from pathlib import Path
 
 import pytest
 
+from pybnf._bngl_parameters import ParameterLineError
 from pybnf.petab import export as export_module
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
@@ -94,6 +106,19 @@ _PLAIN = dict(parameters='  k_deg 2.0', compartments='  EC 3 1', molecule_types=
               seed_species='  A()@EC 5', observables='  Molecules A_tot A()',
               functions='  f() = 2 * k_prod')
 
+_CHANGED_ON_MAIN_BY_1099 = (
+    "Changed on main by #1099 (#1095), not by this pull request: main's parameters-block reader, "
+    "pybnf._bngl_parameters, applies BNG2.pl's rule (its wider label rule, and a refusal of a "
+    "line BNG2.pl refuses or reads unlike how it looks), where libpetab-python 0.11.0's BNGL "
+    "reader keeps the narrower label rule of main 50e61336. On this line the two readers find "
+    "different parameters, or PyBNF refuses the line.")
+
+
+def _changed_on_main(reason=_CHANGED_ON_MAIN_BY_1099):
+    return pytest.mark.xfail(strict=True, raises=(AssertionError, ParameterLineError),
+                             reason=reason)
+
+
 # Labels main's rule drops, labels only BNG2.pl's wider rule drops, and things that are no label.
 LABELS = ['', '1 ', '12\t', 'lab: ', 'L9: ', 'k_deg: ', 'A: ', 'EC: ', 'f: ',
           'lab : ', 'lab  :  ', '_l: ', '_l : ', '1 lab: ', '1 lab : ', '7  lab_2 :  ', 'lab\t:\t',
@@ -108,6 +133,15 @@ LINES = {
     'compartments': ['EC 3 1'],
     'functions': ['f() = 2 * k_prod', 'f = 2', 'f() 2', 'f 2', 'f(x) = x * 2'],
 }
+# The labels on which main's parameters-block reader (#1099, #1095) reads a parameters line
+# unlike libpetab-python 0.11.0's reader: it reads the parameter after the label, or refuses the
+# line. Found by running both readers on LABELS after the merge of main at 058551cc.
+_CHANGED_BY_1099 = {'lab : ', 'lab  :  ', '_l: ', '_l : ', '1 lab: ', '1 lab : ', '7  lab_2 :  ',
+                    'lab\t:\t', 'lab \\\n : ', 'lab:', '1: ', '9L: ', 'lab: lab2: ', '1 2 ',
+                    '@EC: ', 'a.b: ', 'lab:: '}
+# Of those, the ones where libpetab-python's reader finds a name that main's reader does not
+# (on '_l: ' and '1 lab: ' libpetab-python finds no parameter at all).
+_HIDES_1099 = _CHANGED_BY_1099 - {'_l: ', '1 lab: '}
 
 
 def _model(**blocks):
@@ -120,8 +154,11 @@ def _libpetab_reader():
         reason="needs libpetab-python's BNGL reader (0.11.0)").parse_bngl
 
 
-@pytest.mark.parametrize('block', [b for b in LINES if b != 'functions'])
-@pytest.mark.parametrize('label', LABELS, ids=repr)
+@pytest.mark.parametrize('label, block', [
+    pytest.param(label, block, id=f'{label!r}-{block}',
+                 marks=[_changed_on_main()] if block == 'parameters' and label in _CHANGED_BY_1099
+                 else [])
+    for label in LABELS for block in LINES if block != 'functions'])
 def test_every_line_but_a_function_line_is_read_as_libpetab_reads_it(block, label, tmp_path):
     # The fifth commit: parameter and seed species lines keep main's label rule, which
     # libpetab-python's reader copies, so both readers must find the same names on them, and
@@ -138,7 +175,9 @@ def test_every_line_but_a_function_line_is_read_as_libpetab_reads_it(block, labe
         assert mine.function_names == theirs.function_names == {'f'}, (label, line)
 
 
-@pytest.mark.parametrize('label', LABELS, ids=repr)
+@pytest.mark.parametrize('label', [
+    pytest.param(label, id=repr(label), marks=[_changed_on_main()] if label in _HIDES_1099 else [])
+    for label in LABELS])
 def test_a_function_line_never_hides_a_name_libpetab_reads(label):
     # On a function line the two readers may differ, but only one way: a name libpetab-python
     # takes for a model entity must be one the export compares ids with, or the export would
@@ -154,6 +193,23 @@ def test_a_function_line_never_hides_a_name_libpetab_reads(label):
 
 
 @pytest.mark.parametrize('label', LABELS, ids=repr)
+def test_a_function_line_alone_never_hides_a_name_libpetab_reads(label):
+    # Added by the author after merging main at 058551cc: the test above labels the parameter
+    # line too, where main's reader now differs from libpetab-python's (#1099), so this one
+    # labels the function line alone and checks the same for every label.
+    parse_bngl = _libpetab_reader()
+    for line in LINES['functions']:
+        text = _model(functions='  ' + label + line)
+        theirs = parse_bngl(text)
+        theirs = (set(theirs.parameters) | theirs.observable_names | theirs.function_names
+                  | theirs.molecule_type_names | theirs.compartment_names | theirs.seed_species)
+        assert theirs <= set(bngl_reader.parse_model(text).entity_kinds()), (label, line)
+
+
+@pytest.mark.parametrize('label', [
+    pytest.param(label, id=repr(label),
+                 marks=[_changed_on_main()] if label in _CHANGED_BY_1099 else [])
+    for label in LABELS])
 def test_a_value_set_on_a_parameter_line_is_the_value_libpetab_reads(label):
     # Oracle: libpetab-python's reader on the rewritten text. Where it finds k_deg in the model,
     # it must find the new value and nothing else changed; where it finds no k_deg, the text
@@ -346,7 +402,13 @@ TWO_RULE_JOBS = {
 }
 
 
-@pytest.mark.parametrize('name', sorted(TWO_RULE_JOBS))
+_TWO_RULE_1099 = {'function and parameter line both "lab : ", experiment lab',
+                  'function and parameter line both "lab : ", experiment k_prod'}
+
+
+@pytest.mark.parametrize('name', [
+    pytest.param(name, id=name, marks=[_changed_on_main()] if name in _TWO_RULE_1099 else [])
+    for name in sorted(TWO_RULE_JOBS)])
 def test_refusals_agree_with_libpetab_when_both_label_rules_meet(name, tmp_path, monkeypatch):
     # Oracle: CheckGloballyUniqueIds on the unchecked export. The refused ids are libpetab's
     # (as the reviewer wrote it: plus the function of a labelled function line, which the

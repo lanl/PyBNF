@@ -38,6 +38,11 @@ Adapted by the author after the fixes for this review, with nothing else changed
 
 Adapted again by the author after the seventh commit, which reads no function on a function line
 with a line label or an index, as libpetab-python 0.11.0's BNGL reader does: the reader test of a labelled function line, whose oracle is BNG2.pl, becomes a strict ``xfail``.
+
+Adapted again by the author after merging main at 058551cc, whose #1099 (#1095) reads a BNGL
+parameters block with one shared reader and BNG2.pl's rule: its case of a parameters block
+opened by ``Begin Parameters`` becomes a strict ``xfail``: main's reader opens the block only on
+the lower-case keyword, and libpetab-python 0.11.0's reader in any case.
 """
 
 import csv
@@ -50,6 +55,7 @@ from pathlib import Path
 import pytest
 
 from pybnf import config, parse
+from pybnf._bngl_parameters import ParameterLineError
 from pybnf.petab import export as export_module
 from pybnf.petab.export import export_job
 from pybnf.petab.import_ import import_job
@@ -657,7 +663,14 @@ def _libpetab_bngl_entities(text):
     pytest.param('Begin Parameters\n a 1\nEnd Parameters\nbegin species\n  X() 1\n'
                  'end species\nBEGIN OBSERVABLES\n Molecules o X()\nEND OBSERVABLES\n'
                  'begin molecule types\n X()\nend molecule types\n',
-                 id='species alias and upper-case block names'),
+                 id='species alias and upper-case block names',
+                 marks=pytest.mark.xfail(
+                     strict=True, raises=(AssertionError, ParameterLineError), reason=(
+                         "Changed on main by #1099 (#1095), not by this pull request: main's "
+                         "parameters-block reader opens a block only on 'begin parameters' in "
+                         "lower case, as its docstring says BNG2.pl does, so it reads no "
+                         "parameter in 'Begin Parameters'; libpetab-python 0.11.0's BNGL reader "
+                         "reads the block in any case."))),
     pytest.param('begin functions\r\n fa(x) = x\r\n fb() = 1\r\n gg ()  2\r\n'
                  'end functions\r\nbegin parameters\r\n\tq\t1\r\n p2=3\r\nend parameters\r\n',
                  id='CRLF, tabs, a function without ='),

@@ -37,6 +37,11 @@ reads there only for the refusal's message:
   the test, which expects that advice, is a strict ``xfail`` (``raises=AssertionError``).
 - Finding F2 (``_OTHER_FORMULAS``), the same on main, is not changed by the seventh commit and
   is listed as not changed in the pull request; its cases stay ``xfail``, now strict.
+
+Adapted again by the author after merging main at 058551cc, whose #1099 (#1095) reads a BNGL
+parameters block with one shared reader and BNG2.pl's rule: the lint clinic's model that
+misspells ``end parameters`` on purpose is refused by that reader, so the scan of shipped models
+expects that one refusal.
 """
 
 import csv
@@ -50,6 +55,7 @@ from pathlib import Path
 import pytest
 
 import pybnf
+from pybnf._bngl_parameters import ParameterLineError
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
 
@@ -179,14 +185,22 @@ def test_no_shipped_model_declares_a_function_libpetab_cannot_find():
     # A shipped job whose data column is such a function would be refused from this commit on.
     # Oracle: libpetab-python's reader, on every .bngl file under examples/.
     parse_bngl = _libpetab_reader()
+    refused = []
     for path in sorted(EXAMPLES.rglob('*.bngl')):
         try:
             text = path.read_text()
         except UnicodeDecodeError:
             continue
-        mine = bngl_reader.parse_model(text)
+        try:
+            mine = bngl_reader.parse_model(text)
+        except ParameterLineError:
+            # Adapted after merging main at 058551cc: main's parameters-block reader (#1099)
+            # refuses the lint clinic's model that misspells "end parameters" on purpose.
+            refused.append(path.relative_to(EXAMPLES).as_posix())
+            continue
         assert mine.labelled_function_names == frozenset(), path
         assert mine.function_names <= parse_bngl(text).function_names, path
+    assert refused == ['tutorial/13_petab_lint_clinic/malformed_bngl/decay.bngl']
 
 
 # ---------------------------------------------------------------------------

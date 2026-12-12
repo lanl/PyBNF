@@ -16,6 +16,7 @@ import re
 import numpy as np
 
 from .._bngl_expr import BnglArithmeticError, BnglExpressionError, evaluate_expression
+from .._bngl_parameters import parameter_definitions
 from ..gradient import derivative
 from ..gradient.routing import IC, SeedTerm
 from ..printing import PybnfError
@@ -468,36 +469,16 @@ def _derived_closure(name, reads):
 
 
 def _parse_bngl_param_block(model_lines):
-    """Extract BNGL parameter definitions as ordered (name, expression) pairs."""
-    params = []
-    in_block = False
+    """Extract BNGL parameter definitions as ordered (name, expression) pairs.
 
-    for raw_line in model_lines:
-        line = raw_line.strip()
-        comment_idx = line.find('#')
-        if comment_idx >= 0:
-            line = line[:comment_idx].strip()
-        if not line:
-            continue
-
-        if re.match(r'begin\s+parameters', line):
-            in_block = True
-            continue
-        if re.match(r'end\s+parameters', line):
-            break
-        if not in_block:
-            continue
-
-        eq_match = re.match(r'([A-Za-z_]\w*)\s*=\s*(.+)', line)
-        if eq_match:
-            params.append((eq_match.group(1), eq_match.group(2).strip()))
-            continue
-
-        space_match = re.match(r'([A-Za-z_]\w*)\s+(.+)', line)
-        if space_match:
-            params.append((space_match.group(1), space_match.group(2).strip()))
-
-    return params
+    Read with the one parameters-block reader (:mod:`pybnf._bngl_parameters`) the model
+    loader uses for ``model_param_names``, so this backend evaluates exactly the parameters
+    the loader advertises: continuations joined, a line index or label read past, and a line
+    that defines no parameter refused rather than skipped (#1095). ``model_lines`` are not the
+    file's own lines (the loader drops action lines), so a refusal here cannot give a line
+    number; the loader refuses the same line first, with its number.
+    """
+    return [(d.name, d.rhs) for d in parameter_definitions(model_lines, numbered=False)]
 
 
 def _evaluate_bngl_params(param_exprs, input_overrides=None):

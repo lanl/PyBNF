@@ -31,6 +31,11 @@ with no white space after its colon) are the same on main 50e61336 and are not c
 pull request; the docs, the ADR-0028 addendum and the changelog now state F1 and narrow the
 claim F3 tested. Their tests stay ``xfail``, now strict, and after the ninth commit their two
 reasons say so before the reviewer's text.
+
+Adapted again by the author after merging main at 058551cc, whose #1099 (#1095) reads a BNGL
+parameters block with one shared reader and BNG2.pl's rule: the lint clinic's model that
+misspells ``end parameters`` on purpose is refused by that reader, so the scan of shipped models
+expects that one refusal.
 """
 
 import csv
@@ -44,6 +49,7 @@ from pathlib import Path
 import pytest
 
 import pybnf
+from pybnf._bngl_parameters import ParameterLineError
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
 
@@ -210,13 +216,22 @@ def test_every_shipped_model_reads_as_libpetab_reads_it():
     paths = sorted(p for folder in ('examples', 'tests')
                    for p in (REPOSITORY / folder).rglob('*.bngl'))
     assert len(paths) > 100
+    refused = []
     for path in paths:
         text = path.read_text(encoding='utf-8', errors='replace')
-        mine, theirs = bngl_reader.parse_model(text), parse_bngl(text)
+        try:
+            mine = bngl_reader.parse_model(text)
+        except ParameterLineError:
+            # Adapted after merging main at 058551cc: main's parameters-block reader (#1099)
+            # refuses the lint clinic's model that misspells "end parameters" on purpose.
+            refused.append(path.relative_to(REPOSITORY).as_posix())
+            continue
+        theirs = parse_bngl(text)
         for kind in ('parameters', 'observable_names', 'function_names', 'molecule_type_names',
                      'seed_species', 'compartment_names'):
             assert getattr(mine, kind) == getattr(theirs, kind), (path, kind)
         assert mine.labelled_function_names == frozenset(), path
+    assert refused == ['examples/tutorial/13_petab_lint_clinic/malformed_bngl/decay.bngl']
 
 
 _LABEL_WITHOUT_SPACE = (

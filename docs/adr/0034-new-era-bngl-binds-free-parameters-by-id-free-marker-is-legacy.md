@@ -141,6 +141,24 @@ This is a loader obligation, not a reason to keep the marker.
   The edition-2 fixtures (`parabola_v2.bngl`, `demo_bng_v2.conf`) and the petab tests are
   migrated to bare ids.
 
+## Amendment (2026-12-11, #1095)
+
+`_parse_param_block_names` and the separate line rule in `_parse_bngl_param_block` are
+replaced by one reader, `pybnf/_bngl_parameters.py`, which the loader, the NF backend, the
+bind-by-id rewrite (`_override_param_block_values`) and the PEtab reader all call. The
+namespace is now read from the file's own lines rather than `model_lines`, so a refusal can
+give the line number. The old readers worked on physical lines and skipped any line that was
+neither `name = expr` nor `name expr`: the second line of a `\`-continued parameter was read
+as a parameter of its own, a line with an index or a label was dropped from the namespace, and
+the rewrite left a continued definition's later lines behind. The shared reader joins
+continuations as BNG2.pl does, reads indices and labels, reads every parameters block, and
+refuses a line that defines no parameter, naming it, where BNG2.pl would read `kon12` as
+`kon1 = 2` (RuleWorld/bionetgen#380). `model_lines` now keeps the leading whitespace of a
+line that continues the one above it, because BNG2.pl appends that line as written: `K\` then
+`   100` is `K = 100`, but stripped it joins to `K100`. That matters to the readers above and to
+the model text PyBNF writes for BNG2.pl. The test pinning the loader's namespace to the NF
+backend's reader stays.
+
 ## References
 
 ADR-0028 (new-era PEtab-aligned config; this is its free-parameter chunk), ADR-0031 (edition
