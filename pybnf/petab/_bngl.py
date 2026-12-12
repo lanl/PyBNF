@@ -324,12 +324,27 @@ def set_parameter_values(text, values, note):
 def _strip_line_label(line):
     """Drop a leading BNGL line label so the entity, not the label, is read.
 
-    As BNG2.pl 2.9.3 reads a parameter, seed species or function line (``ParamList.pm``,
-    ``SpeciesList.pm``, ``Function.pm``): first an optional numeric index followed by white
-    space (the legacy ``.net``-style ``1 L0 1`` form), then an optional label, a name that does
-    not begin with a digit, optional white space, a colon and white space (``CD14: CD14(...)``,
-    ``lab : f() = ...``, ``_l: k 1``), so ``1 lab: f() = ...`` drops both. A compartment prefix
-    is ``@Name:`` (with the ``@``), so it is never taken for a label.
+    ``LineLabel = {Digit}, WS | Name, ":", [WS]`` (grammar) -- either a numeric
+    index (the legacy ``.net``-style ``1 L0 1`` form) or a named label
+    (``CD14: CD14(...)``). A valid BNGL identifier starts with a letter, so a
+    leading digit-run is always an index; a compartment prefix is ``@Name:`` (with
+    the ``@``), so a bare ``Name:`` at line start is unambiguously a label.
+    """
+    m = re.match(r'^\d+\s+(.*)$', line) or re.match(r'^[A-Za-z]\w*:\s+(.*)$', line)
+    return m.group(1) if m else line
+
+
+def _strip_function_line_label(line):
+    """Drop a leading line label from a ``functions`` line as BNG2.pl 2.9.3 does
+    (``Function.pm``), #1084: first an optional numeric index followed by white space, then an
+    optional label, a name that does not begin with a digit, optional white space, a colon and
+    white space (``lab: f() = ...``, ``lab : f() = ...``, ``_l: f() = ...``), so
+    ``1 lab: f() = ...`` drops both.
+
+    Parameter and seed species lines keep :func:`_strip_line_label`, the narrower rule that
+    libpetab-python 0.11.0's BNGL reader applies too, so the export reads those lines as the
+    PEtab check it stands in for does. That reader finds no function on a labelled line at all,
+    so on a function line BNG2.pl's reading is the one followed.
     """
     m = re.match(r'^\s*(?:\d+\s+(?:[A-Za-z_]\w*\s*:\s+)?|[A-Za-z_]\w*\s*:\s+)(.*)$', line)
     return m.group(1) if m else line
@@ -358,10 +373,11 @@ def _function_name_body(line):
     only zero-arg global functions (the BNGL measurement-model convention) are inlinable,
     and the translator raises on a non-empty argument list rather than mis-synthesizing it.
 
-    A leading line label (``1 f() = ...`` or ``lab: f() = ...``; see :func:`_strip_line_label`)
-    is dropped first, so the label is not read as the function's name (#1084).
+    A leading line label (``1 f() = ...`` or ``lab: f() = ...``; see
+    :func:`_strip_function_line_label`) is dropped first, so the label is not read as the
+    function's name (#1084).
     """
-    line = _strip_line_label(line)
+    line = _strip_function_line_label(line)
     m = re.match(r'(\w+)\s*\(([^)]*)\)\s*=\s*(.+)$', line)
     if m:
         return (m.group(1), '' if m.group(2).strip() else m.group(3).strip())

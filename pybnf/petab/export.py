@@ -797,7 +797,8 @@ def _refuse_ids_that_are_not_unique(conf, conf_path, models, languages, model_te
     # `perturbations: none`.
     experiments = _read_experiments(conf, conf_path, models)
     scans = {e['name'] for e in experiments if e['type'] == 'parameter_scan'}
-    doses = {e['name']: len(_dose_axis(e)) for e in experiments if e['name'] in scans}
+    doses = {e['name']: {str(i) for i in range(len(_dose_axis(e)))}
+             for e in experiments if e['name'] in scans}
     named_experiments = {
         e['name'] for e in experiments if e['name'] not in scans and (
             e.get('preequilibrate') is not None or e['condition'] is not None
@@ -810,8 +811,8 @@ def _refuse_ids_that_are_not_unique(conf, conf_path, models, languages, model_te
 
     def dose_point(id_):
         # Dose i of a scan with n doses writes '<name>_<i>', i = 0 .. n - 1 with no leading zero.
-        m = re.fullmatch(r'(.+)_(0|[1-9][0-9]*)', id_)
-        return (m[1], m[2]) if m and m[1] in doses and int(m[2]) < doses[m[1]] else None
+        m = re.fullmatch(r'(.+)_([0-9]+)', id_)
+        return (m[1], m[2]) if m and m[2] in doses.get(m[1], ()) else None
 
     def origins(name, named):
         """The job's names an experiment id (or a condition id without its prefix) is written

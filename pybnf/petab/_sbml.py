@@ -377,11 +377,10 @@ def entity_ids(text):
             tag = _local(child.tag)
             if tag in _NOT_SEARCHED:
                 continue
-            sid = child.get('id')
-            if sid is None and child.tag.startswith('{'):
-                # An id written with the element's own namespace prefix (``s:id``), which
-                # libsbml reads as the id too.
-                sid = child.get(child.tag.split('}', 1)[0] + '}id')
+            # libsbml also reads an id written with the element's own namespace prefix
+            # (``s:id``); with both forms on one element, the one written first.
+            prefixed = child.tag.split('}', 1)[0] + '}id' if child.tag.startswith('{') else None
+            sid = next((v for k, v in child.attrib.items() if k in ('id', prefixed)), None)
             counted = not (tag in _NOT_ENTITIES
                            or (in_model and tag.startswith('listOf'))
                            or (in_kinetic_law and tag == 'parameter'))   # Level 2 local
