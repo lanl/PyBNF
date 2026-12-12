@@ -29,6 +29,9 @@ Adapted by the author after the sixth commit, with nothing else changed: that co
 data column that is a function on a labelled line unless functions are inlined, so the tests of
 finding F1 lose their ``xfail`` (the test counts a refusal as a pass). The form-feed and
 vertical-tab cases of finding F3, which main reads the same way, stay ``xfail``, now strict.
+
+Adapted again by the author after the seventh commit, which reads no function on a function line
+with a line label or an index, as libpetab-python 0.11.0's BNGL reader does: the cases of ``test_a_labelled_function_line_declares_the_function_bng_reads`` with a label, whose oracle is BNG2.pl, become strict ``xfail``. In ``test_refusals_agree_with_libpetab_when_both_label_rules_meet`` the documented extra refusal (the function of a labelled function line) no longer exists, so the two jobs that expected it now expect only what libpetab-python reports.
 """
 
 import csv
@@ -195,6 +198,12 @@ def _bng_functions(text, work):
 _BNG_LABELS = ['', '1 ', '12\t', 'lab: ', 'L9: ', 'k_deg: ', 'A: ', 'EC: ', 'f: ', 'lab : ',
                'lab  :  ', '_l: ', '_l : ', '1 lab: ', '1 lab : ', '7  lab_2 :  ', 'lab\t:\t',
                'lab \\\n : ', 'lab: \\\n  ']
+_READ_AS_LIBPETAB = (
+    "Changed by the author (#1084, seventh commit): a function line with a line label or "
+    "an index declares no function to the PEtab layer, as libpetab-python 0.11.0's BNGL "
+    "reader reads it, so the export never names a function a PEtab reader cannot find. "
+    "BNG2.pl reads the function after the label. Documented in docs/petab.rst, the "
+    "ADR-0028 addendum and the changelog fragment for #1084.")
 _FORM_FEED = (
     "FINDING (trivial; main 50e61336 reads the same): str.splitlines() ends a line at a form "
     "feed or a vertical tab, which BNG2.pl takes for white space. BNG2.pl 2.9.3 reads "
@@ -202,7 +211,9 @@ _FORM_FEED = (
     "nothing named f. libpetab-python's reader splits the same way and reads no function.")
 
 
-@pytest.mark.parametrize('label', [pytest.param(label, id=repr(label)) for label in _BNG_LABELS] + [
+@pytest.mark.parametrize('label', [
+    pytest.param(label, id=repr(label), marks=[_finding(_READ_AS_LIBPETAB)] if label else [])
+    for label in _BNG_LABELS] + [
     pytest.param('lab\x0c: ', id='form feed', marks=_finding(_FORM_FEED)),
     pytest.param('lab\x0b: ', id='vertical tab', marks=_finding(_FORM_FEED))])
 def test_a_labelled_function_line_declares_the_function_bng_reads(label, tmp_path):
@@ -315,7 +326,7 @@ TWO_RULE_JOBS = {
                    (_K_PROD, '    lab : k_prod 3.0 ')], set()),
     'function and parameter line both "lab : ", experiment prod_rate': (
         'prod_rate', [(_FUNCTION, '    lab : prod_rate() = k_prod * Stimulus_isOn'),
-                      (_K_PROD, '    lab : k_prod 3.0 ')], {'prod_rate'}),
+                      (_K_PROD, '    lab : k_prod 3.0 ')], set()),
     'function and parameter line both "lab: ", experiment lab': (
         'lab', [(_FUNCTION, '    lab: prod_rate() = k_prod * Stimulus_isOn'),
                 (_K_PROD, '    lab: k_prod 3.0 ')], set()),
@@ -328,7 +339,7 @@ TWO_RULE_JOBS = {
         'lab', [(_FUNCTION, '    1 lab : prod_rate() = k_prod * Stimulus_isOn')], set()),
     'function label "_l: ", experiment prod_rate': (
         'prod_rate', [(_FUNCTION, '    _l: prod_rate() = k_prod * Stimulus_isOn')],
-        {'prod_rate'}),
+        set()),
     'function label "lab: " on a second function, experiment lab': (
         'lab', [(_FUNCTION, _FUNCTION + '\n    lab: twice() = A_tot * 2')], set()),
     'no label, experiment prod_rate': ('prod_rate', [], set()),
@@ -337,8 +348,9 @@ TWO_RULE_JOBS = {
 
 @pytest.mark.parametrize('name', sorted(TWO_RULE_JOBS))
 def test_refusals_agree_with_libpetab_when_both_label_rules_meet(name, tmp_path, monkeypatch):
-    # Oracle: CheckGloballyUniqueIds on the unchecked export. The refused ids are libpetab's,
-    # plus, as docs/petab.rst states, the function of a labelled function line.
+    # Oracle: CheckGloballyUniqueIds on the unchecked export. The refused ids are libpetab's
+    # (as the reviewer wrote it: plus the function of a labelled function line, which the
+    # seventh commit no longer counts).
     experiment, replace, documented = TWO_RULE_JOBS[name]
     conf = _washed(tmp_path, experiment, replace)
     refused = _refused_ids(_refusal_or_none(conf, tmp_path / 'checked'))

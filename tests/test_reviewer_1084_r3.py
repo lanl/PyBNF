@@ -32,6 +32,9 @@ after, become strict ``xfail`` with the reason ``_KEPT_AS_ON_MAIN``. Finding F4 
 molecule type and compartment lines) stays a strict ``xfail``: the texts no longer say a BNGL
 model's names are read as BioNetGen reads them. One f-string with no placeholder lost its ``f``
 (ruff F541).
+
+Adapted again by the author after the seventh commit, which reads no function on a function line
+with a line label or an index, as libpetab-python 0.11.0's BNGL reader does: its four function lines with a label or an index, whose oracle is BNG2.pl, become strict ``xfail``, and the reasons that said function lines follow BNG2.pl now say otherwise.
 """
 
 import csv
@@ -66,8 +69,13 @@ _KEPT_AS_ON_MAIN = (
     "Kept by the author (#1084, fifth commit): a parameter or seed species line is read with the "
     "label rule of main 50e61336, which libpetab-python 0.11.0's BNGL reader copies, so the "
     "export agrees with the check it stands in for. BNG2.pl drops more label forms than that "
-    "rule; only function lines follow BNG2.pl (pybnf/petab/_bngl.py, "
-    "_strip_function_line_label). main reads these lines the same way.")
+    "rule. main reads these lines the same way.")
+_READ_AS_LIBPETAB = (
+    "Changed by the author (#1084, seventh commit): a function line with a line label or "
+    "an index declares no function to the PEtab layer, as libpetab-python 0.11.0's BNGL "
+    "reader reads it, so the export never names a function a PEtab reader cannot find. "
+    "BNG2.pl reads the function after the label. Documented in docs/petab.rst, the "
+    "ADR-0028 addendum and the changelog fragment for #1084.")
 
 
 # ---------------------------------------------------------------------------
@@ -150,12 +158,11 @@ def _pybnf_reads(text):
 _KINDS = ('parameter', 'function', 'observable', 'molecule type', 'compartment')
 _LABEL_NOT_DROPPED_THERE = (
     "Pre-existing and kept (review 3, F4): _strip_line_label is used for parameter and seed "
-    "species lines, and _strip_function_line_label for function lines. BNG2.pl 2.9.3 drops the "
+    "species lines; a function line with a label declares no function. BNG2.pl 2.9.3 drops the "
     "same label on an observable, molecule type or compartment line (Observable.pm, "
     "MoleculeTypesList.pm, CompartmentList.pm), so there PyBNF reads no observable, a molecule "
     "type named by the label, or a compartment named 'lab:'. main 50e61336 reads the same, and "
-    "so does libpetab-python 0.11.0, so the refusal agrees with libpetab-python. The docs say "
-    "only that a function line is read as BioNetGen reads it.")
+    "so does libpetab-python 0.11.0, so the refusal agrees with libpetab-python.")
 LABELLED_LINES = [
     # (block, the block's lines), each a form BNG2.pl 2.9.3 reads without an error.
     ('parameters', '  k_prod 3.0\n  lab: k_deg 2.0\n  Stimulus_isOn 1', None),
@@ -170,10 +177,10 @@ LABELLED_LINES = [
     ('parameters', '  k_prod 3.0\n  la\\\nb: k_deg 2.0\n  Stimulus_isOn 1', None),
     ('parameters', '  k_prod 3.0\n  k_deg2:  k_deg 2.0\n  Stimulus_isOn 1', None),
     ('parameters', '  k_prod 3.0\n  k_prod: k_deg 2.0 # note: here\n  Stimulus_isOn 1', None),
-    ('functions', '  lab : prod_rate() = k_prod * Stimulus_isOn', None),
-    ('functions', '  1 _l : prod_rate() k_prod * Stimulus_isOn', None),
-    ('functions', '  lab : prod_rate k_prod * Stimulus_isOn', None),
-    ('functions', '  prod_rate() = k_prod\n  1 lab: g(x) x * k_prod', None),
+    ('functions', '  lab : prod_rate() = k_prod * Stimulus_isOn', _READ_AS_LIBPETAB),
+    ('functions', '  1 _l : prod_rate() k_prod * Stimulus_isOn', _READ_AS_LIBPETAB),
+    ('functions', '  lab : prod_rate k_prod * Stimulus_isOn', _READ_AS_LIBPETAB),
+    ('functions', '  prod_rate() = k_prod\n  1 lab: g(x) x * k_prod', _READ_AS_LIBPETAB),
     ('functions', '  prod_rate() = if(k_prod>1, k_prod , Stimulus_isOn)', None),
     ('seed_species', '  lab : A()@EC 5', None),
     ('seed_species', '  1 lab: @EC:A() 5', None),

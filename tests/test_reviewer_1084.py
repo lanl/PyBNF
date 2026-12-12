@@ -35,6 +35,9 @@ Adapted by the author after the fixes for this review, with nothing else changed
   function line now takes the BNGL grammar as its oracle (BNG2.pl reads the function ``f``,
   not ``lab``), because libpetab-python 0.11.0 reads no function from that line.
 - Finding L2: the two message tests lose their ``xfail``.
+
+Adapted again by the author after the seventh commit, which reads no function on a function line
+with a line label or an index, as libpetab-python 0.11.0's BNGL reader does: the reader test of a labelled function line, whose oracle is BNG2.pl, becomes a strict ``xfail``.
 """
 
 import csv
@@ -666,6 +669,15 @@ def test_bngl_entities_are_libpetabs(text):
     assert ours == theirs
 
 
+_READ_AS_LIBPETAB = (
+    "Changed by the author (#1084, seventh commit): a function line with a line label or "
+    "an index declares no function to the PEtab layer, as libpetab-python 0.11.0's BNGL "
+    "reader reads it, so the export never names a function a PEtab reader cannot find. "
+    "BNG2.pl reads the function after the label. Documented in docs/petab.rst, the "
+    "ADR-0028 addendum and the changelog fragment for #1084.")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_READ_AS_LIBPETAB)
 def test_a_labelled_function_line_declares_the_function_not_the_label():
     # Oracle: the BNGL grammar (a line label, "Name:" or a number, precedes the function);
     # BNG2.pl 2.9.3 reads such a line as the function f. libpetab-python 0.11.0 reads no

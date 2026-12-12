@@ -85,9 +85,9 @@ class BnglEntities:
     molecule_type_names: frozenset  # {'counter'}
     seed_species: frozenset      # {'counter()'}  (concrete species patterns)
     compartment_names: frozenset
-    # The functions declared on a line with a line label or an index (``lab: y() = ...``,
-    # ``1 y() = ...``): BNG2.pl reads the function, and libpetab-python 0.11.0's BNGL reader
-    # does not (#1084).
+    # The functions BNG2.pl reads on a line with a line label or an index (``lab: y() = ...``,
+    # ``1 y() = ...``). libpetab-python 0.11.0's BNGL reader finds no function on such a line,
+    # so they are not in ``function_names``: kept only to say why a name is refused (#1084).
     labelled_function_names: frozenset = frozenset()
 
     def entity_kinds(self):
@@ -117,11 +117,16 @@ def parse_model(text):
     function_bodies = {}
     labelled_functions = set()
     for line in _block_lines(text, 'functions'):
-        nb = _function_name_body(line)
-        if nb is not None:
+        unlabelled = _strip_function_line_label(line)
+        nb = _function_name_body(unlabelled)
+        if nb is None:
+            continue
+        if unlabelled == line:
             function_bodies[nb[0]] = nb[1]
-            if _strip_function_line_label(line) != line:
-                labelled_functions.add(nb[0])
+        else:
+            # A line with a label or an index declares no function to libpetab-python 0.11.0's
+            # BNGL reader, so the PEtab layer reads none there either (#1084).
+            labelled_functions.add(nb[0])
     return BnglEntities(
         text=text,
         parameters=parameters,
@@ -349,10 +354,11 @@ def _strip_function_line_label(line):
     white space (``lab: f() = ...``, ``lab : f() = ...``, ``_l: f() = ...``), so
     ``1 lab: f() = ...`` drops both.
 
+    :func:`parse_model` uses it to tell a function line with a label or an index:
+    libpetab-python 0.11.0's BNGL reader finds no function on such a line, so the PEtab layer
+    counts none there, and records the name BNG2.pl reads only to explain a refusal.
     Parameter and seed species lines keep :func:`_strip_line_label`, the narrower rule that
-    libpetab-python 0.11.0's BNGL reader applies too, so the export reads those lines as the
-    PEtab check it stands in for does. That reader finds no function on a labelled line at all,
-    so on a function line BNG2.pl's reading is the one followed.
+    libpetab-python 0.11.0's BNGL reader applies too.
     """
     m = re.match(r'^\s*(?:\d+\s+(?:[A-Za-z_]\w*\s*:\s+)?|[A-Za-z_]\w*\s*:\s+)(.*)$', line)
     return m.group(1) if m else line
@@ -381,11 +387,8 @@ def _function_name_body(line):
     only zero-arg global functions (the BNGL measurement-model convention) are inlinable,
     and the translator raises on a non-empty argument list rather than mis-synthesizing it.
 
-    A leading line label (``1 f() = ...`` or ``lab: f() = ...``; see
-    :func:`_strip_function_line_label`) is dropped first, so the label is not read as the
-    function's name (#1084).
+    :func:`parse_model` passes a line without a label (#1084).
     """
-    line = _strip_function_line_label(line)
     m = re.match(r'(\w+)\s*\(([^)]*)\)\s*=\s*(.+)$', line)
     if m:
         return (m.group(1), '' if m.group(2).strip() else m.group(3).strip())

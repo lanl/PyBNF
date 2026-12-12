@@ -192,12 +192,13 @@ So an experiment that applies a condition and is named like its model file is re
 model parameter named ``cond_<condition>``. Rename one of the two names. The export does not
 rename an id itself: the re-imported job would then carry a name the original did not have.
 
-A function line in a BNGL model is read as BioNetGen reads it. libpetab-python 0.11.0 finds
-no function on a line with a label or an index (``lab: f() = ...``, ``1 f() = ...``) or on one
-with neither ``()`` nor ``=`` (``f 1``), so there the export can refuse a name ``f`` that
-libpetab-python would accept. A data column that names a function declared on a line with a
-label or an index is refused unless the export inlines functions (``inline_functions=True``):
-an observable naming the function would name a symbol libpetab-python cannot find. In an SBML model, the names
+A BNGL function line with a line label or an index (``lab: f() = ...``, ``1 f() = ...``)
+declares the function ``f`` to BioNetGen, but libpetab-python 0.11.0 finds no function on it,
+and the export reads it as libpetab-python does: ``f`` is not checked as a model name, and a data
+column named ``f``, or an inlined function that calls ``f``, is refused. Remove the label to
+export such a model. On a function line with neither ``()`` nor ``=`` (``f 1``) libpetab-python
+finds no function either, but the export reads ``f``, as before, so there it can refuse a name
+``f`` that libpetab-python would accept. In an SBML model, the names
 checked are the ids of its SBML core elements; ids on elements of SBML packages (``fbc``,
 ``layout``, ...), and on the layout a Level 2 model keeps in an annotation, are left to a PEtab
 reader's own check.

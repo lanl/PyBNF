@@ -465,21 +465,29 @@ def _washout_fitting_a_function(tmp_path, label):
     return job / 'washout.conf'
 
 
-@pytest.mark.parametrize('label', ['lab: ', '1 ', 'lab : ', '1 lab: '])
-def test_a_data_column_on_a_labelled_function_line_is_refused_unless_inlined(tmp_path, label):
+@pytest.mark.parametrize('inline_functions', [False, True])
+@pytest.mark.parametrize('label', ['lab: ', '1 ', 'lab : ', '_l: ', '1 lab: '])
+def test_a_data_column_naming_a_function_on_a_labelled_line_is_refused(tmp_path, label,
+                                                                        inline_functions):
     # libpetab-python 0.11.0's BNGL reader finds no function on a line with a label or an
-    # index, so an observableFormula naming the function fails its lint ("Missing
-    # parameter(s)"); main 50e61336 refused the job too, reading a function named by the label.
+    # index, so an observableFormula naming the function, or its inlined body calling it, fails
+    # its lint ("Missing parameter(s)"). Main 50e61336 refused the job too, reading a function
+    # named by the label.
     conf = _washout_fitting_a_function(tmp_path, label)
-    with pytest.raises(PybnfError, match="Exp column 'twice' is the function 'twice'.*line label"):
-        export_job(conf, tmp_path / 'out')
+    with pytest.raises(PybnfError, match="Exp column 'twice' names the function 'twice'.*"
+                                         "line label or an index"):
+        export_job(conf, tmp_path / 'out', inline_functions=inline_functions)
     assert not (tmp_path / 'out').exists() or not list((tmp_path / 'out').iterdir())
-    # Inlined, the observable is the function's body, which names model entities libpetab-python
-    # reads; its full default lint accepts the problem.
-    petab_v2 = pytest.importorskip('petab.v2')
-    out = export_job(conf, tmp_path / 'inlined', inline_functions=True)
-    issues = petab_v2.Problem.from_yaml(str(Path(out) / 'problem.yaml')).validate()
-    assert [i.message for i in issues if type(i).__name__ == 'ValidationError'] == []
+
+
+def test_a_function_calling_a_function_on_a_labelled_line_is_refused_when_inlined(tmp_path):
+    conf = _washout_fitting_a_function(tmp_path, 'lab: ')
+    bngl = conf.parent / 'inducible_gene.bngl'
+    _replace(bngl, '    lab: twice() = A_tot * 2\n',
+             '    lab: twice() = A_tot * 2\n    plus_one() = twice() + 1\n')
+    _replace(conf.parent / 'washout.exp', '# time\ttwice\n', '# time\tplus_one\n')
+    with pytest.raises((PybnfError, NotImplementedError), match='twice'):
+        export_job(conf, tmp_path / 'out', inline_functions=True)
 
 
 def test_a_data_column_on_an_unlabelled_function_line_still_exports(tmp_path):

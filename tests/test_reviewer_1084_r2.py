@@ -28,6 +28,9 @@ their ``xfail``. The three the fixes leave as documented limits (an id on an ele
 carry one at the document's Level and Version, a Level 2 layout annotation, and a function line
 libpetab-python reads differently from BNG2.pl) keep theirs, now ``strict``, each reason saying
 where the limit is documented.
+
+Adapted again by the author after the seventh commit, which reads no function on a function line
+with a line label or an index, as libpetab-python 0.11.0's BNGL reader does: the cases of ``test_bngl_function_names_are_the_ones_bng_reads`` on such a line, whose oracle is BNG2.pl, become strict ``xfail``; the two jobs of ``test_refusals_agree_with_libpetab_round_2`` that were strict ``xfail`` because libpetab-python reads no function there lose it, now that the export agrees with libpetab-python.
 """
 
 import csv
@@ -61,6 +64,12 @@ def _limit(reason):
 
 
 _DOCUMENTED = ' Documented limit: the comment above _NOT_SEARCHED in pybnf/petab/_sbml.py.'
+_READ_AS_LIBPETAB = (
+    "Changed by the author (#1084, seventh commit): a function line with a line label or "
+    "an index declares no function to the PEtab layer, as libpetab-python 0.11.0's BNGL "
+    "reader reads it, so the export never names a function a PEtab reader cannot find. "
+    "BNG2.pl reads the function after the label. Documented in docs/petab.rst, the "
+    "ADR-0028 addendum and the changelog fragment for #1084.")
 _DOCUMENTED_BNGL = (' Documented: docs/petab.rst ("Exporting a PyBNF job"), the ADR-0028 '
                     'addendum and the changelog fragment for #1084.')
 
@@ -343,18 +352,18 @@ def _gene_model(function_line):
     '    prod_rate ( ) = k_prod * Stimulus_isOn',
     '    prod_rate() = if(Stimulus_isOn>0, k_prod, 0)',
     '    prod_rate() = k_prod * \\\n         Stimulus_isOn',
-    '    lab: prod_rate() = k_prod * Stimulus_isOn',
-    '    lab: prod_rate()  k_prod * Stimulus_isOn',
-    '    lab: prod_rate k_prod * Stimulus_isOn',
-    '    lab:\tprod_rate() = k_prod * Stimulus_isOn',
-    '    k_deg: prod_rate() = k_prod * Stimulus_isOn',
-    '    prod_rate: prod_rate() = k_prod * Stimulus_isOn',
-    '    1 prod_rate() = k_prod * Stimulus_isOn',
-    '    12   prod_rate()=k_prod*Stimulus_isOn',
-    '    prod_rate() = k_prod * Stimulus_isOn\n    lab: g2(x) = x + 1',
-    '    lab : prod_rate() = k_prod * Stimulus_isOn',
-    '    _lab: prod_rate() = k_prod * Stimulus_isOn',
-    '    1 lab: prod_rate() = k_prod * Stimulus_isOn',
+    pytest.param('    lab: prod_rate() = k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    lab: prod_rate()  k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    lab: prod_rate k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    lab:\tprod_rate() = k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    k_deg: prod_rate() = k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    prod_rate: prod_rate() = k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    1 prod_rate() = k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    12   prod_rate()=k_prod*Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    prod_rate() = k_prod * Stimulus_isOn\n    lab: g2(x) = x + 1', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    lab : prod_rate() = k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    _lab: prod_rate() = k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
+    pytest.param('    1 lab: prod_rate() = k_prod * Stimulus_isOn', marks=_limit(_READ_AS_LIBPETAB)),
 ])
 def test_bngl_function_names_are_the_ones_bng_reads(line, tmp_path):
     text = _gene_model(line)
@@ -459,15 +468,6 @@ def _sbml_job(tmp_path, experiment, old, new):
     return conf
 
 
-_LIBPETAB_DROPS_THE_FUNCTION = (
-    "FINDING (low, a difference between two oracles): with a labelled or indexed function line "
-    "('lab: prod_rate() = ...', '1 prod_rate() = ...') or one with neither '()' nor '=' "
-    "('prod_rate k_prod*...'), BNG2.pl reads the function prod_rate and so, after the label "
-    "fix, does PyBNF; libpetab-python 0.11.0's BNGL reader reads no function from such a line. "
-    "The exporter refuses an experiment named 'prod_rate' and its message says libpetab-python "
-    "counts the name, but CheckGloballyUniqueIds reports no clash. PyBNF is right about the "
-    "model; the refusal is not one libpetab-python makes. main 50e61336 exports the job.")
-
 JOBS_AGAINST_LIBPETAB = {
     'SBML kineticLaw id at level 3 version 2': (
         lambda t: _sbml_job(t, 'klaw', '<kineticLaw>', '<kineticLaw id="klaw">'), None),
@@ -480,10 +480,10 @@ JOBS_AGAINST_LIBPETAB = {
         lambda t: _washed(t, 'lab', '    lab: prod_rate() = k_prod * Stimulus_isOn'), None),
     'BNGL labelled function, experiment named like the function': (
         lambda t: _washed(t, 'prod_rate', '    lab: prod_rate() = k_prod * Stimulus_isOn'),
-        _LIBPETAB_DROPS_THE_FUNCTION),
+        None),
     'BNGL indexed function, experiment named like the function': (
         lambda t: _washed(t, 'prod_rate', '    1 prod_rate() = k_prod * Stimulus_isOn'),
-        _LIBPETAB_DROPS_THE_FUNCTION),
+        None),
     'BNGL label with a space before the colon, experiment named like the label': (
         lambda t: _washed(t, 'lab', '    lab : prod_rate() = k_prod * Stimulus_isOn'),
         None),
