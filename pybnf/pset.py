@@ -2,6 +2,7 @@
 
 
 from .printing import print0, print1, PybnfError
+from ._bngl_parameters import ParameterLineError, logical_line_spans, parameter_definitions
 
 import hashlib
 import logging
@@ -1032,8 +1033,16 @@ class BNGLModel(Model):
                 (min(continuation_indices) + 1, ' '.join(continuation.split())))
         if self.split_line_index is None:
             raise ModelError("'begin parameters' not found in BNGL file")
+        # A line that continues the one above it (after a trailing \) keeps its leading
+        # whitespace. BNG2.pl appends it as written, so "K\" then "   100" is K = 100 while
+        # "K\" then "100" is K100. The model text written for a simulator, and the parameters
+        # block that the network-free backend and the bind-by-id rewrite read from these lines,
+        # must join the way the file does (#1095).
+        continuation_lines = {j for _, first, last in logical_line_spans(raw_lines)
+                              for j in range(first + 1, last + 1)}
         self.model_lines = [
             _strip_action_line_index(all_lines[i]) if i in self.indexed_directive_line_indices
+            else raw_lines[i].rstrip() if i in continuation_lines
             else all_lines[i]
             for i in range(len(all_lines)) if i not in skip_lines]
         # The indices (into ``bngl_file_text.splitlines()``) of every line this scan read as
@@ -1058,11 +1067,15 @@ class BNGLModel(Model):
         # above): a new-era (edition >= 2) config free parameter binds to a model
         # parameter *by id* (ADR-0034), the same contract the SBML backend uses
         # (``param_names`` = species + globals), so bind-by-id and its typo check
-        # resolve against this set rather than the marker tokens. Parsed with the
-        # same rule the in-process bngsim NF backend applies to ``model_lines``
-        # (``_parse_bngl_param_block``) so the exposed namespace is exactly what the
-        # engine binds; a test pins the two together.
-        self.model_param_names = self._parse_param_block_names(self.model_lines)
+        # resolve against this set rather than the marker tokens. Read with the one
+        # parameters-block reader (pybnf._bngl_parameters) that the in-process bngsim NF
+        # backend also uses, so the exposed namespace is exactly what the engine binds; a
+        # test pins the two together. It is read here from the file's own lines, so a line
+        # that defines no parameter is refused with its line number (#1095).
+        try:
+            self.model_param_names = tuple(d.name for d in parameter_definitions(raw_lines))
+        except ParameterLineError as exc:
+            raise ModelError(exc.message) from None
 
         if len(param_names_set) == 0 and not suppress_free_param_error:
             raise ModelError(f"No free parameters found in model {bngl_file}. Your model file needs to include variable names "
@@ -1079,43 +1092,6 @@ class BNGLModel(Model):
                 raise ValueError('Parameter names in the PSet do not match those in the Model')
 
         self.param_set = pset
-
-    @staticmethod
-    def _parse_param_block_names(model_lines):
-        """Every parameter id declared in the ``begin parameters`` block, in order.
-
-        The full bind-by-id namespace exposed as ``model_param_names`` (ADR-0034).
-        Reads the comment-stripped, continuation-joined ``model_lines`` already
-        built by the constructor; the name is the first token of a ``name = expr``
-        or ``name expr`` definition. Kept byte-for-byte in step with the in-process
-        bngsim NF backend's ``_parse_bngl_param_block`` (which parses the same
-        ``model_lines``) so the namespace this advertises is the one the engine
-        actually binds.
-        """
-        names = []
-        in_block = False
-        for raw_line in model_lines:
-            line = raw_line.strip()
-            comment_idx = line.find('#')
-            if comment_idx >= 0:
-                line = line[:comment_idx].strip()
-            if not line:
-                continue
-            if re.match(r'begin\s+parameters', line):
-                in_block = True
-                continue
-            if re.match(r'end\s+parameters', line):
-                break
-            if not in_block:
-                continue
-            eq_match = re.match(r'([A-Za-z_]\w*)\s*=\s*(.+)', line)
-            if eq_match:
-                names.append(eq_match.group(1))
-                continue
-            space_match = re.match(r'([A-Za-z_]\w*)\s+(.+)', line)
-            if space_match:
-                names.append(space_match.group(1))
-        return tuple(names)
 
     # Why a model may carry no protocol, by where the model is being read (#969, ADR-0152).
     _PROTOCOL_ACTION_REASONS = {
@@ -1325,34 +1301,26 @@ class BNGLModel(Model):
         """A copy of ``model_lines`` with each ``begin parameters`` definition whose id
         is in ``overrides`` rewritten to ``<id> <value>`` (new-era bind-by-id, ADR-0034).
 
-        Only the parameters block is touched; every other line passes verbatim. The id
-        is extracted exactly as :meth:`_parse_param_block_names` extracts it, so an
-        override keyed by a ``model_param_names`` id rewrites the one line that defines
-        it (replacing its expression/nominal value, and any trailing comment, with the
-        fit value)."""
+        Only the parameters block is touched; every other line passes verbatim. The
+        definitions are found with the one parameters-block reader
+        (:func:`pybnf._bngl_parameters.parameter_definitions`) that gives
+        ``model_param_names``, so an override keyed by one of those ids rewrites the
+        definition that declares it. The rewritten line replaces the whole definition:
+        its index, label, expression or nominal value and comment, and the physical lines
+        a ``\\`` continued it onto, which would otherwise be left behind as lines of their
+        own (#1095)."""
+        rewrite = {d.first: d for d in parameter_definitions(model_lines, numbered=False)
+                   if d.name in overrides}
         out = []
-        in_block = False
-        for raw_line in model_lines:
-            body = raw_line.strip()
-            comment_idx = body.find('#')
-            if comment_idx >= 0:
-                body = body[:comment_idx].strip()
-            if re.match(r'begin\s+parameters', body):
-                in_block = True
-                out.append(raw_line)
-                continue
-            if re.match(r'end\s+parameters', body):
-                in_block = False
-                out.append(raw_line)
-                continue
-            if in_block and body:
-                eq_match = re.match(r'([A-Za-z_]\w*)\s*=\s*(.+)', body)
-                space_match = eq_match or re.match(r'([A-Za-z_]\w*)\s+(.+)', body)
-                if space_match and space_match.group(1) in overrides:
-                    name = space_match.group(1)
-                    out.append(f'{name} {str(overrides[name])}')
-                    continue
-            out.append(raw_line)
+        i = 0
+        while i < len(model_lines):
+            d = rewrite.get(i)
+            if d is None:
+                out.append(model_lines[i])
+                i += 1
+            else:
+                out.append(f'{d.name} {str(overrides[d.name])}')
+                i = d.last + 1
         return out
 
     def save(self, file_prefix, gen_only=False, pset=None):
