@@ -43,6 +43,14 @@ reason ``_CHANGED_ON_MAIN_BY_1099``, as do two jobs of
 ``test_a_function_line_never_hides_a_name_libpetab_reads`` labels the parameter line too, so
 ``test_a_function_line_alone_never_hides_a_name_libpetab_reads`` (added by the author) checks the
 same on the function line alone, for every label.
+
+Adapted again by the author after merging main at 1f365bd7, whose #1097 splits BNGL text at
+line feeds only, as BNG2.pl does, and refuses a line that holds a form feed, a vertical tab or
+a lone carriage return outside a comment: the form-feed and vertical-tab cases of finding F3
+are refused now, not read otherwise, so they leave
+``test_a_labelled_function_line_declares_the_function_bng_reads`` for
+``test_a_function_line_with_a_form_feed_or_a_vertical_tab_is_refused`` (added by the author),
+which checks the refusal and the line it names.
 """
 
 import csv
@@ -56,7 +64,7 @@ from pathlib import Path
 
 import pytest
 
-from pybnf._bngl_parameters import ParameterLineError
+from pybnf._bngl_parameters import LineBreakCharacterError, ParameterLineError
 from pybnf.petab import export as export_module
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
@@ -260,7 +268,12 @@ _READ_AS_LIBPETAB = (
     "reader reads it: a data column or an inlined function naming it is refused. "
     "BNG2.pl reads the function after the label. Documented in docs/petab.rst, the "
     "ADR-0028 addendum and the changelog fragment for #1084.")
+# Kept as the record of the finding: no test uses it since the merge of main at 1f365bd7.
 _FORM_FEED = (
+    "Resolved on main by #1097, which splits BNGL text at \\n only, as BNG2.pl "
+    "splits it, and refuses a line that holds such a character outside a comment: "
+    "test_a_function_line_with_a_form_feed_or_a_vertical_tab_is_refused "
+    "checks the refusal. Before the merge of main at 1f365bd7: "
     "FINDING (trivial; main 50e61336 reads the same): str.splitlines() ends a line at a form "
     "feed or a vertical tab, which BNG2.pl takes for white space. BNG2.pl 2.9.3 reads "
     "'lab\\x0c: f() = 2' as the function f; pybnf.petab._bngl reads a function 'lab' and "
@@ -269,9 +282,7 @@ _FORM_FEED = (
 
 @pytest.mark.parametrize('label', [
     pytest.param(label, id=repr(label), marks=[_finding(_READ_AS_LIBPETAB)] if label else [])
-    for label in _BNG_LABELS] + [
-    pytest.param('lab\x0c: ', id='form feed', marks=_finding(_FORM_FEED)),
-    pytest.param('lab\x0b: ', id='vertical tab', marks=_finding(_FORM_FEED))])
+    for label in _BNG_LABELS])
 def test_a_labelled_function_line_declares_the_function_bng_reads(label, tmp_path):
     for n, line in enumerate(LINES['functions']):
         # The parameter line carries the same label where main's rule and BNG2.pl's agree on
@@ -281,6 +292,22 @@ def test_a_labelled_function_line_declares_the_function_bng_reads(label, tmp_pat
         bng = _bng_functions(text, tmp_path / f'bng{n}')
         assert bng == {'f'}, f'BNG2.pl did not read the line as expected: {label + line!r}'
         assert set(bngl_reader.parse_model(text).function_names) == bng, (label, line)
+
+
+@pytest.mark.parametrize('label', ['lab\x0c: ', 'lab\x0b: '], ids=['form feed', 'vertical tab'])
+def test_a_function_line_with_a_form_feed_or_a_vertical_tab_is_refused(label, tmp_path):
+    # Finding F3 (_FORM_FEED), resolved on main by #1097: the reader ended the line at the
+    # character and read a function named by the label; it now refuses the line. Oracles:
+    # BNG2.pl, which reads the function f on the line (so the line is one BioNetGen
+    # accepts, and PyBNF refuses it rather than read it otherwise); the line's number
+    # counted by hand at line feeds, as BNG2.pl counts lines.
+    for n, line in enumerate(LINES['functions']):
+        text = _model(functions='  ' + label + line, parameters='  k_deg 2.0')
+        assert _bng_functions(text, tmp_path / f'bng{n}') == {'f'}, (label, line)
+        with pytest.raises(LineBreakCharacterError) as refused:
+            bngl_reader.parse_model(text)
+        assert refused.value.line_number == text.split('\n').index('  ' + label + line) + 1
+        assert refused.value.character in label
 
 
 @pytest.mark.parametrize('label', ['lab:', '1: ', '9L: ', 'lab: lab2: ', '1 2 ', '@EC: ', 'a.b: ',

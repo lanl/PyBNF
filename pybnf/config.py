@@ -3328,14 +3328,15 @@ class Configuration:
         ``materialize``, so both are **excluded** from ``namespace_symbols``, and ``derived`` lets
         the loader **inline** a formula that references one down to the entities it is computed
         from."""
+        from ._bngl_parameters import read_bngl_file
         from .petab._bngl import parse_model as parse_bngl
         from .petab._sbml import parse_model as parse_sbml
         namespace = set()
         constants = {}
         derived = {}
         for mf in self.config['models']:
-            text = Path(self._absolute(mf)).read_text(encoding='utf-8', errors='replace')
             if mf.endswith('.xml') or mf.endswith('.ant'):
+                text = Path(self._absolute(mf)).read_text(encoding='utf-8', errors='replace')
                 if mf.endswith('.ant'):
                     # Convert Antimony -> SBML text the same way the model loader does, so the
                     # SBML scanner sees the model's species/parameters (#463). A .ant model
@@ -3348,7 +3349,8 @@ class Configuration:
                 constants.update(ent.constants)
                 derived.update(ent.derived_symbols)
             else:  # .bngl -- the BNGL ParamList (parameters u observables u functions)
-                ent = parse_bngl(text)
+                # Read keeping a lone \r, which BNG2.pl does not read as a line break (#1097).
+                ent = parse_bngl(read_bngl_file(self._absolute(mf)))
                 namespace |= (set(ent.parameters) | set(ent.observable_names)
                               | set(ent.function_names))
                 for name, rhs in ent.parameters.items():

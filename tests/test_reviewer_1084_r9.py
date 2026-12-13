@@ -36,6 +36,11 @@ names its oracle:
 Adapted by the author after review 9, with the code unchanged: finding F1 is stated in
 docs/petab.rst, the ADR-0028 addendum and the pull request text, and left to main's parameter
 reader (#1099), so its cases are strict ``xfail`` and the reason says so first.
+
+Adapted again by the author after merging main at 1f365bd7, whose #1097 has the export
+re-raise a BNGL reader's error as a ``PybnfError`` that names the model file:
+``test_a_malformed_parameters_block_is_refused_before_the_check_and_writes_nothing`` expects
+that error, and the ``ParameterLineError`` it was raised from.
 """
 
 import os
@@ -312,7 +317,9 @@ def test_a_malformed_parameters_block_is_refused_before_the_check_and_writes_not
         line, experiment, tmp_path, monkeypatch):
     # Oracles: the line number counted in the file; the fit loader's message for the same
     # text; the same export with the uniqueness check switched off. With an experiment named
-    # like a parameter, the malformed line is still what is reported, not a clash.
+    # like a parameter, the malformed line is still what is reported, not a clash. Since
+    # main's #1097 the export re-raises the reader's error naming the model file, so the
+    # reader's own error is the one it was raised from.
     conf = _washed(tmp_path, experiment, [(_K_DEG, '    ' + line)], fit='k_prod')
     text = (conf.parent / 'inducible_gene.bngl').read_text()
     # The line keeps the comment that followed k_deg's value in the shipped model.
@@ -320,18 +327,20 @@ def test_a_malformed_parameters_block_is_refused_before_the_check_and_writes_not
               if written.startswith('    ' + line + '  #')]
     assert len(number) == 1
     number = number[0]
-    with pytest.raises(ParameterLineError) as checked:
+    with pytest.raises(PybnfError) as checked:
         export_job(conf, tmp_path / 'checked')
-    with pytest.raises(ParameterLineError) as unchecked:
+    with pytest.raises(PybnfError) as unchecked:
         _export_unchecked(conf, tmp_path / 'unchecked', monkeypatch)
     assert str(checked.value) == str(unchecked.value)
-    assert checked.value.line_number == number
+    read = checked.value.__cause__
+    assert isinstance(read, ParameterLineError)
+    assert read.line_number == number
     assert f'Line {number} of the model, {line},' in str(checked.value)
+    assert "Model 'inducible_gene.bngl'" in str(checked.value)
     assert 'CheckGloballyUniqueIds' not in str(checked.value)
-    assert isinstance(checked.value, PybnfError)
     with pytest.raises(ModelError) as fit:
         BNGLModel('inducible_gene.bngl', suppress_free_param_error=True, text=text)
-    assert checked.value.message in str(fit.value)
+    assert read.message in str(fit.value)
     assert not any((tmp_path / 'checked').iterdir())
 
 

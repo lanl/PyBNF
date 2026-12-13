@@ -27,6 +27,14 @@ in its reason.
 Adapted by the author after the tenth commit, which changes texts only: the findings' tests stay
 ``xfail``, now strict, and each reason says first that the case is the same on main and where
 the texts state it.
+
+Adapted again by the author after merging main at 1f365bd7, whose #1097 splits BNGL text at
+line feeds only, as BNG2.pl does, and refuses a line that holds a form feed, a vertical tab or
+a lone carriage return outside a comment: the cases with such a character after the space or
+the tab are refused now, not read otherwise, so they leave
+``test_a_label_or_an_index_followed_by_a_space_or_a_tab_is_not_read_as_a_name`` for
+``test_a_line_break_character_after_the_space_or_the_tab_is_refused`` (added by the author),
+which checks the refusal and the line it names.
 """
 
 import os
@@ -39,6 +47,7 @@ from pathlib import Path
 import pytest
 
 import pybnf
+from pybnf._bngl_parameters import LineBreakCharacterError
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
 
@@ -234,7 +243,12 @@ def test_a_column_on_a_line_with_neither_form_is_written_bare_and_refused_inline
 # function's name"
 # ---------------------------------------------------------------------------
 
+# Kept as the record of the finding: no test uses it since the merge of main at 1f365bd7.
 _SPACE_THEN_A_LINE_END = (
+    "Resolved on main by #1097, which splits BNGL text at \\n only, as BNG2.pl "
+    "splits it, and refuses a line that holds such a character outside a comment: "
+    "test_a_line_break_character_after_the_space_or_the_tab_is_refused "
+    "checks the refusal. Before the merge of main at 1f365bd7: "
     "Same on main and not changed by this pull request; after the tenth commit the changelog "
     "says only spaces and tabs may separate the label or the index from the function's name. "
     "As found at a3a9e17b: FINDING (trivial; text; main 50e61336 reads the same; the cause review 7 gave for a form "
@@ -249,13 +263,10 @@ _SPACE_THEN_A_LINE_END = (
 FOLLOWED_BY_A_SPACE_OR_A_TAB = [
     'lab: ', 'lab:\t', 'lab : ', 'lab\t:\t', 'lab:  \t ', '1 ', '1\t', '01  ', '1 lab: ',
     '1\tlab\t:\t',
-    pytest.param('lab: \x0c', marks=_finding(_SPACE_THEN_A_LINE_END)),
-    pytest.param('lab:\t\x0b', marks=_finding(_SPACE_THEN_A_LINE_END)),
-    pytest.param('lab: \r', marks=_finding(_SPACE_THEN_A_LINE_END)),
-    pytest.param('1 \x0c', marks=_finding(_SPACE_THEN_A_LINE_END)),
-    pytest.param('1\t\x0b', marks=_finding(_SPACE_THEN_A_LINE_END)),
-    pytest.param('1 \r', marks=_finding(_SPACE_THEN_A_LINE_END)),
 ]
+# A space or a tab and then a form feed, a vertical tab or a lone carriage return: finding
+# _SPACE_THEN_A_LINE_END, refused since main's #1097.
+SPACE_THEN_A_LINE_END = ['lab: \x0c', 'lab:\t\x0b', 'lab: \r', '1 \x0c', '1\t\x0b', '1 \r']
 
 
 @pytest.mark.parametrize('form', FOLLOWED_BY_A_SPACE_OR_A_TAB, ids=repr)
@@ -263,12 +274,28 @@ def test_a_label_or_an_index_followed_by_a_space_or_a_tab_is_not_read_as_a_name(
     # Oracles: BNG2.pl for the form being a label or an index (it accepts the line and reads
     # 'twice' on it); libpetab-python's reader for the functions a PEtab reader finds.
     parse_bngl = _libpetab_reader()
-    assert form.rstrip('\x0c\x0b\r')[-1] in ' \t'       # followed by a space or a tab
+    assert form[-1] in ' \t'       # followed by a space or a tab
     text = _model_text([form + 'twice() = A_tot * 2'])
     assert _bng_functions(text, tmp_path / 'bng') == {'twice', 'prod_rate'}
     mine = bngl_reader.parse_model(text)
     assert not {'lab', '1', '01'} & set(mine.function_names), sorted(mine.function_names)
     assert mine.function_names == parse_bngl(text).function_names
+
+
+@pytest.mark.parametrize('form', SPACE_THEN_A_LINE_END, ids=repr)
+def test_a_line_break_character_after_the_space_or_the_tab_is_refused(form, tmp_path):
+    # Finding _SPACE_THEN_A_LINE_END, resolved on main by #1097: the reader ended the line
+    # after the space and read the label or the index as a function's name; it now refuses
+    # the line. Oracles: BNG2.pl, which reads 'twice' on the line; the line's number
+    # counted by hand at line feeds, as BNG2.pl counts lines.
+    assert form.rstrip('\x0c\x0b\r')[-1] in ' \t'       # a space or a tab first
+    line = form + 'twice() = A_tot * 2'
+    text = _model_text([line])
+    assert _bng_functions(text, tmp_path / 'bng') == {'twice', 'prod_rate'}
+    with pytest.raises(LineBreakCharacterError) as refused:
+        bngl_reader.parse_model(text)
+    assert refused.value.line_number == text.split('\n').index('    ' + line) + 1
+    assert refused.value.character in form
 
 
 # ---------------------------------------------------------------------------

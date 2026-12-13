@@ -21,9 +21,10 @@ oracle; cross-checked against the reference in the sibling ``BNG_vscode_extensio
 repo, ``docs/bngl-grammar.md``): line continuations (a trailing ``\\``), the
 ``species`` block alias (``begin species`` = ``begin seed species``), the seed-
 species ``$`` clamp marker, and the observable/function/compartment line shapes. The
-parameters block, and the joining of continued lines, come from :mod:`pybnf._bngl_parameters`,
-the reader the model loader and the network-free bngsim backend also use, so all three read
-the same parameters and refuse the same malformed lines (#1095).
+parameters block, the joining of continued lines, and the splitting of the text into lines
+(at ``\\n`` only, as BNG2.pl splits it, #1097) come from :mod:`pybnf._bngl_parameters`, the
+reader the model loader and the network-free bngsim backend also use, so all three read the
+same parameters and refuse the same malformed lines (#1095).
 
 One function here writes rather than reads: :func:`set_parameter_values` sets a
 ``begin parameters`` entry to the value a PEtab parameters table fixes (``estimate =
@@ -44,8 +45,11 @@ of a species, the exporter asks BNG2.pl (:mod:`._bng_species`).
 import re
 from dataclasses import dataclass
 
+from .._bngl_expr import BnglExpressionError, referenced_names
 from .._bngl_parameters import logical_line_spans as _logical_line_spans
 from .._bngl_parameters import parameter_definitions
+from .._bngl_parameters import split_lines
+from ..printing import PybnfError
 from ._tsv import num
 
 # The three observable keywords that open an observable declaration line.
@@ -111,13 +115,35 @@ class BnglEntities:
                 kinds.setdefault(name, kind)
         return kinds
 
+    def is_derived_parameter(self, name):
+        """Whether the parameter ``name`` is defined by an expression of other names.
+
+        BNG2.pl types such a parameter ``ConstantExpression`` in its XML (``kb 2*kp``), or, if
+        it refers to a parameter defined below it or to an observable, makes it a function. It
+        computes the value again whenever a name it refers to changes, so the parameter is
+        algebraic. Setting it directly (``setParameter``) replaces its expression with a number.
+        So a PEtab problem may not list it in the parameters table or set it in a condition.
+        A parameter whose value is a number, or an expression of numbers only (``6.022e23``,
+        ``exp(1)``), is a constant (BNG2.pl's ``Constant``).
+
+        Raises ``PybnfError`` if the right-hand side holds a character no BNGL expression
+        holds, since then it cannot be told which kind the parameter is.
+        """
+        try:
+            return bool(referenced_names(self.parameters[name]))
+        except BnglExpressionError as exc:
+            raise PybnfError(
+                f"Cannot tell whether the BNGL parameter '{name}' is defined by other "
+                f"parameters: its value '{self.parameters[name]}' is not a BNGL expression "
+                f"({exc}).") from exc
+
 
 def parse_model(text):
     """Parse BNGL ``text`` into a :class:`BnglEntities` (no BNG, no simulation)."""
     # The shared parameters-block reader (#1095): a line that defines no parameter is refused
     # with its line number, where it used to be skipped. A name defined twice keeps the
     # last value, as BNG2.pl does.
-    parameters = {d.name: d.rhs for d in parameter_definitions(text.splitlines())}
+    parameters = {d.name: d.rhs for d in parameter_definitions(split_lines(text))}
     function_bodies = {}
     labelled_functions = set()
     for line in _block_lines(text, 'functions'):
@@ -152,7 +178,7 @@ def _names(text, block_name, extractor):
 
 def _logical_lines(text):
     """The comment-stripped *logical* lines of ``text`` (see :func:`_logical_line_spans`)."""
-    return [line for line, _, _ in _logical_line_spans(text.splitlines())]
+    return [line for line, _, _ in _logical_line_spans(split_lines(text))]
 
 
 def _block_line_spans(raw_lines, block_name):
@@ -186,7 +212,7 @@ def _block_lines(text, block_name):
     :func:`_logical_line_spans`), and the block is matched as in
     :func:`_block_line_spans`.
     """
-    return [line for line, _, _ in _block_line_spans(text.splitlines(), block_name)]
+    return [line for line, _, _ in _block_line_spans(split_lines(text), block_name)]
 
 
 # An action that assigns a parameter by name: ``setParameter("k", 1)``, or the swept
@@ -258,8 +284,8 @@ def set_parameter_values(text, values, note):
     rewritten lines is preserved, line endings included. A name absent from the block is
     ignored; the caller decides whether that is an error.
     """
-    ended = text.splitlines(keepends=True)
-    bare = text.splitlines()
+    ended = split_lines(text, keepends=True)
+    bare = split_lines(text)
     replacements = {}               # first physical index -> (last index, new line)
     changed = {}
     for d in parameter_definitions(bare):

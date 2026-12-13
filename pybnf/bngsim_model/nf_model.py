@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import xml.etree.ElementTree as ElementTree
 from types import SimpleNamespace
 
 import numpy as np
@@ -40,6 +41,7 @@ from .expressions import (
     _bngl_value,
     _eval_numeric,
     _build_mutant_param_set,
+    _bngl_forward_references,
     _evaluate_bngl_params,
     _parse_bngl_param_block,
 )
@@ -59,6 +61,16 @@ from .classification import (
 
 logger = logging.getLogger(__name__)
 
+
+
+def _xml_global_function_ids(xml_path):
+    """The ids of the global functions (``ListOfFunctions``) in a BioNetGen XML file."""
+    ids = set()
+    for element in ElementTree.parse(xml_path).getroot().iter():
+        if element.tag.rsplit('}', 1)[-1] == 'ListOfFunctions':
+            ids.update(child.get('id') for child in element
+                       if child.tag.rsplit('}', 1)[-1] == 'Function')
+    return ids
 
 
 def _action_number(value):
@@ -110,6 +122,49 @@ class BngsimNfModel(Model):
             self._param_exprs = _parse_bngl_param_block(bngl_model_lines)
         else:
             self._param_exprs = []
+        self._function_params = self._parameters_written_as_functions()
+        self._refuse_actions_that_set_a_function()
+
+    def _parameters_written_as_functions(self):
+        """The parameters of the block that BNG2.pl wrote into the XML as global functions.
+
+        BNG2.pl writes a parameter whose definition reads a name defined below it, or reads
+        such a parameter, as a function of the names it reads (#1096). The session evaluates
+        it from the parameters set into it, and has no parameter of that name to set. The
+        XML says which they are; it is read only when some definition reads a name defined
+        below it, since otherwise there are none.
+        """
+        if not _bngl_forward_references(self._param_exprs, given=self.param_names):
+            return frozenset()
+        names = {name for name, _ in self._param_exprs}
+        return frozenset(_xml_global_function_ids(self._xml_path) & names)
+
+    def _cannot_set_a_function(self, name, setter):
+        """The refusal for ``setter`` setting ``name``, which the XML holds as a function."""
+        return PybnfError(
+            f'Model {self.name}: {setter} sets {name}, which BNG2.pl wrote into the '
+            f'network-free XML as a function, not a parameter, because its definition reads '
+            f'a name defined below it in the parameters block (directly or through another '
+            f'parameter). bngsim cannot set a function, so the value would be ignored. Move '
+            f'the definition of {name} below the definitions it reads.')
+
+    def _refuse_actions_that_set_a_function(self):
+        """Refuse, at load, an action or condition that sets a parameter the XML holds as a
+        function. :meth:`_build_nf_param_overrides` refuses any other setter when it runs."""
+        if not self._function_params:
+            return
+        for action_line in self.actions:
+            line = _collapse_action_line_continuations(action_line).strip()
+            target = re.match(r'setParameter\s*\(\s*["\'](\w+)["\']', line)
+            target = target.group(1) if target else (
+                (_parse_parameter_scan_action(line) or {}).get('parameter'))
+            if target in self._function_params:
+                raise self._cannot_set_a_function(target, f'the action {line}')
+        for mut in self.mutants:
+            for mutation in mut:
+                if mutation.name in self._function_params:
+                    raise self._cannot_set_a_function(
+                        mutation.name, f"the condition with suffix '{mut.suffix}'")
 
     def copy_with_param_set(self, pset):
         """Return a shallow copy with the requested parameter set."""
@@ -153,17 +208,31 @@ class BngsimNfModel(Model):
         if input_overrides is None:
             input_overrides = self._initial_param_inputs()
 
+        for name in input_overrides:
+            if name in self._function_params:
+                raise self._cannot_set_a_function(name, 'a value given to the simulation')
+
         if self._param_exprs:
-            return _evaluate_bngl_params(self._param_exprs, input_overrides)
+            values = _evaluate_bngl_params(self._param_exprs, input_overrides)
+            # The legacy __FREE tokens are parameters of the XML too: model_text writes them
+            # at the top of the parameters block. A seed count or a rate law may read one
+            # directly (#874), and so may a parameter BNG2.pl wrote as a function (#1096), so
+            # each token is set, not only the parameters the block derives from it.
+            values.update({token: float(input_overrides[token]) for token in self.param_names
+                           if token in input_overrides and token not in values})
+            return values
 
         return {
             pname: float(input_overrides[pname])
             for pname in input_overrides
         }
 
-    @staticmethod
-    def _apply_param_overrides(nfsim, param_overrides):
-        """Apply all known parameter overrides to one network-free session."""
+    def _apply_param_overrides(self, nfsim, param_overrides):
+        """Apply all known parameter overrides to one network-free session.
+
+        A parameter BNG2.pl wrote into the XML as a function (#1096) is not set: the session
+        evaluates it from the parameters it reads, which are.
+        """
         try:
             if hasattr(nfsim, 'clear_param_overrides'):
                 nfsim.clear_param_overrides()
@@ -171,6 +240,8 @@ class BngsimNfModel(Model):
             logger.debug('BngsimNfModel: could not clear previous NF parameter overrides')
 
         for pname, pval in param_overrides.items():
+            if pname in self._function_params:
+                continue
             try:
                 nfsim.set_param(pname, pval)
             except Exception:

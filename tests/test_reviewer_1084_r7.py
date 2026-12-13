@@ -30,6 +30,13 @@ refused when inlined), so that case loses its ``xfail``; the test of removing on
 only the index is moot and a strict ``xfail``; the form-feed cases, the same on main, stay
 ``xfail``, now strict, with a reason that says so. ``_COLUMN_INLINED_ON_F_1`` is kept as the
 record of the finding.
+
+Adapted again by the author after merging main at 1f365bd7, whose #1097 splits BNGL text at
+line feeds only, as BNG2.pl does, and refuses a line that holds a form feed, a vertical tab or
+a lone carriage return outside a comment: the form-feed cases are refused now, not read
+otherwise, so they leave ``FORMS`` for
+``test_a_line_break_character_after_the_label_is_refused`` (added by the author), which checks
+the refusal and the line it names.
 """
 
 import csv
@@ -43,6 +50,7 @@ from pathlib import Path
 import pytest
 
 import pybnf
+from pybnf._bngl_parameters import LineBreakCharacterError
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
 
@@ -293,7 +301,12 @@ def test_removing_the_label_or_the_index_is_enough_on_a_line_with_both(kept, tmp
 # is no longer read as a function's name"
 # ---------------------------------------------------------------------------
 
+# Kept as the record of the finding: no test uses it since the merge of main at 1f365bd7.
 _SPLIT_AFTER_THE_LABEL = (
+    "Resolved on main by #1097, which splits BNGL text at \\n only, as BNG2.pl "
+    "splits it, and refuses a line that holds such a character outside a comment: "
+    "test_a_line_break_character_after_the_label_is_refused "
+    "checks the refusal. Before the merge of main at 1f365bd7: "
     "Same on main and not changed by this pull request; the changelog now says only that a "
     "label or an index followed by a space or a tab is not read as a function's name. As found "
     "at 123fd36a: FINDING (trivial; main 50e61336 reads the same; the same cause as review 4's form-feed "
@@ -311,12 +324,10 @@ FORMS = [
     # Forms on which the export reads a function named by the label; the changelog's sentence
     # holds if BNG2.pl refuses each.
     'lab:', 'lab :', 'lab:\\\n', '1: ', '1. ', '1e3 ', 'a.b: ', 'lab:: ', 'lab1 ',
-    pytest.param('lab:\x0c', marks=_finding(_SPLIT_AFTER_THE_LABEL)),
-    pytest.param('lab:\x0b', marks=_finding(_SPLIT_AFTER_THE_LABEL)),
-    pytest.param('lab:\r', marks=_finding(_SPLIT_AFTER_THE_LABEL)),
-    pytest.param('1\x0c', marks=_finding(_SPLIT_AFTER_THE_LABEL)),
-    pytest.param('1\x0b', marks=_finding(_SPLIT_AFTER_THE_LABEL)),
 ]
+# A form feed, a vertical tab or a lone carriage return straight after the label or the
+# index: finding _SPLIT_AFTER_THE_LABEL, refused since main's #1097.
+SPLIT_AFTER_THE_LABEL = ['lab:\x0c', 'lab:\x0b', 'lab:\r', '1\x0c', '1\x0b']
 
 
 @pytest.mark.parametrize('form', FORMS, ids=repr)
@@ -333,6 +344,21 @@ def test_a_label_read_as_a_function_name_is_on_a_line_bng_refuses(form, tmp_path
     # Only the function BioNetGen reads may be read, on the line or as a labelled one.
     assert mine.function_names | mine.labelled_function_names == bng, mine.function_names
     assert mine.function_names == parse_bngl(text).function_names
+
+
+@pytest.mark.parametrize('form', SPLIT_AFTER_THE_LABEL, ids=repr)
+def test_a_line_break_character_after_the_label_is_refused(form, tmp_path):
+    # Finding _SPLIT_AFTER_THE_LABEL, resolved on main by #1097: the reader ended the line
+    # at the character and read the label as a function's name; it now refuses the line.
+    # Oracles: BNG2.pl, which reads 'twice' on the line; the line's number counted by hand
+    # at line feeds, as BNG2.pl counts lines.
+    line = form + 'twice() = A_tot * 2'
+    text = _model_text([line])
+    assert _bng_functions(text, tmp_path / 'bng') == {'twice', 'prod_rate'}
+    with pytest.raises(LineBreakCharacterError) as refused:
+        bngl_reader.parse_model(text)
+    assert refused.value.line_number == text.split('\n').index('    ' + line) + 1
+    assert refused.value.character in form
 
 
 def test_a_label_without_white_space_after_its_colon_is_one_bng_refuses(tmp_path):

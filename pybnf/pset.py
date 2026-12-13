@@ -2,7 +2,8 @@
 
 
 from .printing import print0, print1, PybnfError
-from ._bngl_parameters import ParameterLineError, logical_line_spans, parameter_definitions
+from ._bngl_parameters import (LineBreakCharacterError, ParameterLineError, logical_line_spans,
+                               parameter_definitions, read_bngl_file, split_lines)
 
 import hashlib
 import logging
@@ -377,7 +378,10 @@ def _collapse_line_continuations(text):
 def _strip_hash_comments(text):
     """Remove # comments line by line for lightweight tfun path discovery."""
     stripped = []
-    for line in text.splitlines():
+    # Split at \n only, as BNG2.pl does (#1097): a U+2028 inside a comment leaves the rest of
+    # the comment a comment. ``check=False``: the text is a model the loader has already read
+    # (or a .net BNG2.pl wrote), and this runs when a model is saved, too late to refuse it.
+    for line in split_lines(text, check=False):
         comment_index = line.find('#')
         stripped.append(line if comment_index < 0 else line[:comment_index])
     return '\n'.join(stripped)
@@ -836,10 +840,9 @@ class BNGLModel(Model):
         self.suffixes = []  # list of 2-tuples (sim_type, prefix)
         self.bng_command = ''
 
-        # Read the file
+        # Read the file, keeping a lone \r, which BNG2.pl does not read as a line break (#1097)
         if text is None:
-            with open(self.file_path, encoding='utf-8', errors='replace') as file:
-                self.bngl_file_text = file.read()
+            self.bngl_file_text = read_bngl_file(self.file_path)
         else:
             self.bngl_file_text = text
 
@@ -878,7 +881,13 @@ class BNGLModel(Model):
         self.indexed_directive_line_indices = set()
         param_names_set = set()
         self.split_line_index = None  # for insertion of free parameters
-        raw_lines = self.bngl_file_text.splitlines()   # as BNG2.pl reads them
+        # The physical lines as BNG2.pl reads them: split at \n only, so a U+2028, \v or other
+        # character str.splitlines() breaks at stays in its comment, and refused outside one
+        # (#1097).
+        try:
+            raw_lines = split_lines(self.bngl_file_text)
+        except LineBreakCharacterError as exc:
+            raise ModelError(exc.message) from None
         all_lines = [x.strip() for x in raw_lines]
         skip_lines = set()  # Indices of lines that should not go into self.model_lines
         protocol_lines = set()  # The subset of skip_lines that belongs to a protocol block
@@ -1045,7 +1054,7 @@ class BNGLModel(Model):
             else raw_lines[i].rstrip() if i in continuation_lines
             else all_lines[i]
             for i in range(len(all_lines)) if i not in skip_lines]
-        # The indices (into ``bngl_file_text.splitlines()``) of every line this scan read as
+        # The indices (into ``split_lines(bngl_file_text)``) of every line this scan read as
         # an action or as an actions-block delimiter -- the ``begin actions`` block and the
         # loose lines outside any block alike, ``generate_network`` included, ``setOption``
         # and its siblings excluded (those stay in ``model_lines``). The PEtab exporter
