@@ -2085,12 +2085,19 @@ class TestExportNewEraConditions:
         with pytest.raises(PybnfError, match='nope'):
             export_job(conf, src / 'out')
 
-    def test_relative_op_on_expression_valued_fixed_param_raises(self, tmp_path_factory):
-        # s has an expression RHS, so a relative op (s*5) in a condition can't be
+    @pytest.mark.parametrize('definition, refusal', [
+        # s is an expression of numbers, a constant: a relative op (s*5) in a condition can't be
         # precomputed to a number -> the surrogate mapping raises (NotImplementedError).
+        ('    s 2*1\n', NotImplementedError),
+        # s is defined by another parameter, so it is algebraic: no condition may set it, with
+        # any op (PybnfError, before the op is looked at).
+        ('    base 1\n    s 2*base\n', PybnfError),
+    ])
+    def test_relative_op_on_expression_valued_fixed_param_raises(self, tmp_path_factory,
+                                                                 definition, refusal):
         src = tmp_path_factory.mktemp('exprnom')
         (src / 'parabola2.bngl').write_text(
-            _PARABOLA2_BNGL.replace('    s 2\n', '    base 1\n    s 2*base\n'))
+            _PARABOLA2_BNGL.replace('    s 2\n', definition))
         (src / 'e.exp').write_text('# time x y x_SD y_SD\n0\t-10\t86\t1\t1\n')
         conf = src / 'job.conf'
         conf.write_text(
@@ -2100,7 +2107,7 @@ class TestExportNewEraConditions:
             'experiment: e, condition: scaled, data: e.exp\n'
             'uniform_var = v1 0 10\nuniform_var = v2 0 10\n'
             'uniform_var = v3 0 10\n')
-        with pytest.raises(NotImplementedError):
+        with pytest.raises(refusal):
             export_job(conf, src / 'out')
 
 

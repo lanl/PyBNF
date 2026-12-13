@@ -71,9 +71,47 @@ a parameter or species change into the condition table or into the model itself.
 A condition that sets a species amount, such as a wash or a bolus, is exported through the
 PEtab mapping table, which must name the species exactly as BioNetGen writes it in the
 generated network. BioNetGen does not keep the name as a job may write it: ``Lig(s~u,b)@c``
-becomes ``@c::Lig(b,s~u)``, and a fixed species keeps its ``$``. So the exporter asks BNG2.pl
-for each name, which means that exporting such a job needs BioNetGen (``BNGPATH`` or
-``bng_command``). A species that BNG2.pl cannot find is refused by name.
+becomes ``@c::Lig(b,s~u)``, and a fixed species keeps its ``$`` (``@c::$Buf()``). So the
+exporter asks BNG2.pl for each name, which means that exporting such a job needs BioNetGen
+(``BNGPATH`` or ``bng_command``). A species that BNG2.pl cannot read is refused by name, and
+so is one that is not a seed species (see below).
+
+.. _petab_bngl_rules:
+
+What a problem may name in a BNGL model
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Some facts about a BNGL model are known only once its reaction network is generated: which
+species exist, and what BioNetGen calls them. Generating the network can be slow, may never
+finish for a rule set whose network has no bound, and BNG2.pl stops it at ``max_iter``
+without a message. So a PEtab problem with a BNGL model is held to four rules that can be
+checked without the network. The export and the import refuse a problem that breaks one,
+naming each name they cannot accept and what to write instead (ADR-0155).
+
+1. **Data are compared only to observables and functions**, which BioNetGen writes to its
+   ``.gdat`` file. A PyBNF fit reads only that file, so an exported problem follows the
+   rule. The import refuses an ``observableFormula``, a ``noiseFormula``, or an
+   ``observableParameters`` or ``noiseParameters`` value that refers to the mapping-table
+   alias of a species. For the amount of a species, add a ``Species`` observable whose
+   pattern is the species name, such as ``Species B_free @c::$B(a)``, and refer to it.
+2. **A species in the mapping table is a seed species**, written exactly as BioNetGen
+   writes it. To set the amount of a species that only the reaction rules make, add it to
+   the seed species with an amount of 0. Importing a problem whose mapping table names a
+   species needs BioNetGen, which reads the seed species' names. It never generates the
+   network. When the name writes a seed species another way, the message gives BioNetGen's
+   name for it.
+3. **A compartment is not a condition target.** BioNetGen cannot change the size of a
+   compartment. Give the size by a parameter (``c 3 V``) and set ``V`` instead. A PyBNF
+   fit cannot yet run such a condition correctly. On bngsim the value is dropped with only
+   a log line (`#1109 <https://github.com/lanl/PyBNF/issues/1109>`_), and the BNG2.pl
+   backend cannot simulate a model with compartments
+   (`#1110 <https://github.com/lanl/PyBNF/issues/1110>`_).
+4. **A parameter defined by other parameters** (``kb 2*kp``) **is algebraic.** BioNetGen
+   computes it again whenever ``kp`` changes, and setting it would replace its expression.
+   It cannot be a condition target, a swept parameter, a fitted parameter of an exported
+   job, or a row of the parameters table. Set or fit ``kp``, or give ``kb`` a number. A
+   parameter whose value is an expression of numbers only, such as ``6.022e23*1``, is a
+   constant and is not affected.
 
 .. _petab_fixed_parameters:
 
@@ -90,8 +128,8 @@ of two ways:
 - **A model parameter** (a BNGL ``begin parameters`` entry, or an SBML global
   ``<parameter>``) is written into PyBNF's *copy* of every model that declares it. If the
   model file already has that number, the copy is byte-identical. If it has a different
-  number, a BNGL expression, or (SBML) no value, that one line or start tag is rewritten to
-  the table's value and marked with a comment such as
+  number, a BNGL expression of numbers, or (SBML) no value, that one line or start tag is
+  rewritten to the table's value and marked with a comment such as
   ``v3 10  # PEtab parameters.tsv: estimate=false, nominalValue 10 (model file: 3)``.
   Each such override is also listed in the imported ``.conf``'s header and printed on the
   console, one line per override. Your source files are never modified. Because the value
@@ -116,7 +154,9 @@ parameter declared ``constant="false"`` that nothing assigns is accepted, since 
 change it. The import also refuses to edit a copy that would be written over its source: the
 copy goes to the model's ``location`` under ``out_dir``, which is the source file itself when
 ``out_dir`` is the problem's own directory, or when a location such as ``../models/m.bngl``
-leads from ``out_dir`` back to it. Import into another directory.
+leads from ``out_dir`` back to it. Import into another directory. A row, fixed or estimated,
+for a BNGL parameter defined by other parameters is refused as well, since PEtab does not
+allow it in the table at all (:ref:`rule 4 <petab_bngl_rules>`).
 
 The exporter never writes an ``estimate = false`` row. A parameter a PyBNF job does not fit
 stays in the exported model at the model file's value, which is exactly what PEtab uses for a

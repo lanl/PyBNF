@@ -320,17 +320,14 @@ def test_the_split_is_at_line_feeds_only_and_loses_nothing(text):
 
 
 @each_kept_character
-def test_the_scans_of_written_model_text_read_no_code_from_a_comment(c):
-    # Two scans read the model text PyBNF writes, where a comment now keeps the character:
-    # the search for tfun data files to copy beside a saved model (which would fail on a file
-    # named only in a comment), and the exporter's test for a model's own network definition.
-    from pybnf.petab._bng_species import _NETWORK_DEFINITION, _without_comments
-
+def test_the_scan_of_written_model_text_reads_no_code_from_a_comment(c):
+    # The search for tfun data files to copy beside a saved model reads the model text PyBNF
+    # writes, where a comment now keeps the character. It would fail on a file named only in a
+    # comment. (The exporter's scan for a model's own network definition was a second such
+    # scan, until the exporter stopped generating the network to name a species.)
     text = (f'  k1 1   # see{c}tfun("comment.dat")\n'
-            '  f() = tfun("used.dat", time)\n'
-            f'# old{c}generate_network({{overwrite=>1}})\n')
+            '  f() = tfun("used.dat", time)\n')
     assert pset._extract_tfun_file_refs(text) == ['used.dat']
-    assert _NETWORK_DEFINITION.search(_without_comments(text)) is None
 
 
 # --------------------------------------------------------------------------------------

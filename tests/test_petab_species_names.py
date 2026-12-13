@@ -8,9 +8,14 @@ molecules, moves a compartment to the front (``A(b)@c`` becomes ``@c::A(b)``), a
 ``$`` before a fixed species. The exporter used to copy the user's text, so a job that wrote
 ``Lig(s~u,b)@c`` exported a problem that named no species of the model.
 
+Only a seed species can be named. A species that only the reaction rules make is known only
+once the network is generated, which can be slow or never finish, so the exporter refuses it
+and says to add it to the seed species with an amount of 0. It used to generate the network
+to find the name.
+
 The oracle in these tests is the network file BNG2.pl writes for the exported model, read
-directly. The exporter gets its names a different way (BNG2.pl's setConcentration lookup),
-so the two agreeing is a check, not a restatement.
+directly. The exporter gets its names a different way (BNG2.pl's setConcentration lookup on
+the seed species), so the two agreeing is a check, not a restatement.
 """
 
 import os
@@ -88,34 +93,77 @@ end model
 """
 
 
+# MODEL with the complex added to the seed species with an amount of 0: the remedy the
+# refusal of a species that only the rules make gives. The complex is written with its
+# molecules in another order than BioNetGen's.
+SEEDED_MODEL = MODEL.replace('  $Buf()@c      1\n',
+                             '  $Buf()@c      1\n  R(l!1)@c.Lig(s~u,b!1)@c  0\n')
+
+# A polymer: every A binds two more A's, so the network has no bound, and generating it
+# never finishes (BNG2.pl stops at max_iter).
+POLYMER_MODEL = """begin model
+begin parameters
+  k 1
+end parameters
+begin molecule types
+  A(l,r)
+end molecule types
+begin seed species
+  A(l,r) 10
+end seed species
+begin observables
+  Molecules A_tot A()
+end observables
+begin reaction rules
+  A(r) + A(l) -> A(r!1).A(l!1)  k
+end reaction rules
+end model
+"""
+
+
 class TestNetworkSpeciesNames:
 
     def test_each_name_is_the_network_files_name(self, tmp_path):
         patterns = ['Lig(s~u,b)@c',              # components out of order, suffix compartment
                     '@c::R(l)',                   # already as BioNetGen writes it
                     'Buf()@c',                    # a fixed species, typed without its $
-                    'R(l!1)@c.Lig(s~u,b!1)@c']    # made by the rule; molecules out of order
-        model = MODEL + 'begin actions\n  generate_network({overwrite=>1})\nend actions\n'
+                    'R(l!1)@c.Lig(s~u,b!1)@c']    # a seed complex; molecules out of order
+        model = SEEDED_MODEL + 'begin actions\n  generate_network({overwrite=>1})\nend actions\n'
         names = network_species_names(model, patterns, _bng2(), 'm.bngl')
         assert names == {'Lig(s~u,b)@c': '@c::Lig(b,s~u)',
                          '@c::R(l)': '@c::R(l)',
                          'Buf()@c': '@c::$Buf()',
                          'R(l!1)@c.Lig(s~u,b!1)@c': '@c::Lig(b!1,s~u).R(l!1)'}
-        network = _network_species(MODEL, tmp_path / 'oracle')
+        network = _network_species(SEEDED_MODEL, tmp_path / 'oracle')
         assert set(names.values()) <= set(network), network
 
-    def test_a_species_the_rules_make_is_found_in_the_generated_network(self):
-        # The model defines no network, so the names come from the network a fit would
-        # generate, with BioNetGen's defaults.
-        names = network_species_names(MODEL, ['R(l!1)@c.Lig(s~u,b!1)@c'], _bng2(), 'm.bngl')
-        assert names == {'R(l!1)@c.Lig(s~u,b!1)@c': '@c::Lig(b!1,s~u).R(l!1)'}
+    def test_a_species_only_the_rules_make_is_refused(self, tmp_path):
+        # The oracle: the complex is a species of the network a fit generates, so the name is
+        # valid there. It is refused because it is not a seed species.
+        assert '@c::Lig(b!1,s~u).R(l!1)' in _network_species(MODEL, tmp_path / 'oracle')
+        with pytest.raises(PybnfError) as err:
+            network_species_names(MODEL, ['R(l!1)@c.Lig(s~u,b!1)@c'], _bng2(), 'm.bngl')
+        message = err.value.message     # what the user sees: the message and its hint
+        assert "the species 'R(l!1)@c.Lig(s~u,b!1)@c' that a condition sets is not a seed " \
+               "species of the model" in message
+        assert 'add it to the seed species of the model with an amount of 0' in message
 
-    def test_the_models_own_network_definition_is_the_one_searched(self):
-        # Capped at one molecule per species, the network has no complex, so a fit could not
-        # set it, and the lookup does not generate a larger network to find it.
-        model = MODEL + 'begin actions\n  generate_network({overwrite=>1,max_agg=>1})\nend actions\n'
-        with pytest.raises(PybnfError, match=r"cannot find the species 'R\(l!1\)@c\.Lig"):
+    def test_the_models_own_network_definition_is_not_run(self):
+        # The model's actions generate the network, and the complex is a species of it. The
+        # lookup still reads only the seed species, so the complex is refused.
+        model = MODEL + 'begin actions\n  generate_network({overwrite=>1})\nend actions\n'
+        with pytest.raises(PybnfError, match='is not a seed species of the model'):
             network_species_names(model, ['R(l!1)@c.Lig(s~u,b!1)@c'], _bng2(), 'm.bngl')
+
+    def test_a_network_without_bound_is_never_generated(self, monkeypatch):
+        # Generating the network of POLYMER_MODEL never finishes. With a short timeout, a
+        # lookup that generated it would fail with a timeout instead of this refusal.
+        from pybnf.petab import _bng_species
+        monkeypatch.setattr(_bng_species, '_TIMEOUT', 60)
+        names = network_species_names(POLYMER_MODEL, ['A(l,r)'], _bng2(), 'p.bngl')
+        assert names == {'A(l,r)': 'A(l,r)'}
+        with pytest.raises(PybnfError, match='is not a seed species of the model'):
+            network_species_names(POLYMER_MODEL, ['A(l,r!1).A(l!1,r)'], _bng2(), 'p.bngl')
 
     def test_an_incomplete_species_is_refused_with_bng2pls_reason(self):
         # A species must list every component; BNG2.pl's own setConcentration refuses this.
@@ -140,9 +188,9 @@ uniform_var = kon 0.1 10
 """
 
 
-def _write_job(src, job=JOB):
+def _write_job(src, job=JOB, model=SEEDED_MODEL):
     src.mkdir(parents=True, exist_ok=True)
-    (src / 'm.bngl').write_text(MODEL)
+    (src / 'm.bngl').write_text(model)
     (src / 'e.exp').write_text('# time Lig_free\n0\t5\n1\t4\n2\t3\n')
     (src / 'job.conf').write_text(job)
     return src / 'job.conf'
@@ -195,11 +243,23 @@ class TestExportNamesSpeciesAsTheNetworkDoes:
         assert (again / 'mapping.tsv').read_text() == (exported / 'mapping.tsv').read_text()
 
 
-def test_export_refuses_a_species_bng2pl_cannot_find(tmp_path):
+def test_export_refuses_a_species_bng2pl_cannot_read(tmp_path):
     _bng2()
     conf = _write_job(tmp_path / 'src', JOB.replace('"Lig(s~u,b)@c" = 0', '"Lig()@c" = 0'))
-    with pytest.raises(PybnfError, match=r"cannot find the species 'Lig\(\)@c'"):
+    with pytest.raises(PybnfError, match=r"BNG2.pl cannot read the species 'Lig\(\)@c'"):
         export_job(conf, tmp_path / 'out')
+    assert not (tmp_path / 'out' / 'mapping.tsv').exists()
+
+
+def test_export_refuses_a_species_only_the_rules_make(tmp_path):
+    # JOB's wash2 sets the complex, which MODEL makes only by its binding rule. Nothing is
+    # written, and the message gives the remedy that SEEDED_MODEL applies.
+    _bng2()
+    conf = _write_job(tmp_path / 'src', model=MODEL)
+    with pytest.raises(PybnfError) as err:
+        export_job(conf, tmp_path / 'out')
+    assert "'R(l!1)@c.Lig(s~u,b!1)@c' that a condition sets is not a seed species" in err.value.message
+    assert 'with an amount of 0' in err.value.message
     assert not (tmp_path / 'out' / 'mapping.tsv').exists()
 
 

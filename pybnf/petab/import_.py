@@ -145,6 +145,7 @@ from ._measurement_params import write_measurement_params
 from .observables import read_observable_table
 from .parameters import free_parameter_from_row, read_parameter_table
 from ._bngl import parameters_set_by_actions
+from ._bngl_references import check_bngl_references
 from ._bngl import parse_model as parse_bngl_model
 from ._bngl import set_parameter_values as set_bngl_parameter_values
 from ._sbml import parse_model as parse_sbml_model
@@ -303,6 +304,8 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     # Parameters -> conf free-parameter lines (bare ids; new-era binds by id, ADR-0034)
     # + the surrogate set M of fit-and-perturbed model parameters.
     free_param_lines, surrogate_params = _free_parameters(parameter_rows)
+    # The condition and experiment tables as written, for the BNGL checks below.
+    written_condition_rows, written_experiment_rows = condition_rows, experiment_rows
     # A period read as the model as is (a blank -inf period, a pins-only condition -- #906,
     # ADR-0150) must be the model as is in PEtab too; refuse the ones that are not, on the tables
     # as written, before the base condition below is dropped.
@@ -362,6 +365,15 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
         derived.update(rules)
     namespace = set().union(*namespaces)
     entity_names = set().union(*entity_name_sets)
+
+    # What the tables may name in a BNGL model, checked without generating its network: data
+    # compared only to observables and functions, only seed species in the mapping table, no
+    # compartment as a condition target, and no parameter defined by other parameters in a
+    # condition or the parameters table. Before any model copy is edited below.
+    check_bngl_references(
+        models, model_texts, parameter_rows, observable_rows, measurement_rows,
+        written_condition_rows, written_experiment_rows, mapping_rows,
+        model_param=lambda pid: _model_param(pid)[0])
 
     # A fixed (estimate=false) row naming a model parameter sets that parameter to its
     # nominalValue: PEtab gives the table precedence over the model file. The value is written

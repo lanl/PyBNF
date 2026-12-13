@@ -45,9 +45,11 @@ of a species, the exporter asks BNG2.pl (:mod:`._bng_species`).
 import re
 from dataclasses import dataclass
 
+from .._bngl_expr import BnglExpressionError, referenced_names
 from .._bngl_parameters import logical_line_spans as _logical_line_spans
 from .._bngl_parameters import parameter_definitions
 from .._bngl_parameters import split_lines
+from ..printing import PybnfError
 from ._tsv import num
 
 # The three observable keywords that open an observable declaration line.
@@ -92,6 +94,28 @@ class BnglEntities:
     molecule_type_names: frozenset  # {'counter'}
     seed_species: frozenset      # {'counter()'}  (concrete species patterns)
     compartment_names: frozenset
+
+    def is_derived_parameter(self, name):
+        """Whether the parameter ``name`` is defined by an expression of other names.
+
+        BNG2.pl types such a parameter ``ConstantExpression`` in its XML (``kb 2*kp``), or, if
+        it refers to a parameter defined below it or to an observable, makes it a function. It
+        computes the value again whenever a name it refers to changes, so the parameter is
+        algebraic. Setting it directly (``setParameter``) replaces its expression with a number.
+        So a PEtab problem may not list it in the parameters table or set it in a condition.
+        A parameter whose value is a number, or an expression of numbers only (``6.022e23``,
+        ``exp(1)``), is a constant (BNG2.pl's ``Constant``).
+
+        Raises ``PybnfError`` if the right-hand side holds a character no BNGL expression
+        holds, since then it cannot be told which kind the parameter is.
+        """
+        try:
+            return bool(referenced_names(self.parameters[name]))
+        except BnglExpressionError as exc:
+            raise PybnfError(
+                f"Cannot tell whether the BNGL parameter '{name}' is defined by other "
+                f"parameters: its value '{self.parameters[name]}' is not a BNGL expression "
+                f"({exc}).") from exc
 
 
 def parse_model(text):

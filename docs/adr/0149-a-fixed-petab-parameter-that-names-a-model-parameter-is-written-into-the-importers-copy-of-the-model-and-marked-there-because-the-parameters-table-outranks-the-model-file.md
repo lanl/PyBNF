@@ -52,6 +52,9 @@ model**, and makes every edit visible.
   continued line (rewritten as one line, its comments kept). The right-hand side is replaced
   by the number, including an expression, because PEtab replaces the parameter with a
   constant and an expression would follow whatever it references. Every other byte is kept.
+  **(Amended by ADR-0155: a parameter whose expression refers to other parameters is
+  algebraic, and PEtab does not allow it in the parameters table, so its row is refused. An
+  expression of numbers only is still replaced.)**
 - **SBML.** The `value` attribute of the element's start tag is rewritten, or added if the
   parameter has none, and an XML comment is placed before the element. The element is located
   with the stdlib `expat` parser (its byte offset), and the start tag is read attribute by
