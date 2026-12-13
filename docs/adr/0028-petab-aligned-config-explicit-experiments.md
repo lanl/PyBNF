@@ -442,7 +442,10 @@ problem libpetab-python's lint refuses. A measurement-model or noise formula fro
 configuration is written as given. A parameter line is read as BioNetGen reads it (#1095), so on
 one with a label libpetab-python reads otherwise (`lab : k 1`) the exporter checks `k` where
 libpetab-python reads `lab` or nothing: it can refuse a name libpetab-python accepts and miss one
-it refuses, and a job fitting `k` gives a problem libpetab-python's lint refuses.
+it refuses, and a job fitting `k` gives a problem libpetab-python's lint refuses. Text after a
+form feed, vertical tab, U+0085 or U+2028 inside a comment is part of the comment, as
+BioNetGen reads it (#1097), but libpetab-python reads it as a model line, so the exporter does
+not check a name there that libpetab-python counts.
 
 Renaming a clashing id was the alternative. PEtab has no place to record that an id was
 renamed, so the imported job would carry a name the original did not have, and a reader of the

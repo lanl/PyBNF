@@ -247,7 +247,12 @@ read as BioNetGen reads it, so on one with a label libpetab-python 0.11.0 reads 
 (``lab : k 1``, ``_l: k 1``, ``1 lab: k 1``) the export checks ``k`` where libpetab-python reads
 a parameter named by the label or none: there it can refuse a name ``k`` that libpetab-python
 would accept and miss a name ``lab`` that it refuses, and a job that fits ``k`` gives a problem
-libpetab-python's lint refuses. In an SBML model, the names checked are the ids of its SBML core
+libpetab-python's lint refuses. Text after a form feed, a vertical tab, a next-line character
+(U+0085) or a line separator (U+2028) inside a comment is read as part of the comment, as
+BioNetGen reads it, and the character is kept in the written model; libpetab-python 0.11.0
+ends the line there and reads that text as a model line, so the export does not check a name
+in it, and a job with an experiment or another id of that name gives a problem
+libpetab-python refuses. In an SBML model, the names checked are the ids of its SBML core
 elements; ids on elements of SBML packages (``fbc``,
 ``layout``, ...), and on the layout a Level 2 model keeps in an annotation, are left to a PEtab
 reader's own check.
