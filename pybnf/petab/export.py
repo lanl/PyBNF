@@ -67,7 +67,18 @@ A BNGL model whose actions are more than its network definition (``generate_netw
 ``setOption``) is refused as the fitter refuses it, with a ``PybnfError`` naming the file and
 the line (#969): under edition 2 the conf, not the model, defines the protocol. The job's
 ``generate_network`` cap is written into the exported BNGL model, as the fitter synthesizes it
-(#901). The
+(#901).
+
+**What a PEtab problem may name in a BNGL model.** The exported problem can be checked
+without generating the reaction network, which can be slow, may never finish, and is cut short
+without a message at ``max_iter``. So it follows four rules, each refused at export with a
+``PybnfError`` that says what to change. Data are compared only to observables and functions
+(a fitted column already is one, see above). A species the mapping table names is a seed
+species, named as BioNetGen names it (:mod:`._bng_species`). One that only the reaction rules
+make is refused. A compartment is not a condition target, since BioNetGen cannot change its
+size. A parameter defined by an expression of other parameters (``kb 2*kp``) is algebraic,
+since BioNetGen computes it again when one of them changes, so it is neither a condition
+target, a swept parameter, nor a parameters-table entry. The
 oracle is petab's full ``default_validation_tasks`` via ``Problem.from_yaml`` + the native
 ``BnglModel`` loader (ADR-0026), wired into the tests; see ADR-0025/0027/0028/0036/0040.
 """
@@ -97,6 +108,7 @@ from ..pset import (
     _strip_action_line_index,
 )
 from ._bng_species import locate_bng2, network_species_names
+from ._bngl import BnglEntities
 from ._bngl import parse_model as parse_bngl_model
 from ._sbml import parse_model as parse_sbml_model
 from .conditions import (
@@ -247,6 +259,7 @@ def export_job(conf_path, out_dir, inline_functions=False):
     nuisances = (_referenced_nuisance_symbols(conf, conf_path, noise, per_obs_noise)
                  & {fp.name for fp in free_params}) - model_ids
     free_to_model = _resolve_free_to_model(free_params, registry, models, nuisances)
+    _refuse_derived_free_parameters(free_to_model, registry)
     fit_model_params = set(free_to_model.values()) & model_ids
 
     # Each model is emitted in its own native language (ADR-0040): a BNGL model is
@@ -455,6 +468,10 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
                                                          registry)
 
     conditions, condition_models = _read_conditions(conf, models, registry)
+    # Each dose of a scan is a condition that sets the swept parameter (ADR-0046/0062).
+    for exp in dr_experiments + pdr_experiments:
+        _refuse_bngl_algebraic_target(f"Experiment '{exp['name']}' sweeps", _swept_param(exp),
+                                      registry[exp['model']], exp['model'])
     referenced = {exp['condition'] for exp in tc_experiments if exp['condition'] is not None}
     # A pre-equilibration / pre-equilibrated-scan experiment references its pre-equilibration
     # condition AND (optionally) its measurement (wash) condition NOT via the time-course
@@ -1014,6 +1031,7 @@ def _read_conditions(conf, models, registry):
                     f"Condition '{name}' perturbs '{var}', which is not a parameter or "
                     f"compartment of {where} (a PEtab condition target must be a model "
                     f"entity).")
+            _refuse_bngl_algebraic_target(f"Condition '{name}' sets", var, view, model_file)
             try:
                 muts.append((var, op, float(val)))
             except (TypeError, ValueError):
@@ -1023,6 +1041,55 @@ def _read_conditions(conf, models, registry):
                 muts.append((var, op, val))
         conditions[name] = muts
     return conditions, condition_models
+
+
+def _refuse_bngl_algebraic_target(what, var, view, model_file):
+    """Refuse a BNGL compartment or derived parameter as a value a PEtab problem sets.
+
+    ``what`` names the setter (``"Condition 'c' sets"``, ``"Experiment 'e' sweeps"``). A
+    compartment cannot be a condition target: BioNetGen cannot change a compartment's size
+    (``setParameter`` on it aborts with "Parameter cyt not defined"). A parameter defined by an
+    expression of other parameters is algebraic: BioNetGen computes it again whenever one of
+    them changes, and setting it replaces the expression, which PEtab does not allow for an
+    algebraic entity. An SBML model has neither restriction."""
+    if not isinstance(view, BnglEntities):
+        return
+    if var in view.compartment_names:
+        raise PybnfError(
+            f"{what} the size of the compartment '{var}' of model '{model_file}'. BioNetGen "
+            f"cannot change the size of a compartment, so a PEtab problem cannot set it.",
+            hint=f"Give the size of '{var}' by a parameter in the compartments block (for "
+                 f"example '{var} 3 V' with V in the parameters block), and set that parameter "
+                 f"instead.")
+    if var in view.parameters and view.is_derived_parameter(var):
+        raise PybnfError(
+            f"{what} '{var}', which model '{model_file}' defines by other parameters "
+            f"('{var} {view.parameters[var]}'). BioNetGen computes such a parameter again "
+            f"whenever one it refers to changes, so PEtab treats it as algebraic, and a PEtab "
+            f"problem cannot set it.",
+            hint=f"Set a parameter that '{var}' is computed from instead, or give '{var}' a "
+                 f"number as its value in the model.")
+
+
+def _refuse_derived_free_parameters(free_to_model, registry):
+    """Refuse a free parameter that binds a BNGL parameter defined by other parameters.
+
+    PEtab does not list an algebraic entity in the parameters table, and a BNGL parameter
+    such as ``kb 2*kp`` is one: BioNetGen computes it again whenever ``kp`` changes. The
+    parameters table is global, so the parameter is refused if any BNGL model of the job
+    defines it so."""
+    for name, model_param in free_to_model.items():
+        for model_file, view in registry.items():
+            if (isinstance(view, BnglEntities) and model_param in view.parameters
+                    and view.is_derived_parameter(model_param)):
+                raise PybnfError(
+                    f"Free parameter '{name}' is a parameter that model '{model_file}' defines "
+                    f"by other parameters ('{model_param} {view.parameters[model_param]}'). "
+                    f"BioNetGen computes such a parameter again whenever one it refers to "
+                    f"changes, so PEtab treats it as algebraic, and the PEtab parameters table "
+                    f"cannot list it.",
+                    hint=f"Fit a parameter that '{model_param}' is computed from instead, or "
+                         f"give '{model_param}' a number as its value in the model.")
 
 
 # ---------------------------------------------------------------------------

@@ -5284,19 +5284,29 @@ class TestFixedModelParameterImport:
         assert 'Fixed model parameters' not in (out / 'imported.conf').read_text()
         assert 'PEtab import' not in capsys.readouterr().out
 
-    def test_an_expression_right_hand_side_is_replaced_by_the_constant(self, tmp_path):
+    def test_an_expression_of_numbers_is_replaced_by_the_constant(self, tmp_path):
         # PEtab fixes the parameter at a constant, so an expression is replaced even when it
-        # evaluates to the table's value: it would follow v1 if v1 moved.
+        # evaluates to the table's value.
         model = (FIXEDSIGMA_DIR / 'fixedsigma_model.bngl').read_text().replace(
-            '    v3 3\n', '    v3 = 6*v1\n')
+            '    v3 3\n', '    v3 = 2*1.5\n')
         out = import_job(_fixed_v3_problem(tmp_path, v3='3', model_text=model,
                                            data=_EXACT_AT_V3_3), tmp_path / 'out')
         copy = (out / 'fixedsigma_model.bngl').read_text()
         assert ('    v3 = 3  # PEtab parameters.tsv: estimate=false, nominalValue 3 '
-                '(model file: 6*v1)\n') in copy
+                '(model file: 2*1.5)\n') in copy
         assert copy.replace(
             '    v3 = 3  # PEtab parameters.tsv: estimate=false, nominalValue 3 '
-            '(model file: 6*v1)\n', '    v3 = 6*v1\n') == model
+            '(model file: 2*1.5)\n', '    v3 = 2*1.5\n') == model
+
+    def test_a_parameter_defined_by_other_parameters_is_refused(self, tmp_path):
+        # v3 = 6*v1 follows v1, so PEtab treats it as algebraic and the parameters table
+        # cannot fix it (#1108). Writing the table's value over it would cut it from v1.
+        model = (FIXEDSIGMA_DIR / 'fixedsigma_model.bngl').read_text().replace(
+            '    v3 3\n', '    v3 = 6*v1\n')
+        with pytest.raises(PybnfError, match=r"lists 'v3' \(fixed\).*\('v3 6\*v1'\)"):
+            import_job(_fixed_v3_problem(tmp_path, v3='3', model_text=model,
+                                         data=_EXACT_AT_V3_3), tmp_path / 'out')
+        assert not any((tmp_path / 'out').iterdir())
 
     def test_a_multi_model_problem_is_edited_in_every_model_that_declares_the_parameter(
             self, tmp_path):

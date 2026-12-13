@@ -1,6 +1,8 @@
 # PEtab v2 export/import of the preincubate → wash → dose-scan protocol: a species amount is a condition target aliased through the mapping table, and a pre-equilibrated dose-response is N two-period Experiments with a multi-condition measurement period (issue #477)
 
-**Status: Accepted (2026-07-13).** Completes ADR-0052's *phased* PEtab export
+**Status: Accepted (2026-07-13).** **(Amended by ADR-0155: the mapping table names only
+a seed species, written as BioNetGen writes it. A species that only the reaction rules make
+is refused at export and at import, and the network is never generated to find a name.)** Completes ADR-0052's *phased* PEtab export
 (fitter → export → import) for the two shapes ADR-0062 added to the edition-2
 **fitter** but left native-only: a **species `setConcentration`** condition
 target and a **pre-equilibrated dose-response** (a `parameter_scan` measured

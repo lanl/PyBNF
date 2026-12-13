@@ -61,6 +61,7 @@ __all__ = [
     "evaluate_expression",
     "evaluate_parameters",
     "evaluate_parameters_partial",
+    "referenced_names",
 ]
 
 
@@ -406,6 +407,29 @@ def evaluate_expression(text: str, symbols: dict[str, float], *,
     """
     return _Parser(_tokenize(text), text, lambda n: _resolve_known(n, symbols, text),
                    source).parse()
+
+
+def referenced_names(text: str) -> frozenset[str]:
+    """The names a BNGL expression refers to, other than the built-in functions it calls.
+
+    A parameter whose right-hand side refers to no name (``6.022e23``, ``exp(1)*1.5e-3``,
+    ``_pi()``) is what BNG2.pl's XML types ``Constant``. One that refers to a name (``2*kp``,
+    ``t1``, ``2*inf``) it types ``ConstantExpression``, and BNG2.pl computes it again whenever a
+    name it refers to changes. A name followed by ``(`` is a call of the built-in function of that
+    name, and is not a reference. Any other name is, including one that only BNG2.pl's own
+    reading would refuse, so a malformed expression is never taken for a constant.
+
+    Raises :class:`BnglExpressionError` for a character outside the expression grammar.
+    """
+    tokens = _tokenize(text)
+    names = set()
+    for i, (kind, value) in enumerate(tokens):
+        if kind != "name":
+            continue
+        if value in _FUNCTIONS and tokens[i + 1:i + 2] == [("op", "(")]:
+            continue
+        names.add(value)
+    return frozenset(names)
 
 
 def _resolve_known(name: str, symbols: dict[str, float], text: str) -> float:
