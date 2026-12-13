@@ -25,7 +25,8 @@ make. The importer did not check what the tables named at all. Four things passe
 - A mapping-table entry that named no seed species was imported as a species condition.
 - A compartment was exported, and imported, as a condition target. BNG2.pl cannot change a
   compartment's size: `setParameter("cyt",2)` aborts with "Parameter cyt not defined", and
-  `setVolume` dies in `BNGModel.pm`. The PyBNF fit fails too, at simulation time.
+  `setVolume` dies in `BNGModel.pm`. The PyBNF fit on bngsim refuses it too, but only at
+  simulation time.
 - A parameter defined by other parameters (`kb 2*kp`) was exported as a condition target or
   a parameters-table entry, and a fixed row for it was imported by replacing its expression
   with the number. BNG2.pl computes such a parameter again whenever one it refers to
@@ -102,6 +103,10 @@ exporter. The importer now needs it then too, and says how to point at it.
 - **The fit itself.** A PyBNF fit of a job that breaks rules 2 to 4 is not changed here.
   Both BNGL backends compute a derived parameter again when a condition changes one it
   refers to (checked), so the exported problem means what the fit did. A compartment as a
-  condition target fails during the fit on both BNGL backends, and on BNG2.pl that failure
-  is scored as a failed simulation. Checking a condition target when the fit's configuration
-  loads is #838.
+  condition target fails during a fit on bngsim. Checking a condition target when the fit's
+  configuration loads is #838. Two fit bugs found in review bear on rule 3 and are not fixed
+  here. On bngsim a condition that sets the parameter sizing a compartment, the remedy rule
+  3 gives, is dropped with only a log line, because BNG2.pl wrote the volume factor into the
+  rate constants as a number (#1109). BioNetGen itself honours it, so the rule and its
+  remedy stand. On the BNG2.pl backend every compartmental model fails, whatever its
+  conditions, because the `.net` file PyBNF reads back has no compartments block (#1110).

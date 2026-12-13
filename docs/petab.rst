@@ -101,7 +101,11 @@ naming each name they cannot accept and what to write instead (ADR-0155).
    network. When the name writes a seed species another way, the message gives BioNetGen's
    name for it.
 3. **A compartment is not a condition target.** BioNetGen cannot change the size of a
-   compartment. Give the size by a parameter (``c 3 V``) and set ``V`` instead.
+   compartment. Give the size by a parameter (``c 3 V``) and set ``V`` instead. A PyBNF
+   fit cannot yet run such a condition correctly. On bngsim the value is dropped with only
+   a log line (`#1109 <https://github.com/lanl/PyBNF/issues/1109>`_), and the BNG2.pl
+   backend cannot simulate a model with compartments
+   (`#1110 <https://github.com/lanl/PyBNF/issues/1110>`_).
 4. **A parameter defined by other parameters** (``kb 2*kp``) **is algebraic.** BioNetGen
    computes it again whenever ``kp`` changes, and setting it would replace its expression.
    It cannot be a condition target, a swept parameter, a fitted parameter of an exported
