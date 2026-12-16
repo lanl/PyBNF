@@ -362,7 +362,9 @@ def free_parameters_from_table(rows):
     ``estimate=false`` rows are skipped (they are constants, not free parameters), so this
     returns one ``FreeParameter`` per estimated row. A caller that builds a job from these must
     apply the fixed rows' nominalValues itself, as :func:`pybnf.petab.import_.import_job` does
-    (#907): PEtab gives a fixed row's value precedence over the model file.
+    (#907): PEtab gives a fixed row's value precedence over the model file. The table alone
+    cannot say whether a row's id names anything in the problem, so the caller must also check
+    every id against the models and the other tables, as ``import_job`` does (#956).
     """
     return [free_parameter_from_row(row) for row in rows if row.estimate]
 

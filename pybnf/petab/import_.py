@@ -146,6 +146,7 @@ from .observables import read_observable_table
 from .parameters import free_parameter_from_row, read_parameter_table
 from ._bngl import parameters_set_by_actions
 from ._bngl_references import check_bngl_references
+from ._parameter_ids import refuse_unlisted_parameter_ids
 from ._bngl import parse_model as parse_bngl_model
 from ._bngl import set_parameter_values as set_bngl_parameter_values
 from ._sbml import parse_model as parse_sbml_model
@@ -280,9 +281,10 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     sets, or a fixed BNGL parameter the model's actions set) and ``PybnfError``
     for a malformed problem (an ``observableFormula`` symbol that is not a model entity, an
     ambiguous dose-response group, an id defined twice across a table's files, a
-    ``problem.yaml`` shape the reader cannot read -- #902, a fixed row with no nominalValue or
-    naming a model entity PEtab does not allow in the parameters table, or a BNGL model whose
-    actions are more than its network definition -- #969).
+    ``problem.yaml`` shape the reader cannot read -- #902, a fixed row with no nominalValue, a
+    parameters-table row whose id names neither a model parameter nor a parameter the other
+    tables introduce -- #956, or a BNGL model whose actions are more than its network
+    definition -- #969).
     """
     problem_yaml_path = Path(problem_yaml_path)
     base = problem_yaml_path.parent
@@ -383,6 +385,12 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     model_texts, fixed_overrides = _apply_fixed_model_parameters(
         parameter_rows, models, model_texts)
     _refuse_overwriting_an_edited_source(fixed_overrides, base, out_dir)
+    # Every other row must name what PEtab allows in the parameters table: a model parameter,
+    # or a parameter the other tables introduce. A row naming nothing there (a typo) used to
+    # be dropped without a message when fixed (#956). Read on the tables as written.
+    refuse_unlisted_parameter_ids(
+        parameter_rows, models, model_texts, observable_rows, measurement_rows,
+        written_condition_rows, mapping_rows)
 
     # Observables -> the observableId -> model-column map (the data pivot's column order)
     # plus the measurement models (id, formula) synthesized from expression
@@ -754,7 +762,9 @@ def _apply_fixed_model_parameters(parameter_rows, models, model_texts):
     written. The source files are never touched.
 
     A fixed row that names no model entity is not handled here; it keeps the inlining path
-    (a formula constant, a fixed sigma, a condition targetValue -- ADR-0037/0075/0076).
+    (a formula constant, a fixed sigma, a condition targetValue -- ADR-0037/0075/0076). A row
+    that names nothing the problem uses is refused just after, by
+    :func:`~pybnf.petab._parameter_ids.refuse_unlisted_parameter_ids` (#956).
 
     Returns ``(model_texts, overrides)``: the ``{location: text}`` map with the edits applied,
     and one ``_FixedOverride`` per edited (parameter, model), in table order.

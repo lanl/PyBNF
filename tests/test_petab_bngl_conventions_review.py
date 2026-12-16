@@ -272,7 +272,12 @@ def test_import_fixes_exactly_the_parameters_bng2pl_types_constant(tmp_path, ora
     types, _network = oracle
     problem = {'parameters': PARAMETERS + f'{target}\tfalse\t\t\t3\n',
                'conditions': CONDITIONS + 'c_post\tL0\t50\n'}
-    if _bng2pl_derived(types, target):
+    if target == 'L0':
+        # c_pre sets L0, and PEtab allows no condition target in the parameters table (#956;
+        # libpetab's lint calls the row extraneous): the import refuses it, saying why.
+        message = _import_refusal(tmp_path, **problem)
+        assert "'L0' (fixed): the condition 'c_pre' sets it" in message
+    elif _bng2pl_derived(types, target):
         message = _import_refusal(tmp_path, **problem)
         assert f"The parameters table lists '{target}' (fixed)" in message
     else:

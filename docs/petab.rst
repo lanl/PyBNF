@@ -158,6 +158,18 @@ leads from ``out_dir`` back to it. Import into another directory. A row, fixed o
 for a BNGL parameter defined by other parameters is refused as well, since PEtab does not
 allow it in the table at all (:ref:`rule 4 <petab_bngl_rules>`).
 
+Every row, fixed or estimated, must name something PEtab allows in the parameters table: a
+parameter of a model of the problem, or a parameter the other tables introduce. That is a name
+in an ``observableFormula`` or ``noiseFormula`` that is not a model entity, a parameter id in
+the measurements table's ``observableParameters`` or ``noiseParameters``, or a name in a
+condition's ``targetValue``. The import refuses any other row, as libpetab's lint does
+("Extraneous parameter(s) in parameter table"), and says what its id is: a species, an
+observable or another model entity; an SBML rule target; a target of a condition, whose value
+the condition gives; a placeholder, whose value the measurements table gives; a mapping-table
+alias of a parameter, which PEtab does not allow; or nothing in the problem, a typo such as
+``V3`` for ``v3``, in which case the error names the closest parameter. One error lists every
+such row.
+
 The exporter never writes an ``estimate = false`` row. A parameter a PyBNF job does not fit
 stays in the exported model at the model file's value, which is exactly what PEtab uses for a
 parameter absent from the table. So re-exporting an imported job writes the edited model and
