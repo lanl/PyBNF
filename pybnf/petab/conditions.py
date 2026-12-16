@@ -210,6 +210,15 @@ def mutation_target_value(op, val, *, nominal=None, surrogate=None, target=None)
 # Asset: named conditions + experiments -> conditions/experiments (surrogate-base)
 # ---------------------------------------------------------------------------
 
+def _names_the_estimate(val, surrogate):
+    """``val`` with each name of a parameter of the surrogate set M written as ``<p>__REF``; a
+    number is returned as is."""
+    if not isinstance(val, str) or not surrogate:
+        return val
+    return re.sub(r'[A-Za-z_]\w*',
+                  lambda m: surrogate_name(m[0]) if m[0] in surrogate else m[0], val)
+
+
 def _condition_rows_for(cid, perturbations, surrogate, nominal_of, species_id_of=None):
     """The condition rows for one PEtab Condition ``cid`` from its ``perturbations``
     (``[(var, op, val), ...]``), under the problem-global surrogate set ``surrogate``.
@@ -231,6 +240,12 @@ def _condition_rows_for(cid, perturbations, surrogate, nominal_of, species_id_of
     param. When ``None`` the condition has no species targets (every prior shape)."""
     species_id_of = species_id_of or {}
     rows = []
+    # A value that names a parameter of M (a parameter reference, ``A0 = kr``, ADR-0076, or a
+    # species expression) names its estimate ``kr__REF``: the model's ``kr`` is a pure condition
+    # target in the exported problem, so reading it would give the model file's value, which is
+    # not what the fitter uses (#956; petab's CheckInitialChangeSymbols refuses it too).
+    perturbations = [(var, op, _names_the_estimate(val, surrogate))
+                     for var, op, val in perturbations]
     mut_by_var = {var: (op, val) for var, op, val in perturbations}
     for p in sorted(surrogate):
         if p in mut_by_var:

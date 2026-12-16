@@ -1684,8 +1684,10 @@ def _refuse_wash_re_pins(pdr_experiments, conditions, surrogate):
                 f"its wash condition '{wash}' also sets '{swept}'. Both conditions apply in the "
                 f"exported measurement period, and PEtab v2 forbids two conditions of one period "
                 f"from setting the same target. PyBNF's scan sets '{swept}' to each dose over the "
-                f"wash's value, so remove '{swept}' from '{wash}' to export this job, or run it "
-                f"natively.")
+                f"wash's value, so remove '{swept}' from '{wash}'"
+                + (f" and fix '{swept}' (do not fit it): a wash re-pins a fit parameter the scan "
+                   f"sweeps, which PEtab forbids too" if swept in surrogate else "")
+                + " to export this job, or run it natively.")
         pre = exp['preequilibrate']
         # The swept parameter is left to the check below: the dose, not the pre-equilibration
         # value, is what the scan runs at.

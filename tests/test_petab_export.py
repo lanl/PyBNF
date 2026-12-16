@@ -2808,6 +2808,33 @@ class TestExportPreequilibratedDoseResponse:
         with pytest.raises(NotImplementedError, match=match):
             export_job(src / 'job.conf', src / 'out')
 
+    @pytest.mark.parametrize('fit', [True, False], ids=['swept_fit', 'swept_fixed'])
+    def test_the_wash_refusals_advice_exports_the_job(self, tmp_path_factory, fit):
+        # #956: with L fitted, removing L from the wash alone led to the next refusal (the wash
+        # re-pins a fitted swept parameter), so the advice must also say to fix L. Following
+        # the advice the message gives must give a job that exports.
+        src = self._src(tmp_path_factory, f'pdr_wash_advice_{fit}')
+        (src / 'tc.exp').write_text('# time resp\n0\t0\n1\t0.5\n')
+        fit_lines = ('condition: hi, perturbations: L * 2\nexperiment: tc, condition: hi, '
+                     'data: tc.exp\nuniform_var = L 0.1 10\n')
+
+        def write(wash, fitted):
+            (src / 'job.conf').write_text(
+                self._HEAD + 'condition: incubate, perturbations: "A()" = 100\n'
+                f'condition: wash, perturbations: {wash}\n'
+                'experiment: scan, preequilibrate: incubate, condition: wash, '
+                'type: parameter_scan, data: dose.exp\n'
+                + (fit_lines if fitted else '') + self._PARAMS)
+
+        write('"A()" = 0, L = 7', fit)
+        with pytest.raises(NotImplementedError) as refused:
+            export_job(src / 'job.conf', src / 'out')
+        says_fix = "and fix 'L' (do not fit it)" in str(refused.value)
+        assert says_fix == fit
+        write('"A()" = 0', False)
+        export_job(src / 'job.conf', src / 'ok')
+        assert _petab_validation_errors(src / 'ok' / 'problem.yaml') == []
+
     def test_carried_state_and_a_wash_only_fit_parameter_match_the_protocol(
             self, tmp_path_factory):
         # Reviewer's oracle for a fixed-endpoint scan (t_end: 0.7). Its readings depend on the

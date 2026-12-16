@@ -148,8 +148,10 @@ def refuse_unlisted_parameter_ids(parameter_rows, models, model_texts, observabl
     allowed = model_parameters - invalid
     formula_names = set().union(*(n.formula_names for n in names))
     # A mapping-table alias of a model entity is that entity, not a parameter of the tables.
+    # An identity row (petabEntityId == modelEntityId) only annotates the entity; libpetab-python
+    # accepts it, so it is no alias.
     aliases = {r.petab_id: r.model_id for r in mapping_rows
-               if r.model_id and r.model_id in formula_names}
+               if r.model_id and r.model_id in formula_names and r.petab_id != r.model_id}
     for o in observable_rows:
         for formula in (o.observable_formula, o.noise_formula):
             allowed.update(
@@ -162,9 +164,13 @@ def refuse_unlisted_parameter_ids(parameter_rows, models, model_texts, observabl
     for r in condition_rows:
         allowed.update(s for s in petab_math_symbols(r.target_value) if s != _TIME)
 
-    # libpetab-python refuses the alias itself when it reads the mapping table, so no other
-    # table's use of it makes the row valid.
-    allowed -= set(aliases)
+    # libpetab-python refuses the alias itself when it reads the mapping table, and its lint
+    # (CheckModelEntityEligibility) refuses an event-assignment target in the parameters table,
+    # so no other table's use of either makes the row valid. An assignment-rule or rate-rule
+    # target that another table names is allowed, as libpetab-python allows it.
+    event_targets = {pid for n in names for pid, constructs in n.set_by.items()
+                     if 'event assignment' in constructs}
+    allowed -= set(aliases) | event_targets
     errors = [_why(row, names, placeholders, condition_targets, aliases, allowed)
               for row in parameter_rows if row.parameter_id not in allowed]
     if errors:
@@ -233,8 +239,10 @@ def _why(row, names, placeholders, condition_targets, aliases, allowed):
         return head + (
             f"it is the name PyBNF's PEtab export gives the estimate of the parameter '{stem}' "
             f"of {where} when a condition sets '{stem}', but no condition of this problem names "
-            f"it, so no simulation uses its value: every experiment sets '{stem}' itself. "
-            f"Remove the row; the data cannot inform '{stem}'.")
+            f"it, so no simulation uses its value"
+            + (f" (the condition '{condition_targets[stem]}' sets '{stem}' to a value of its "
+               f"own)" if stem in condition_targets else "")
+            + ". Remove the row.")
     return head + (
         f"it is not a parameter of {_model_list(names)}, and no table introduces it as a "
         f"parameter."

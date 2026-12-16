@@ -165,7 +165,9 @@ the measurements table's ``observableParameters`` or ``noiseParameters``, or a n
 condition's ``targetValue``. The import refuses any other row, as libpetab-python does
 (its lint reports most as "Extraneous parameter(s) in parameter table"), and says what its id
 is: a species, an observable or another model entity; an SBML parameter that an assignment
-rule, a rate rule or an event assignment sets; a target of a condition, whose value the
+rule, a rate rule or an event assignment sets (one that a rule sets is allowed when another
+table names it, as libpetab-python allows it; an event-assignment target never is); a target
+of a condition, whose value the
 condition gives; a placeholder, whose value the measurements table gives; a mapping-table
 alias of a model entity, which PEtab does not allow; ``time``; or nothing in the problem, a
 typo such as ``V3`` for ``v3``, in which case the error names the closest parameter. One error
@@ -214,7 +216,13 @@ so the data cannot inform it, and PEtab allows in the parameters table only ids 
 uses. Fix the parameter, or add an experiment that runs at the fitted value. A dose-response
 over a fitted parameter beside such an experiment exports: the dose conditions set the
 parameter, and its estimate is written as ``<p>__REF``, which the other experiments' conditions
-set it to.
+set it to, and which a condition value that names the parameter (``A0 = kr``) names instead.
+The test is whether some exported condition names ``<p>__REF``, so two cases pass it although
+no simulation of the job runs at the fitted value: a parameter that only a pre-equilibration
+sets, which the export re-pins to ``<p>__REF`` for the measured phase while the fitter keeps the
+pre-equilibration's value (a known difference of the export), and, in a job of several models,
+a parameter whose only setter is a dose-response of the one model that has it, while another
+model's experiments are pinned to ``<p>__REF``.
 
 Job-wide settings and the model's own actions are checked too. ``noise_location = mean``
 on an ``lnnormal`` fit is refused like a ``location = mean`` field (on a linear Gaussian or
