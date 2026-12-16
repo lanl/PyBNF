@@ -94,6 +94,26 @@ class BnglEntities:
     molecule_type_names: frozenset  # {'counter'}
     seed_species: frozenset      # {'counter()'}  (concrete species patterns)
     compartment_names: frozenset
+    # The functions BNG2.pl reads on a line with a line label or an index (``lab: y() = ...``,
+    # ``1 y() = ...``). libpetab-python 0.11.0's BNGL reader finds no function on such a line,
+    # so they are not in ``function_names``: kept only to say why a name is refused (#1084).
+    labelled_function_names: frozenset = frozenset()
+
+    def entity_kinds(self):
+        """``{name: kind}`` for every name PEtab v2 counts as an entity of this model (#1084):
+        its parameters, observables, functions, molecule types, compartments and seed species,
+        the namespace libpetab-python's BNGL model compares a problem's ids with. A name
+        declared as two kinds is reported as the one listed first here."""
+        kinds = {}
+        for kind, names in (('parameter', self.parameters),
+                            ('observable', self.observable_names),
+                            ('function', self.function_names),
+                            ('molecule type', self.molecule_type_names),
+                            ('compartment', self.compartment_names),
+                            ('seed species', self.seed_species)):
+            for name in names:
+                kinds.setdefault(name, kind)
+        return kinds
 
     def is_derived_parameter(self, name):
         """Whether the parameter ``name`` is defined by an expression of other names.
@@ -125,10 +145,18 @@ def parse_model(text):
     # last value, as BNG2.pl does.
     parameters = {d.name: d.rhs for d in parameter_definitions(split_lines(text))}
     function_bodies = {}
+    labelled_functions = set()
     for line in _block_lines(text, 'functions'):
-        nb = _function_name_body(line)
-        if nb is not None:
+        unlabelled = _strip_function_line_label(line)
+        nb = _function_name_body(unlabelled)
+        if nb is None:
+            continue
+        if unlabelled == line:
             function_bodies[nb[0]] = nb[1]
+        else:
+            # A line with a label or an index declares no function to libpetab-python 0.11.0's
+            # BNGL reader, so the PEtab layer reads none there either (#1084).
+            labelled_functions.add(nb[0])
     return BnglEntities(
         text=text,
         parameters=parameters,
@@ -138,6 +166,7 @@ def parse_model(text):
         molecule_type_names=_names(text, 'molecule types', _molecule_type_name),
         seed_species=_names(text, 'seed species', _seed_species_pattern),
         compartment_names=_names(text, 'compartments', _compartment_name),
+        labelled_function_names=frozenset(labelled_functions),
     )
 
 
@@ -316,6 +345,24 @@ def _strip_line_label(line):
     return m.group(1) if m else line
 
 
+def _strip_function_line_label(line):
+    """Drop a leading line label from a ``functions`` line as BNG2.pl 2.9.3 does
+    (``Function.pm``), #1084: first an optional numeric index followed by white space, then an
+    optional label, a name that does not begin with a digit, optional white space, a colon and
+    white space (``lab: f() = ...``, ``lab : f() = ...``, ``_l: f() = ...``), so
+    ``1 lab: f() = ...`` drops both.
+
+    :func:`parse_model` uses it to tell a function line with a label or an index:
+    libpetab-python 0.11.0's BNGL reader finds no function on such a line, so the PEtab layer
+    counts none there, and records the name BNG2.pl reads only to explain a refusal.
+    Seed species lines keep :func:`_strip_line_label`, the narrower rule that libpetab-python
+    0.11.0's BNGL reader applies too; parameter lines are read by :mod:`pybnf._bngl_parameters`
+    (#1095).
+    """
+    m = re.match(r'^\s*(?:\d+\s+(?:[A-Za-z_]\w*\s*:\s+)?|[A-Za-z_]\w*\s*:\s+)(.*)$', line)
+    return m.group(1) if m else line
+
+
 def _observable_name(line):
     """The name in a ``("Molecules"|"Species"|"Counter") <name> <pattern>`` line."""
     tokens = line.split()
@@ -331,6 +378,8 @@ def _function_name_body(line):
     function with arguments is recognised (its name captured) but yields an empty body:
     only zero-arg global functions (the BNGL measurement-model convention) are inlinable,
     and the translator raises on a non-empty argument list rather than mis-synthesizing it.
+
+    :func:`parse_model` passes a line without a label (#1084).
     """
     m = re.match(r'(\w+)\s*\(([^)]*)\)\s*=\s*(.+)$', line)
     if m:

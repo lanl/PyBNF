@@ -416,3 +416,38 @@ A `condition:` may declare that it changes nothing: `condition: basal, perturbat
 equilibration of the model as it stands, PEtab v2's `-inf` period with a blank `conditionId`;
 as a measured `condition:` it is the same as omitting one. The decision and the alternatives it
 beat are in ADR-0150 (#906).
+
+## Addendum (2026-12-11, #1084): the ids an export writes must be unique
+
+PEtab v2 requires identifiers to be globally unique within a problem. libpetab-python 0.11.0
+checks this as `CheckGloballyUniqueIds`, reading it to cover the names the model declares: each
+condition, experiment, observable, model and placeholder id, each mapping-table
+`petabEntityId` and each parameter id must be defined once in a problem and must differ from
+every model entity, except that a parameter row for a model entity refers to that entity and so
+may share its name. The names this ADR turns into ids carry no such rule in PyBNF: an experiment
+may share its model file's name, and the shipped Mitra-2019 jobs did. The exporter now checks
+the rule on the rows it is about to write and the cleaned model text, and refuses the job before
+writing any file, naming each id and the names in the job it is written for. With more than one
+model an id is compared with the models it is used with, as libpetab-python's
+`Problem.split_by_model` assigns them; a model id and a mapping-table id are compared with every
+model. In an SBML model the entities read are the ids of SBML core elements that libsbml's
+`getElementBySId` finds; which ids of a package element it finds depends on the package and the
+element, so those are left to a PEtab reader's check. A BNGL function line with a line label
+or an index declares no function to libpetab-python's BNGL reader, though BioNetGen reads one,
+so the exporter reads none there either: a data column naming such a function, and an inlined
+function that calls it, are refused. On a function line with neither `()` nor `=` (`f 1`) the
+exporter still reads `f`, as before, so there it can refuse a name libpetab-python would accept,
+and a data column naming `f` (functions not inlined) or an inlined function calling `f` gives a
+problem libpetab-python's lint refuses. A measurement-model or noise formula from the
+configuration is written as given. A parameter line is read as BioNetGen reads it (#1095), so on
+one with a label libpetab-python reads otherwise (`lab : k 1`) the exporter checks `k` where
+libpetab-python reads `lab` or nothing: it can refuse a name libpetab-python accepts and miss one
+it refuses, and a job fitting `k` gives a problem libpetab-python's lint refuses. Text after a
+form feed, vertical tab, U+0085 or U+2028 inside a comment is part of the comment, as
+BioNetGen reads it (#1097), but libpetab-python reads it as a model line, so the exporter does
+not check a name there that libpetab-python counts.
+
+Renaming a clashing id was the alternative. PEtab has no place to record that an id was
+renamed, so the imported job would carry a name the original did not have, and a reader of the
+problem could not tell. A refusal costs the user one rename in the conf or the model; the two
+Mitra-2019 jobs now name their experiment `ligand_response`.

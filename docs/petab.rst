@@ -210,6 +210,53 @@ change into a ``condition:`` or into the model itself. A job that also binds dat
 way (``model = b.bngl : b.exp``) is refused too, naming the model and its data: the fit scores
 that data with the model's own actions as its protocol, which PEtab cannot carry.
 
+PEtab v2 also requires identifiers to be globally unique within a problem, and
+libpetab-python 0.11.0 counts the names the model declares among them. PyBNF does not require
+that of a job's names, so the export refuses a job whose names would break the rule, naming each
+id and the names it is written for. A job's names become these ids:
+
+- the model's id is its file name without the extension;
+- an experiment's id is its name, written when it is pre-equilibrated, applies a condition, or
+  when a condition changes a fitted parameter; dose ``i`` of a dose-response is
+  ``<name>_<i>``;
+- a condition's id is ``cond_<name>``, written when an experiment applies the condition and it
+  is not ``perturbations: none``; that of dose ``i`` is ``cond_<experiment>_<i>``;
+- an observable's id is ``obs_<name>`` for a model observable, ``func_<name>`` for a model
+  function, and a measurement model's own name.
+
+The check also covers the ids the exporter adds: the base condition ``cond_wildtype``, the
+parameter ``<p>__REF`` for a fitted parameter that a condition sets, the noise and observable
+placeholders, and the ids that map a species condition onto the model.
+
+So an experiment that applies a condition and is named like its model file is refused, as is a
+model parameter named ``cond_<condition>``. Rename one of the two names. The export does not
+rename an id itself: the re-imported job would then carry a name the original did not have.
+
+A BNGL function line with a line label or an index (``lab: f() = ...``, ``1 f() = ...``)
+declares the function ``f`` to BioNetGen, but libpetab-python 0.11.0 finds no function on it,
+and the export reads it as libpetab-python does: ``f`` is not checked as a model name, and a data
+column named ``f``, or an inlined function that calls ``f``, is refused. To export such a
+model, remove everything before the function's name on that line. On a function line with
+neither ``()`` nor ``=`` (``f 1``) libpetab-python finds no function either, but the export
+reads ``f``, as before: there it can refuse a name ``f`` that libpetab-python would accept, and a
+data column named ``f`` (when functions are not inlined; inlined, it is refused, as ``f`` has no
+body to inline) or an inlined function that calls ``f`` gives a problem libpetab-python's lint
+refuses. A measurement-model or noise formula from the configuration is written as given, so one
+that names a function libpetab-python cannot find gives such a problem too. A parameter line is
+read as BioNetGen reads it, so on one with a label libpetab-python 0.11.0 reads otherwise
+(``lab : k 1``, ``_l: k 1``, ``1 lab: k 1``) the export checks ``k`` where libpetab-python reads
+a parameter named by the label or none: there it can refuse a name ``k`` that libpetab-python
+would accept and miss a name ``lab`` that it refuses, and a job that fits ``k`` gives a problem
+libpetab-python's lint refuses. Text after a form feed, a vertical tab, a next-line character
+(U+0085) or a line separator (U+2028) inside a comment is read as part of the comment, as
+BioNetGen reads it, and the character is kept in the written model; libpetab-python 0.11.0
+ends the line there and reads that text as a model line, so the export does not check a name
+in it, and a job with an experiment or another id of that name gives a problem
+libpetab-python refuses. In an SBML model, the names checked are the ids of its SBML core
+elements; ids on elements of SBML packages (``fbc``,
+``layout``, ...), and on the layout a Level 2 model keeps in an annotation, are left to a PEtab
+reader's own check.
+
 .. _petab_bngl_loader:
 
 The BNGL model loader

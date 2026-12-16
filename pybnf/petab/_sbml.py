@@ -323,6 +323,77 @@ def parse_model(text):
     )
 
 
+# Which ids of an SBML model are model entities in PEtab's sense (#1084). libpetab-python counts
+# an id when libsbml's ``Model.getElementBySId`` finds the element that carries it, and in a
+# valid SBML core document that search leaves out: the ``<model>`` element itself; a
+# ``listOf...`` element written directly in ``<model>``; a unit definition and its
+# ``listOfUnits`` (a unit definition's id names a unit, not a quantity), though not the
+# ``<unit>`` elements inside it; a reaction's local parameters and their list (Level 3
+# ``localParameter``, or a Level 2 ``<parameter>`` in a ``kineticLaw``); and a constraint's
+# ``<message>``, ``<notes>`` and ``<annotation>`` with what they hold (in an annotation libsbml
+# does read a Level 2 layout, which is left out here with the packages; see ``entity_ids``). It
+# finds the other core elements' ids, the ``kineticLaw``, a ``listOfReactants`` and an event's
+# ``trigger`` among them (Level 3 Version 2 allows an id on any element). This reader does not
+# check that the document's Level and Version allow an id on an element: on an invalid document
+# (an id on a Level 3 Version 1 ``kineticLaw``, say) it counts an id libsbml does not read, and
+# libsbml reports the document invalid.
+_NOT_SEARCHED = frozenset({'annotation', 'notes', 'message'})
+_NOT_ENTITIES = frozenset({'unitDefinition', 'listOfUnits', 'localParameter',
+                           'listOfLocalParameters'})
+
+
+def _is_sbml_core_tag(tag):
+    """True for an element of SBML core: a Level 1 or 2 namespace, a Level 3 ``.../core``
+    namespace, or no namespace at all. A Level 3 package element (``fbc``, ``layout``, ...) is
+    not core."""
+    if not tag.startswith('{'):
+        return True
+    ns = tag[1:].split('}', 1)[0]
+    return ns.startswith('http://www.sbml.org/sbml/level') and (
+        '/level3/' not in ns or ns.endswith('/core'))
+
+
+def entity_ids(text):
+    """``{id: element name}`` for the ids of the SBML model ``text`` that a PEtab reader counts
+    as model entities (#1084): the id of each SBML core element inside ``<model>`` that libsbml's
+    ``Model.getElementBySId`` finds, which is the set libpetab-python's ``CheckGloballyUniqueIds``
+    compares a problem's ids with. See ``_NOT_ENTITIES`` above for what that leaves out.
+
+    Elements of SBML Level 3 packages (``fbc``, ``groups``, ``layout``, ``qual``, ``comp``, ...),
+    and the layout a Level 2 document keeps in an annotation, are not read: which of their ids
+    libsbml finds depends on the package and the element (an ``fbc`` objective's id is found, a
+    gene-product association's is not), so a clash with one of them is left to a PEtab reader's
+    own check."""
+    root = ET.fromstring(text)
+    model = _find_child(root, 'model')
+    if model is None:
+        model = root
+    ids = {}
+
+    def walk(element, in_model, in_kinetic_law):
+        for child in element:
+            if not isinstance(child.tag, str) or not _is_sbml_core_tag(child.tag):
+                continue
+            tag = _local(child.tag)
+            if tag in _NOT_SEARCHED:
+                continue
+            # libsbml also reads an id written with the element's own namespace prefix
+            # (``s:id``); with both forms on one element, the one written first, as libsbml
+            # takes it where it reads such a document without an error (Level 2 Version 1,
+            # Level 3 Version 1; at Level 3 Version 2 it logs errors and takes ``id``).
+            prefixed = child.tag.split('}', 1)[0] + '}id' if child.tag.startswith('{') else None
+            sid = next((v for k, v in child.attrib.items() if k in ('id', prefixed)), None)
+            counted = not (tag in _NOT_ENTITIES
+                           or (in_model and tag.startswith('listOf'))
+                           or (in_kinetic_law and tag == 'parameter'))   # Level 2 local
+            if sid and counted:
+                ids.setdefault(sid, tag)
+            walk(child, False, in_kinetic_law or tag == 'kineticLaw')
+
+    walk(model, True, False)
+    return ids
+
+
 def set_parameter_values(text, values, note):
     """Set global ``<parameter>`` ``value`` attributes of the SBML ``text`` (#907).
 

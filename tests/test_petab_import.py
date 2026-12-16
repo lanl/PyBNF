@@ -1751,7 +1751,8 @@ class TestUnperturbedPreequilibrationRoundTrip:
              'population_size = 4\nmax_iterations = 1\n'
              'condition: basal, perturbations: none\n'
              'condition: stim, perturbations: flag = 2\n'
-             'experiment: relax, preequilibrate: basal, condition: stim, data: relax.exp\n'
+             # Not named 'relax': that is the model's PEtab id, and ids must be unique (#1084).
+             'experiment: relaxation, preequilibrate: basal, condition: stim, data: relax.exp\n'
              'uniform_var = k 0.1 10\n')
     # M = {k}: another experiment perturbs the fit parameter, so the -inf period is cond_wildtype.
     _CONF_FIT = _CONF + ('condition: fast, perturbations: k * 2\n'
