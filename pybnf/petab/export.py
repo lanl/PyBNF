@@ -571,12 +571,17 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
         for c in ([exp['preequilibrate']]
                   + ([exp['condition']] if exp['condition'] is not None else []))
         for var, _op, _val in conditions[c] if var in fit_model_params}
+    # A scan over a fit parameter sets it in every dose condition, so it is a condition target
+    # too and joins M (#956): every other simulation must then pin it to its estimate. Left in the
+    # parameter table it would be both estimated and a condition target, which PEtab forbids.
+    scan_surrogate = {_swept_param(exp) for exp in dr_experiments + pdr_experiments
+                      if _swept_param(exp) in fit_model_params}
 
     condition_rows, experiment_rows, surrogate_params, experiment_to_id = \
         build_experiment_conditions(
             [(exp['name'], exp['condition']) for exp in tc_experiments],
             conditions, fit_model_params, nominal_of,
-            extra_surrogate=pe_surrogate)
+            extra_surrogate=pe_surrogate | scan_surrogate)
 
     # Pre-equilibration experiments -> two-period Experiments (ADR-0052): a -inf steady-state
     # period (or a -T period for a fixed equil_t_end: T, #896) under the pre-equilibration
@@ -700,6 +705,9 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
                 data, cmap, swept_param, experiment_id_of_dose, scan_time,
                 sd_suffix=sd_suffix, model_id=model_id,
                 noise_values=_noise_values_for(exp))
+
+    _refuse_fit_parameters_no_simulation_uses(surrogate_params, condition_rows, experiments,
+                                              conditions)
 
     # The species-amount mapping table (ADR-0062), built with species_id_of above: one row per
     # species, in first-appearance order. Empty for a job with no species setConcentration
@@ -1605,6 +1613,43 @@ def _swept_param(exp):
     return data0.indvar if data0.indvar is not None else _independent_variable(data0)
 
 
+def _refuse_fit_parameters_no_simulation_uses(surrogate, condition_rows, experiments,
+                                              conditions):
+    """Refuse an export in which a fit parameter of the surrogate set M changes no simulation
+    (#956).
+
+    A parameter in M is out of the parameter table: its estimate is the surrogate ``p__REF``, and
+    a simulation runs at that estimate only where a condition writes ``p = p__REF`` (a base pin)
+    or an expression in it (``p__REF * 2``). Where every experiment sets ``p`` to a number of its
+    own (an absolute condition such as ``p = 0``, or the dose of a scan over ``p``), no condition
+    names ``p__REF``. PEtab allows in the parameters table only ids the problem uses, so the
+    problem would be invalid, and the fit has nothing to estimate: no simulation depends on the
+    value. The fitter runs such a job (the objective is flat in ``p``), but the export refuses it.
+    """
+    named = set()
+    for row in condition_rows:
+        named |= set(re.findall(r'[A-Za-z_]\w*', row.target_value))
+    unused = sorted(p for p in surrogate if surrogate_name(p) not in named)
+    if not unused:
+        return
+    p = unused[0]
+    setters = []
+    for exp in experiments:
+        if exp['type'] == 'parameter_scan' and _swept_param(exp) == p:
+            setters.append(f"experiment '{exp['name']}' scans it")
+        for c in (exp['preequilibrate'], exp['condition']):
+            if c is not None and any(var == p for var, _op, _val in conditions[c]):
+                setters.append(f"condition '{c}' sets it")
+    setters = list(dict.fromkeys(setters))
+    raise PybnfError(
+        f"Fit parameter(s) {unused} cannot be exported to PEtab: no simulation of the job runs "
+        f"at the fitted value of '{p}', because every experiment sets it to a value of its own "
+        f"({'; '.join(setters)}). The estimate would be the parameters-table row "
+        f"'{surrogate_name(p)}', which no condition names, and PEtab allows in the parameters "
+        f"table only ids the problem uses. Fix '{p}' (do not fit it), or add an experiment that "
+        f"runs at the fitted value, to export this job.")
+
+
 def _refuse_wash_re_pins(pdr_experiments, conditions, surrogate):
     """Refuse a pre-equilibrated dose-response whose wash condition would re-pin a parameter it
     must leave alone (#892).
@@ -1660,7 +1705,7 @@ def _refuse_wash_re_pins(pdr_experiments, conditions, surrogate):
         if swept in surrogate:
             raise NotImplementedError(
                 f"Pre-equilibrated dose-response experiment '{exp['name']}' sweeps '{swept}', a fit "
-                f"parameter that a condition also perturbs, so its wash condition '{wash}' re-pins "
+                f"parameter, which the scan's dose conditions set, so its wash condition '{wash}' re-pins "
                 f"'{swept}' to its estimate ({swept} = {surrogate_name(swept)}, ADR-0027) in the "
                 f"same period in which the per-dose condition sets it to the dose. PEtab v2 forbids "
                 f"two conditions of one period from setting the same target. Fix '{swept}' (do not "

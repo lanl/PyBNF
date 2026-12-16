@@ -170,8 +170,8 @@ class TestTheIssueExample:
     def test_a_name_close_to_nothing_lists_the_model_parameters(self, tmp_path):
         yaml = _problem(tmp_path / 'p', K_ROW + fixed('zebra'))
         _, message = _import_refused(yaml, tmp_path / 'out')
-        assert "'zebra' (fixed): it is not a parameter of the model m.bngl and no other " \
-            "table names it. The parameters of the model m.bngl are k, v3." in message
+        assert "'zebra' (fixed): it is not a parameter of the model m.bngl, and no " \
+            "table introduces it as a parameter. The parameters of the model m.bngl are k, v3." in message
 
     def test_every_bad_row_is_listed_in_one_error(self, tmp_path):
         yaml = _problem(tmp_path / 'p', K_ROW + fixed('V3') + est('A') + fixed('zebra'))
@@ -367,8 +367,8 @@ def test_a_parameter_of_any_model_is_allowed_and_a_typo_names_the_model():
     rows.append(PetabParameterRow('Kdeg2', False, nominal_value=0.2))
     with pytest.raises(PybnfError) as exc:
         refuse_unlisted_parameter_ids(rows, models, texts, [], [], [], [])
-    assert ("'Kdeg2' (fixed): it is not a parameter of the models one.bngl, two.bngl and no "
-            "other table names it. Did you mean 'kdeg2' (a parameter of two.bngl)?") \
+    assert ("'Kdeg2' (fixed): it is not a parameter of the models one.bngl, two.bngl, and no "
+            "table introduces it as a parameter. Did you mean 'kdeg2' (a parameter of two.bngl)?") \
         in str(exc.value)
 
 

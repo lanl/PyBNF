@@ -458,7 +458,7 @@ def _sbml_job(tmp_path, experiment, old, new):
     line = 'experiment: timecourse, data: decay.exp'
     text = conf.read_text()
     assert text.count(line) == 1
-    conf.write_text(text.replace(line, 'condition: fast, perturbations: k = 2\n'
+    conf.write_text(text.replace(line, 'condition: fast, perturbations: k * 2\n'
                                        f'experiment: {experiment}, condition: fast, '
                                        f'data: decay.exp'))
     model = job / 'decay.xml'

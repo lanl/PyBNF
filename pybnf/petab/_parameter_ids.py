@@ -6,7 +6,9 @@ one model of the problem, or a parameter the problem's own tables introduce: a n
 measurements table's ``observableParameters`` or ``noiseParameters``, or a name in a condition's
 ``targetValue``. A placeholder and a condition target are neither. libpetab-python builds this
 set in ``petab.v2.lint.get_valid_parameters_for_parameter_table``, and its lint refuses any
-other row ("Extraneous parameter(s) in parameter table").
+other row ("Extraneous parameter(s) in parameter table"). Its lint also refuses an SBML
+parameter that an event assignment sets (``CheckModelEntityEligibility``), which this check
+leaves out of the models' parameters with the rule targets.
 
 The importer used to read such a row and carry on. A fixed row was dropped without a message,
 so a typo (``V3`` for ``v3``) left the model file's value in force while the table said
@@ -16,10 +18,13 @@ step later, at config load) or, for an SBML species, a fit of its initial amount
 what the id is in the problem (a species, an observable, a condition target, a placeholder ...)
 or, when it is nothing there, which name it may have been meant to be.
 
-The set is built as libpetab-python builds it, with two differences. The models are a union:
-PEtab allows a parameter of any model of the problem. And a mapping-table alias of a model
-parameter is refused rather than allowed: libpetab-python's own mapping table refuses an alias
-of an entity that already has a valid id, and the importer would not follow one. The names are
+The set is built as libpetab-python builds it, with three differences. The models are a
+union: PEtab allows a parameter of any model of the problem (libpetab-python 0.11.0 reads one
+model only). A mapping-table alias of a model entity is refused wherever the tables use it:
+libpetab-python's own mapping table refuses an alias of an entity that already has a valid id,
+and the importer would not follow one. And a formula's names are read as written, so a name
+that cancels (``A + 0 * scale``) counts; libpetab-python reads the free symbols after sympy has
+simplified the expression, and leaves it out. ``time`` is never a parameter. The names are
 read without the ``petab`` extra; :func:`petab_math_symbols` reads the symbols of a PEtab math
 expression as libpetab-python's parser does.
 """
@@ -31,6 +36,7 @@ from ..printing import PybnfError
 from ._bngl import parse_model as parse_bngl_model
 from ._sbml import entity_ids as sbml_entity_ids
 from ._sbml import parse_model as parse_sbml_model
+from .conditions import REF_MARKER
 
 __all__ = ['petab_math_symbols', 'refuse_unlisted_parameter_ids']
 
@@ -57,7 +63,11 @@ _SBML_KINDS = {'parameter': 'a parameter', 'species': 'a species',
 #: The SBML rules that set their target throughout a simulation. PEtab leaves their targets
 #: out of the parameters table (libpetab-python reads every rule's ``variable``; an algebraic
 #: rule has none).
-_RULES = ('assignment rule', 'rate rule')
+#: The SBML constructs that set a parameter's value during the simulation, whose targets
+#: libpetab-python 0.11.0 refuses in the parameters table: rule targets are not in its valid
+#: set, and its lint refuses an event-assignment target (CheckModelEntityEligibility). It
+#: allows a parameter an algebraic rule determines, and so does this check.
+_SETTERS = ('assignment rule', 'rate rule', 'event assignment')
 
 
 def petab_math_symbols(text):
@@ -85,24 +95,25 @@ class _ModelNames:
     """What one model of the problem lets the tables name: ``parameters``, the ids PEtab
     allows in the parameters table; ``formula_names``, the names an observableFormula may
     use as model entities; ``kinds``, every model entity's id with a phrase naming its kind;
-    and ``rule_targets``, each SBML parameter a rule sets, with the rules."""
+    and ``set_by``, each SBML parameter the model sets during the simulation, with the
+    constructs that set it."""
 
     def __init__(self, location, language, text):
         self.location = location
         if language == 'sbml':
             ent = parse_sbml_model(text)
             ids = sbml_entity_ids(text)
-            self.rule_targets = {
-                name: [c for c in constructs if c in _RULES]
+            self.set_by = {
+                name: [c for c in constructs if c in _SETTERS]
                 for name, constructs in (ent.assigned_by or {}).items()
-                if any(c in _RULES for c in constructs)}
-            self.parameters = set(ent.parameter_names) - set(self.rule_targets)
+                if any(c in _SETTERS for c in constructs)}
+            self.parameters = set(ent.parameter_names) - set(self.set_by)
             self.formula_names = set(ids)
             self.kinds = {i: _SBML_KINDS.get(tag, f'the id of an SBML {tag} element')
                           for i, tag in ids.items()}
         else:
             ent = parse_bngl_model(text)
-            self.rule_targets = {}
+            self.set_by = {}
             self.parameters = set(ent.parameters)
             self.formula_names = (set(ent.parameters) | set(ent.observable_names)
                                   | set(ent.function_names))
@@ -144,13 +155,16 @@ def refuse_unlisted_parameter_ids(parameter_rows, models, model_texts, observabl
             allowed.update(
                 s for s in petab_math_symbols(formula)
                 if s not in (o.observable_id, _TIME) and s not in formula_names
-                and s not in aliases and s not in invalid)
+                and s not in invalid)
     for r in measurement_rows:
         allowed.update(t for t in (*r.observable_parameters, *r.noise_param_tokens)
-                       if _is_symbol(t) and t not in invalid)
+                       if _is_symbol(t) and t != _TIME and t not in invalid)
     for r in condition_rows:
         allowed.update(s for s in petab_math_symbols(r.target_value) if s != _TIME)
 
+    # libpetab-python refuses the alias itself when it reads the mapping table, so no other
+    # table's use of it makes the row valid.
+    allowed -= set(aliases)
     errors = [_why(row, names, placeholders, condition_targets, aliases, allowed)
               for row in parameter_rows if row.parameter_id not in allowed]
     if errors:
@@ -159,8 +173,9 @@ def refuse_unlisted_parameter_ids(parameter_rows, models, model_texts, observabl
             "must name a parameter of a model of the problem, or a parameter the other tables "
             "introduce: a name in an observableFormula or noiseFormula that is not a model "
             "entity, a parameter id in the measurements table's observableParameters or "
-            "noiseParameters, or a name in a condition's targetValue. libpetab-python's lint "
-            "refuses these rows too (Extraneous parameter(s) in parameter table).\n"
+            "noiseParameters, or a name in a condition's targetValue. libpetab-python refuses "
+            "these rows too: its lint reports most as 'Extraneous parameter(s) in parameter "
+            "table'.\n"
             + '\n'.join(f'  - {e}' for e in errors))
 
 
@@ -198,21 +213,31 @@ def _why(row, names, placeholders, condition_targets, aliases, allowed):
             f"the mapping table makes it an alias of '{target}', and {kind}, not a parameter. "
             f"PEtab allows only parameters in the parameters table. Remove the row.")
     for n in names:
-        if pid in n.rule_targets:
-            rules = ' and '.join(_a(c) for c in n.rule_targets[pid])
+        if pid in n.set_by:
+            setters = ' and '.join(_a(c) for c in n.set_by[pid])
             return head + (
-                f"in the model {n.location} it is the target of {rules}, which sets its "
-                f"value throughout the simulation, so PEtab does not allow it in the "
-                f"parameters table. Remove the row, or remove the rule if '{pid}' should be a "
-                f"constant.")
+                f"in the model {n.location} it is the target of {setters}, so the model sets "
+                f"its value during the simulation, and PEtab allows in the parameters table "
+                f"only parameters the model does not set. Remove the row, or remove the "
+                f"{'constructs' if len(n.set_by[pid]) > 1 else n.set_by[pid][0]} if '{pid}' "
+                f"should be a constant.")
     for n in names:
         if pid in n.kinds:
             return head + (
                 f"in the model {n.location} '{pid}' is {n.kinds[pid]}, not a parameter, and "
                 f"PEtab allows only parameters in the parameters table. Remove the row, or "
                 f"list the parameter you meant.")
+    stem = pid[:-len(REF_MARKER)] if pid.endswith(REF_MARKER) else None
+    where = ', '.join(n.location for n in names if stem in n.parameters)
+    if stem and where:
+        return head + (
+            f"it is the name PyBNF's PEtab export gives the estimate of the parameter '{stem}' "
+            f"of {where} when a condition sets '{stem}', but no condition of this problem names "
+            f"it, so no simulation uses its value: every experiment sets '{stem}' itself. "
+            f"Remove the row; the data cannot inform '{stem}'.")
     return head + (
-        f"it is not a parameter of {_model_list(names)} and no other table names it."
+        f"it is not a parameter of {_model_list(names)}, and no table introduces it as a "
+        f"parameter."
         + _suggestion(pid, names, allowed))
 
 

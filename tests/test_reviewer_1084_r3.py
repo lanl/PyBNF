@@ -642,7 +642,7 @@ def test_refusal_calls_a_parameter_a_surrogate_when_the_exporter_wrote_it(tmp_pa
     # name is the clash.
     job = _copy(PROTOCOLS, tmp_path)
     (job / 'x.conf').write_text(
-        _HEAD + 'condition: slow, perturbations: k_deg = 0.5\n'
+        _HEAD + 'condition: slow, perturbations: k_deg * 0.5\n'
         'experiment: k_deg__REF, condition: slow, data: washout.exp\n'
         'uniform_var = k_deg  0.1  10.0\n')
     out = _export_unchecked(job / 'x.conf', tmp_path / 'unchecked', monkeypatch)
