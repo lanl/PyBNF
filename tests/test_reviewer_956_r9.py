@@ -11,8 +11,8 @@ libpetab-python's parser sees it. These tests ask whether that reading and the p
    libpetab-python reads the parameter ``infinity``, and so does the check, in a column that
    stays text. pandas reads a column of only ``infinity`` or ``+infinity`` as numbers, and
    libpetab-python then refuses the row, where the check allows it (strict ``xfail``).
-4. ``import_job`` as a whole returns at once on a numeric cell with a huge exponent, also in
-   parentheses, in both columns (child process).
+4. ``import_job`` as a whole returns at once on a numeric cell with a huge exponent, in both
+   columns (child process), and the check returns at once on one in parentheses.
 5. A huge number beside a name (``sd + 1e999999999``) still reaches the parser and does not
    return; libpetab-python does not return on it either. Strict ``xfail`` (child process).
 """
@@ -193,7 +193,7 @@ def test_import_job_returns_on_a_numeric_cell_with_a_huge_exponent(tmp_path, col
 
 
 # ---------------------------------------------------------------------------
-# 5. A huge number that is not alone still reaches the parser
+# 5. A huge number: without names it skips the parser; beside a name it reaches it
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize('token', ['(1e999999999)', '+(1e999999999)', '9^9^9^9'])
