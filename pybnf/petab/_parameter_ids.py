@@ -18,17 +18,17 @@ step later, at config load) or, for an SBML species, a fit of its initial amount
 what the id is in the problem (a species, an observable, a condition target, a placeholder ...)
 or, when it is nothing there, which name it may have been meant to be.
 
-The set is built as libpetab-python builds it, with three differences. The models are a
-union: PEtab allows a parameter of any model of the problem (libpetab-python 0.11.0 reads one
-model only). A mapping-table alias of a model entity is refused wherever the tables use it:
+The set is built as libpetab-python builds it, with three differences. The models are a union:
+PEtab allows a parameter of any model of the problem (libpetab-python 0.11.0 reads one model
+only). A mapping-table alias of a model entity is refused wherever the tables use it:
 libpetab-python's own mapping table refuses an alias of an entity that already has a valid id,
 and the importer would not follow one. And a formula's names are read as written, so a name
 that cancels (``A + 0 * scale``) counts; libpetab-python reads the free symbols after sympy has
-simplified the expression, and leaves it out. ``time`` is never a parameter. The names are
-read without the ``petab`` extra, except a measurements-table override token that is neither
-a bare id nor a number, which is read with libpetab-python's parser when the extra is
-installed (without it, only enclosing parentheses are dropped); :func:`petab_math_symbols` reads the symbols of a PEtab math
-expression as libpetab-python's parser does.
+simplified the expression, and leaves it out. ``time`` is never a parameter. The names are read
+without the ``petab`` extra, except a measurements-table override token that is neither a bare
+id nor free of names, which is read with libpetab-python's parser when the extra is installed
+(without it, only enclosing parentheses are dropped); :func:`petab_math_symbols` reads the
+symbols of a PEtab math expression as libpetab-python's parser does.
 """
 
 import difflib
@@ -93,13 +93,11 @@ def _override_symbol(token):
     ``-sd`` and a number name none. Without the optional ``petab`` extra only enclosing
     parentheses are dropped."""
     name = token.strip()
-    if petab_math_symbols(name) == [name]:
+    symbols = petab_math_symbols(name)
+    if symbols == [name]:
         return name
-    try:
-        float(name)     # a number names no parameter; sympy would build a huge one exactly
+    if not symbols:     # a number (sympy would build 1e999999999 exactly) names no parameter
         return None
-    except ValueError:
-        pass
     try:
         import sympy as sp
         from petab.v2.math import sympify_petab
