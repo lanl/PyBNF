@@ -84,13 +84,27 @@ def petab_math_symbols(text):
 
 
 def _override_symbol(token):
-    """The parameter id a measurements-table override token names, or None (a number or an
-    expression). Enclosing parentheses are dropped, as libpetab-python reads ``(sd)`` as
-    ``sd``."""
+    """The parameter id a measurements-table override token names, or None.
+
+    A bare id names itself. Any other token names what libpetab-python's parser reduces it
+    to, when that is one symbol: ``(sd)``, ``+sd`` and ``sd + 0`` name ``sd``; ``2*sd``,
+    ``-sd`` and a number name none. Without the optional ``petab`` extra only enclosing
+    parentheses are dropped."""
     name = token.strip()
-    while name.startswith('(') and name.endswith(')'):
-        name = name[1:-1].strip()
-    return name if petab_math_symbols(token) == [name] else None
+    if petab_math_symbols(name) == [name]:
+        return name
+    try:
+        import sympy as sp
+        from petab.v2.math import sympify_petab
+    except ImportError:
+        while name.startswith('(') and name.endswith(')'):
+            name = name[1:-1].strip()
+        return name if petab_math_symbols(token) == [name] else None
+    try:
+        expr = sympify_petab(name)
+    except Exception:   # a token libpetab-python cannot parse names no parameter
+        return None
+    return str(expr) if isinstance(expr, sp.Symbol) else None
 
 
 class _ModelNames:

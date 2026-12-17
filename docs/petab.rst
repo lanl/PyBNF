@@ -215,7 +215,9 @@ it to a number (``kr = 0``) or by a dose-response that scans it, is refused too 
 and PEtab allows in the parameters table only ids that the problem uses. (An observable or
 noise formula that names the parameter reads its fitted value in the fitter, but the model's
 value, which every condition sets, in the exported problem; give such a formula a fit parameter
-of its own.) Fix the parameter, or add an experiment that runs at the fitted value. A
+of its own.) Fix the parameter, or add an experiment that runs at the fitted value. Before,
+such a job exported a problem that libpetab-python refuses (an unused ``<p>__REF`` row, or a
+condition target in the parameters table), and PyBNF's import read it back to the same job. A
 dose-response over a fitted parameter beside such an experiment exports: the dose conditions
 set the parameter, and its estimate is written as ``<p>__REF``, which the other experiments'
 conditions set it to, and which a condition value that names the parameter (``A0 = kr``) names
