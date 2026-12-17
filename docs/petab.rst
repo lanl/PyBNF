@@ -212,19 +212,22 @@ concern a job that otherwise looks perfectly exportable:
 A fitted parameter that every experiment sets to a value of its own, by a condition that sets
 it to a number (``kr = 0``) or by a dose-response that scans it, is refused too (a
 ``PybnfError`` naming the parameter and what sets it). No simulation runs at its fitted value,
-and PEtab allows in the parameters table only ids that the problem uses. (An observable or noise
-formula that names the parameter reads its fitted value in the fitter, but the model's value,
-which every condition sets, in the exported problem; give such a formula a fit parameter of its
-own.) Fix the parameter, or add an experiment that runs at the fitted value. A dose-response
-over a fitted parameter beside such an experiment exports: the dose conditions set the
-parameter, and its estimate is written as ``<p>__REF``, which the other experiments' conditions
-set it to, and which a condition value that names the parameter (``A0 = kr``) names instead.
-The test is whether some exported condition names ``<p>__REF``, so two cases pass it although
-no simulation of the job runs at the fitted value: a parameter that only a pre-equilibration
-sets, which the export re-pins to ``<p>__REF`` for the measured phase while the fitter keeps the
-pre-equilibration's value (a known difference of the export), and, in a job of several models,
-a parameter whose only setter is a dose-response of the one model that has it, while another
-model's experiments are pinned to ``<p>__REF``.
+and PEtab allows in the parameters table only ids that the problem uses. (An observable or
+noise formula that names the parameter reads its fitted value in the fitter, but the model's
+value, which every condition sets, in the exported problem; give such a formula a fit parameter
+of its own.) Fix the parameter, or add an experiment that runs at the fitted value. A
+dose-response over a fitted parameter beside such an experiment exports: the dose conditions
+set the parameter, and its estimate is written as ``<p>__REF``, which the other experiments'
+conditions set it to, and which a condition value that names the parameter (``A0 = kr``) names
+instead. The test is whether some exported condition names ``<p>__REF``, so two cases pass it
+although no simulation of the job runs at the fitted value: a parameter that only a
+pre-equilibration sets, which the export re-pins to ``<p>__REF`` for the measured phase while
+the fitter keeps the pre-equilibration's value (a known difference of the export), and, in a
+job of several models, a parameter whose only setter is a dose-response of the one model that
+has it, while another model's experiments are pinned to ``<p>__REF``. The import refuses the
+condition value ``A0 = kr__REF``, as before: read back as ``A0 = kr``, it would make ``kr``
+free also in a simulation that PEtab runs at the model's ``kr``, and telling the two problems
+apart needs the whole problem. So PyBNF does not re-import its own export of that shape.
 
 Job-wide settings and the model's own actions are checked too. ``noise_location = mean``
 on an ``lnnormal`` fit is refused like a ``location = mean`` field (on a linear Gaussian or

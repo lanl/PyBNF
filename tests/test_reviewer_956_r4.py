@@ -1,11 +1,11 @@
 """Tests from the fourth independent review of the #956 fix.
 
-1. The import of a condition value ``X = <p>__REF``. The export writes it only in a condition
-   that also sets ``p``, and in that shape it reads back as the reference ``X = p``; a
-   ``<p>__REF`` in a condition that does not set ``p`` is refused, as on main (finding 1).
+1. The import of a condition value ``X = <p>__REF``, the export's name for the estimate of a
+   fit parameter ``p`` the conditions set. Read as the reference ``X = p`` it would make ``p``
+   free in every simulation, also in one PEtab runs at the model's ``p``; it is refused, as
+   on main (finding 1, and review 5). A fixed ``<p>__REF`` row is a constant and is inlined.
 2. The export of a parameter reference to a fitted parameter of the surrogate set: the
-   exported tables by hand against the fitter's own simulation, and export -> import ->
-   export as a fixed point.
+   exported tables by hand against the fitter's own simulation, and the import's refusal.
 3. Every kind of SBML id as an estimated parameters-table row, alone and named by each other
    table, against libpetab-python's full lint (the event-only rule).
 4. A fixed row of a rule target, a species or a compartment that another table names: the
@@ -88,17 +88,14 @@ def _petab_by_hand(yaml, est):
     return [b for _eid, _time, b in r2.petab_predictions(yaml, est)]
 
 
-def test_the_exports_own_reference_shape_imports_and_means_the_same(tmp_path):
-    # c1 pins kr to its estimate and sets A0 to it: what the export writes for `A0 = kr`.
+def test_the_exports_own_reference_shape_is_refused(tmp_path):
+    # c1 pins kr to its estimate and sets A0 to it: what the export writes for `A0 = kr`. The
+    # import cannot tell this from a problem where another simulation leaves kr at the model's
+    # value (review 5), so it refuses the value, as main does.
     yaml = _reversible_problem(tmp_path / 'p', 'kf' + EST + 'kr__REF' + EST,
                                'c1\tkr\tkr__REF\nc1\tA0\tkr__REF\n')
     assert r2.lint_messages(yaml) == []
-    import_job(yaml, tmp_path / 'out')
-    text = (tmp_path / 'out' / 'imported.conf').read_text()
-    assert 'condition: c1, perturbations: A0 = kr\n' in text
-    sim = _simulate(tmp_path / 'out' / 'imported.conf', POINT)['e1c1'][1:]
-    assert sim == pytest.approx(_petab_by_hand(yaml, {'kf': 0.9, 'kr__REF': 0.35}),
-                                rel=1e-4, abs=1e-4)
+    assert _import_or_refusal(yaml, tmp_path / 'out') is None
 
 
 @pytest.mark.parametrize('kr_row', ['', 'kr' + EST], ids=['kr not in the table', 'kr estimated'])
@@ -116,12 +113,10 @@ def test_a_fixed_ref_named_parameter_is_inlined_not_read_as_a_reference(tmp_path
     assert free == (['kf', 'kr'] if kr_row else ['kf'])
 
 
-# Finding 1. `X = <p>__REF` is the export's reference to the fit parameter p only where the
-# same condition sets p. In the three problems below nothing sets kr, so PEtab runs the model at
-# the model file's kr (or the fixed row's value) and gives A0 the estimate; all three pass
-# libpetab's lint without a message. Read as `A0 = kr`, each would import as a different
-# problem; each is refused ("Condition targetValue 'kr__REF' for 'A0' is an expression ..."),
-# as on main.
+# Finding 1. In the three problems below nothing sets kr, so PEtab runs the model at the model
+# file's kr (or the fixed row's value) and gives A0 the estimate; all three pass libpetab's lint
+# without a message. Read as `A0 = kr`, each would import as a different problem; each is
+# refused ("Condition targetValue 'kr__REF' for 'A0' is an expression ..."), as on main.
 def _import_or_refusal(yaml, out):
     try:
         import_job(yaml, out)
@@ -168,16 +163,11 @@ def test_a_fixed_ref_named_row_a_condition_uses_twice_is_inlined(tmp_path):
     assert 'condition: c1, perturbations: kr = 0.3, A0 = 0.3' in text
 
 
-def test_a_ref_named_value_is_a_reference_only_where_its_condition_sets_the_stem():
-    # Unit form of finding 1: the stem must be a target of the same condition, as in every
-    # condition the export writes (`kr = kr__REF` or the condition's own value for kr).
+def test_a_ref_named_value_of_an_estimate_is_refused():
+    # Unit form of finding 1: an estimated `<p>__REF` is not read as the reference `p`.
     row = PetabConditionRow('c1', 'A0', 'scale__REF')
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="'scale__REF' for 'A0'"):
         _perturbation_from_row(row, {'scale'}, free_names={'scale'})
-    with pytest.raises(NotImplementedError):
-        _perturbation_from_row(row, {'scale'}, free_names={'scale'}, condition_targets={'A0'})
-    assert _perturbation_from_row(row, {'scale'}, free_names={'scale'},
-                                  condition_targets={'A0', 'scale'}) == ('A0', '=', 'scale')
 
 
 # ---------------------------------------------------------------------------
@@ -216,14 +206,9 @@ def test_a_reference_to_a_surrogate_parameter_means_what_the_fitter_simulates(
     hand = r3.by_hand(yaml, est)['ko']
     native = _simulate(conf, POINT)
     assert hand == pytest.approx(native['koko'], rel=1e-4, abs=1e-4)
-    # export -> import gives the same conditions, the same simulation, and the same export
-    import_job(yaml, tmp_path / 'out')
-    text = (tmp_path / 'out' / 'imported.conf').read_text()
-    assert '__REF' not in text
-    again = _simulate(tmp_path / 'out' / 'imported.conf', POINT)
-    assert again['koko'] == pytest.approx(native['koko'], rel=1e-6, abs=1e-6)
-    yaml2 = export_job(tmp_path / 'out' / 'imported.conf', tmp_path / 'petab2') / 'problem.yaml'
-    assert sorted(_conditions(yaml2)) == sorted(_conditions(yaml))
+    # the import refuses the reference (see group 1)
+    with pytest.raises(NotImplementedError, match="'kr__REF' for '"):
+        import_job(yaml, tmp_path / 'out')
 
 
 # ---------------------------------------------------------------------------

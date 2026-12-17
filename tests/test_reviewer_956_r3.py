@@ -6,7 +6,7 @@ Groups:
    ``A0 = kr`` to a parameter of the surrogate set as ``A0 = kr__REF`` and leaves everything
    else alone (other names, numbers in exponent notation, species expressions).
 2. The export of a condition value naming a surrogate parameter, against PyBNF's importer
-   (round trip) and against the fitter's own simulation (bngsim) with the exported tables
+   (which refuses `A0 = kr__REF`, as main refuses it) and against the fitter's own simulation (bngsim) with the exported tables
    evaluated by hand on the closed form of A <-> B.
 3. SBML rule and event targets that another table names, against libpetab-python's full lint.
 4. Identity mapping rows and the orphan ``<p>__REF`` message.
@@ -111,21 +111,18 @@ def test_condition_rows_write_the_estimate_for_a_parameter_reference_not_a_speci
 # 2. The export of a value naming a surrogate parameter
 # ---------------------------------------------------------------------------
 
-# Finding 1. The export now writes `A0 = kr__REF` (lint-clean), but PyBNF's own importer does
-# not read it back: _perturbation_from_row knows `kr__REF` only as the base pin of `kr` itself
-# or at the head of a relative op, and looks a bare id up among the conf names (`kr`), so it
-# raises NotImplementedError calling the value "an expression, not ... a single parameter
-# reference". On main both jobs exported `A0 = kr` (not valid PEtab) and re-imported to the
-# original job; at 9e76cd1d PyBNF cannot import its own export of them.
+# Finding 1. The export writes `A0 = kr__REF`, which is lint-clean; on main it wrote `A0 = kr`,
+# which is not valid PEtab. The import refuses the value: read back as `A0 = kr`, it would make
+# kr free in every simulation of the job, also in one PEtab runs at the model's kr (reviews 4
+# and 5), and telling the two problems apart needs the whole problem.
 @pytest.mark.parametrize('name', ['paramref_plus_scan_kr', 'paramref_plus_rel_kr'])
-def test_finding_1_an_export_with_a_reference_to_a_surrogate_parameter_reimports(tmp_path, name):
+def test_finding_1_an_export_with_a_reference_to_a_surrogate_parameter_is_valid_petab(
+        tmp_path, name):
     _conf, yaml = r2._export(tmp_path, name)
     assert ('cond_ic', 'A0', 'kr__REF') in _conditions(yaml)
     assert r2.lint_messages(yaml) == []
-    import_job(yaml, tmp_path / 'out')
-    text = (tmp_path / 'out' / 'imported.conf').read_text()
-    assert 'condition: ic, perturbations: A0 = kr\n' in text
-    assert '__REF' not in text
+    with pytest.raises(NotImplementedError, match="'kr__REF' for 'A0'"):
+        import_job(yaml, tmp_path / 'out')
 
 
 # The same for a species expression, which the importer keeps verbatim: the import succeeds and
