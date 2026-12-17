@@ -228,6 +228,8 @@ has it, while another model's experiments are pinned to ``<p>__REF``. The import
 condition value ``A0 = kr__REF``, as before: read back as ``A0 = kr``, it would make ``kr``
 free also in a simulation that PEtab runs at the model's ``kr``, and telling the two problems
 apart needs the whole problem. So PyBNF does not re-import its own export of that shape.
+Before, the export wrote ``A0 = kr``, which libpetab-python refuses but PyBNF's import read
+back to the same job; that round trip is lost, in exchange for a valid PEtab problem.
 
 Job-wide settings and the model's own actions are checked too. ``noise_location = mean``
 on an ``lnnormal`` fit is refused like a ``location = mean`` field (on a linear Gaussian or

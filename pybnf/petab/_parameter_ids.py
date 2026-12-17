@@ -83,9 +83,14 @@ def petab_math_symbols(text):
     return list(names)
 
 
-def _is_symbol(token):
-    """Whether a measurements-table override token is a parameter id (not a number)."""
-    return petab_math_symbols(token) == [token.strip()]
+def _override_symbol(token):
+    """The parameter id a measurements-table override token names, or None (a number or an
+    expression). Enclosing parentheses are dropped, as libpetab-python reads ``(sd)`` as
+    ``sd``."""
+    name = token.strip()
+    while name.startswith('(') and name.endswith(')'):
+        name = name[1:-1].strip()
+    return name if petab_math_symbols(token) == [name] else None
 
 
 class _ModelNames:
@@ -164,8 +169,10 @@ def refuse_unlisted_parameter_ids(parameter_rows, models, model_texts, observabl
                 if s not in (o.observable_id, _TIME) and s not in formula_names
                 and s not in invalid)
     for r in measurement_rows:
-        allowed.update(t for t in (*r.observable_parameters, *r.noise_param_tokens)
-                       if _is_symbol(t) and t != _TIME and t not in invalid)
+        for t in (*r.observable_parameters, *r.noise_param_tokens):
+            name = _override_symbol(t)
+            if name is not None and name != _TIME and name not in invalid:
+                allowed.add(name)
     for r in condition_rows:
         allowed.update(s for s in petab_math_symbols(r.target_value) if s != _TIME)
 
