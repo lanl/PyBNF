@@ -210,13 +210,16 @@ def mutation_target_value(op, val, *, nominal=None, surrogate=None, target=None)
 # Asset: named conditions + experiments -> conditions/experiments (surrogate-base)
 # ---------------------------------------------------------------------------
 
-def _names_the_estimate(val, surrogate):
-    """``val`` with each name of a parameter of the surrogate set M written as ``<p>__REF``; a
-    number is returned as is."""
-    if not isinstance(val, str) or not surrogate:
-        return val
-    return re.sub(r'[A-Za-z_]\w*',
-                  lambda m: surrogate_name(m[0]) if m[0] in surrogate else m[0], val)
+def _names_the_estimate(var, op, val, surrogate):
+    """``val``, or ``<p>__REF`` when the perturbation is a parameter reference ``var = p`` to a
+    parameter ``p`` of the surrogate set M (ADR-0076). Only a bare reference is rewritten: the
+    fitter reads it from the fit vector, which in the exported problem is ``<p>__REF``. A
+    species expression is left as written, since BioNetGen evaluates it in the model at the
+    ``setConcentration``, after the condition's own ``setParameter``, not from the fit vector."""
+    if (op == '=' and isinstance(val, str) and val.strip() in surrogate
+            and not is_species_target(var)):
+        return surrogate_name(val.strip())
+    return val
 
 
 def _condition_rows_for(cid, perturbations, surrogate, nominal_of, species_id_of=None):
@@ -240,11 +243,10 @@ def _condition_rows_for(cid, perturbations, surrogate, nominal_of, species_id_of
     param. When ``None`` the condition has no species targets (every prior shape)."""
     species_id_of = species_id_of or {}
     rows = []
-    # A value that names a parameter of M (a parameter reference, ``A0 = kr``, ADR-0076, or a
-    # species expression) names its estimate ``kr__REF``: the model's ``kr`` is a pure condition
-    # target in the exported problem, so reading it would give the model file's value, which is
-    # not what the fitter uses (#956; petab's CheckInitialChangeSymbols refuses it too).
-    perturbations = [(var, op, _names_the_estimate(val, surrogate))
+    # A parameter reference to a parameter of M (``A0 = kr``, ADR-0076) names its estimate
+    # ``kr__REF``: the model's ``kr`` is only a condition target in the exported problem, and
+    # petab's CheckInitialChangeSymbols refuses a targetValue that names it (#956).
+    perturbations = [(var, op, _names_the_estimate(var, op, val, surrogate))
                      for var, op, val in perturbations]
     mut_by_var = {var: (op, val) for var, op, val in perturbations}
     for p in sorted(surrogate):
@@ -1099,7 +1101,9 @@ def _perturbation_from_row(row, surrogate_params, species_by_id=None,
     * a bare parameter id -> a **parameter reference** ``var = <free param>`` (a per-condition
       estimated initial condition, ADR-0076): when the id is an estimated parameter (``free_names``)
       the ``val`` stays a *string* naming it (resolved from the PSet at apply time); when it is a
-      fixed parameter (``fixed_params``) its numeric value is inlined (an absolute set).
+      fixed parameter (``fixed_params``) its numeric value is inlined (an absolute set). The
+      export writes a reference to a fit parameter ``p`` of the surrogate set as ``p__REF``, which
+      reads back as a reference to ``p`` (#956).
     * anything else -> a multi-symbol ``targetValue`` expression for the deferred sympy layer.
     """
     species_by_id = species_by_id or {}
@@ -1123,6 +1127,9 @@ def _perturbation_from_row(row, surrogate_params, species_by_id=None,
     # initial condition (ADR-0076): bind the target to that parameter. A free parameter stays a
     # symbolic reference (val a string); a fixed one inlines its nominal value.
     if _BARE_IDENTIFIER.match(value):
+        stem = value[:-len(REF_MARKER)] if value.endswith(REF_MARKER) else None
+        if stem in surrogate_params and stem in free_names:
+            return (var, '=', stem)               # the export's name for the estimate of `stem`
         if value in free_names:
             return (var, '=', value)              # a free-parameter reference (val stays a STRING)
         if value in fixed_params:

@@ -1623,8 +1623,10 @@ def _refuse_fit_parameters_no_simulation_uses(surrogate, condition_rows, experim
     or an expression in it (``p__REF * 2``). Where every experiment sets ``p`` to a number of its
     own (an absolute condition such as ``p = 0``, or the dose of a scan over ``p``), no condition
     names ``p__REF``. PEtab allows in the parameters table only ids the problem uses, so the
-    problem would be invalid, and the fit has nothing to estimate: no simulation depends on the
-    value. The fitter runs such a job (the objective is flat in ``p``), but the export refuses it.
+    problem would be invalid. No simulation depends on the value; the fitter still runs such a
+    job, and its objective depends on ``p`` only through an observable or noise formula that
+    names ``p``, which the fitter reads from the fit vector and PEtab from the model, where every
+    condition sets it. The export refuses it.
     """
     named = set()
     for row in condition_rows:
@@ -1647,7 +1649,9 @@ def _refuse_fit_parameters_no_simulation_uses(surrogate, condition_rows, experim
         f"({'; '.join(setters)}). The estimate would be the parameters-table row "
         f"'{surrogate_name(p)}', which no condition names, and PEtab allows in the parameters "
         f"table only ids the problem uses. Fix '{p}' (do not fit it), or add an experiment that "
-        f"runs at the fitted value, to export this job.")
+        f"runs at the fitted value, to export this job. If an observable or noise formula names "
+        f"'{p}', the fitter reads the fitted value there, which the exported problem cannot: give "
+        f"that formula a fit parameter of its own instead.")
 
 
 def _refuse_wash_re_pins(pdr_experiments, conditions, surrogate):

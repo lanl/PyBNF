@@ -60,9 +60,6 @@ _SBML_KINDS = {'parameter': 'a parameter', 'species': 'a species',
                'event': 'an event', 'speciesReference': 'a species reference',
                'modifierSpeciesReference': 'a species reference'}
 
-#: The SBML rules that set their target throughout a simulation. PEtab leaves their targets
-#: out of the parameters table (libpetab-python reads every rule's ``variable``; an algebraic
-#: rule has none).
 #: The SBML constructs that set a parameter's value during the simulation, whose targets
 #: libpetab-python 0.11.0 refuses in the parameters table: rule targets are not in its valid
 #: set, and its lint refuses an event-assignment target (CheckModelEntityEligibility). It
@@ -108,12 +105,20 @@ class _ModelNames:
                 for name, constructs in (ent.assigned_by or {}).items()
                 if any(c in _SETTERS for c in constructs)}
             self.parameters = set(ent.parameter_names) - set(self.set_by)
+            # libpetab-python's CheckModelEntityEligibility refuses in the parameters table, even
+            # when another table names it, only an SBML parameter whose sole setters are event
+            # assignments: it examines only ids its model-level valid set holds, which leaves out
+            # rule targets and species.
+            self.event_only_parameters = {
+                name for name, constructs in self.set_by.items()
+                if name in ent.parameter_names and set(constructs) == {'event assignment'}}
             self.formula_names = set(ids)
             self.kinds = {i: _SBML_KINDS.get(tag, f'the id of an SBML {tag} element')
                           for i, tag in ids.items()}
         else:
             ent = parse_bngl_model(text)
             self.set_by = {}
+            self.event_only_parameters = set()
             self.parameters = set(ent.parameters)
             self.formula_names = (set(ent.parameters) | set(ent.observable_names)
                                   | set(ent.function_names))
@@ -165,11 +170,10 @@ def refuse_unlisted_parameter_ids(parameter_rows, models, model_texts, observabl
         allowed.update(s for s in petab_math_symbols(r.target_value) if s != _TIME)
 
     # libpetab-python refuses the alias itself when it reads the mapping table, and its lint
-    # (CheckModelEntityEligibility) refuses an event-assignment target in the parameters table,
-    # so no other table's use of either makes the row valid. An assignment-rule or rate-rule
-    # target that another table names is allowed, as libpetab-python allows it.
-    event_targets = {pid for n in names for pid, constructs in n.set_by.items()
-                     if 'event assignment' in constructs}
+    # (CheckModelEntityEligibility) refuses a parameter only event assignments set, so no other
+    # table's use of either makes the row valid. A rule target (also one an event assignment sets
+    # too) or a species that another table names is allowed, as libpetab-python allows it.
+    event_targets = set().union(*(n.event_only_parameters for n in names))
     allowed -= set(aliases) | event_targets
     errors = [_why(row, names, placeholders, condition_targets, aliases, allowed)
               for row in parameter_rows if row.parameter_id not in allowed]
