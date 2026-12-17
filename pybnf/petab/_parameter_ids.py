@@ -25,7 +25,9 @@ libpetab-python's own mapping table refuses an alias of an entity that already h
 and the importer would not follow one. And a formula's names are read as written, so a name
 that cancels (``A + 0 * scale``) counts; libpetab-python reads the free symbols after sympy has
 simplified the expression, and leaves it out. ``time`` is never a parameter. The names are
-read without the ``petab`` extra; :func:`petab_math_symbols` reads the symbols of a PEtab math
+read without the ``petab`` extra, except a measurements-table override token that is neither
+a bare id nor a number, which is read with libpetab-python's parser when the extra is
+installed (without it, only enclosing parentheses are dropped); :func:`petab_math_symbols` reads the symbols of a PEtab math
 expression as libpetab-python's parser does.
 """
 
@@ -93,6 +95,11 @@ def _override_symbol(token):
     name = token.strip()
     if petab_math_symbols(name) == [name]:
         return name
+    try:
+        float(name)     # a number names no parameter; sympy would build a huge one exactly
+        return None
+    except ValueError:
+        pass
     try:
         import sympy as sp
         from petab.v2.math import sympify_petab

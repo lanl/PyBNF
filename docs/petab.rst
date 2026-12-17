@@ -171,8 +171,12 @@ only event assignments set never is); a target of a condition, whose value the c
 a placeholder, whose value the measurements table gives; a mapping-table alias of a model
 entity, which PEtab does not allow; ``time``; or nothing in the problem, a typo such as ``V3``
 for ``v3``, in which case the error names the closest parameter. One error lists every such
-row. A formula is read as written: a name in it counts even where it cancels
-(``A + 0 * scale``), which libpetab-python reads after simplifying and leaves out.
+row. A formula is read as written: a name in it counts even where it cancels (``A + 0 *
+scale``), which libpetab-python reads after simplifying and leaves out. An override token in
+the measurements table names the parameter libpetab-python's parser reduces it to (``(sd)``,
+``+sd`` and ``sd + 0`` name ``sd``; ``2*sd`` and a number name none); without the ``petab``
+extra only a bare id, or one in parentheses, names a parameter, so a row named only through
+``+sd`` is then refused.
 
 The exporter never writes an ``estimate = false`` row. A parameter a PyBNF job does not fit
 stays in the exported model at the model file's value, which is exactly what PEtab uses for a
