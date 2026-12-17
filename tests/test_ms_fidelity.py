@@ -1078,9 +1078,9 @@ end model
 @pytest.mark.parametrize('fit', ['ms', 'gntr'])
 def test_a_fit_whose_sensitivities_fail_everywhere_ends_with_the_simulators_reason(
         tmp_path, monkeypatch, fit):
-    """``(L - k)^0.5`` with ``L`` seeded at ``k``: the rate law is 0, but its derivative in L
-    is infinite, and L's sensitivity to k is 1, so the forward sensitivities cannot be computed
-    at any parameter point. ``gntr`` ends with the simulator's message. (The model was
+    """``(L - k)^0.5`` with ``L`` seeded at ``k``: the rate law is 0, but its derivatives in k
+    and in L are both infinite, and L's sensitivity to k is 1, so the forward sensitivities
+    cannot be computed at any parameter point. ``gntr`` ends with the simulator's message. (The model was
     ``k L^0.5`` at ``L = 0`` until #1119. bngsim 0.20.0 reads an infinite slope times a zero
     sensitivity as 0 (lanl/bngsim#1939), so its sensitivities in k are computed, and ``gntr``
     fit it.) ``ms`` scores each failed segment as a failed point, and used to
