@@ -299,10 +299,10 @@ _FUNCTION_OF_KD = 'kx 2*kd\nkd 0.25\n'          # kx is a function of kd in BNG2
 @pytest.mark.bngsim
 @pytest.mark.parametrize('method', [
     pytest.param('nf', marks=pytest.mark.bngsim_nfsim),
-    pytest.param('rm', marks=[pytest.mark.bngsim_rulemonkey, pytest.mark.xfail(
-        strict=True, reason='#879, pre-existing: a RuleMonkey session refuses set_param once '
-                            'it is running, and the bridge drops the error, so the second '
-                            'simulate keeps the old kd.')]),
+    # Through bngsim 0.19.0 a RuleMonkey session refused set_param once it was running, and
+    # the bridge dropped the error, so the second simulate kept the old kd (#879). bngsim
+    # 0.20.0, PyBNF's floor since #1119, takes the value (lanl/bngsim#1482).
+    pytest.param('rm', marks=pytest.mark.bngsim_rulemonkey),
 ])
 def test_set_parameter_between_simulates_moves_a_function_in_the_live_session(
         method, tmp_path, monkeypatch):
@@ -319,6 +319,34 @@ def test_set_parameter_between_simulates_moves_a_function_in_the_live_session(
     assert _within_binomial(a1, _N0, math.exp(-0.5))
     # With the old kd the ratio would be exp(-0.5) = 0.61, not exp(-2) = 0.14.
     assert _within_binomial(a2, int(a1), math.exp(-2.0))
+
+
+@needs_bng2
+@pytest.mark.bngsim
+@pytest.mark.parametrize('method', [
+    pytest.param('nf', marks=pytest.mark.bngsim_nfsim),
+    pytest.param('rm', marks=pytest.mark.bngsim_rulemonkey),
+])
+def test_reset_parameters_between_simulates_moves_a_function_back_in_the_live_session(
+        method, tmp_path, monkeypatch):
+    # #879's other case. A decays at kx = 2*kd: kd is 0.25 until t = 1, 1.0 until t = 2, and
+    # 0.25 again after resetParameters(). Through bngsim 0.19.0 a RuleMonkey session ignored
+    # both changes, so all three phases decayed at kd = 0.25.
+    model = _model(_text(_FUNCTION_OF_KD, 'kx', actions=[
+        'saveParameters()',
+        f'simulate({{method=>"{method}",t_start=>0,t_end=>1,n_steps=>1,suffix=>"p1"}})',
+        'setParameter("kd", 1.0)',
+        f'simulate({{method=>"{method}",t_start=>1,t_end=>2,n_steps=>1,suffix=>"p2"}})',
+        'resetParameters()',
+        f'simulate({{method=>"{method}",t_start=>2,t_end=>3,n_steps=>1,suffix=>"p3"}})']),
+        tmp_path)
+    backend = _backend(model, _staged_xml(model, {}, tmp_path, 'backend'), monkeypatch)
+    out = backend.copy_with_param_set(pset.PSet([])).execute(str(tmp_path), 'job', 60)
+    a1, a2, a3 = (out[s]['Atot'][-1] for s in ('p1', 'p2', 'p3'))
+    assert _within_binomial(a1, _N0, math.exp(-0.5))
+    assert _within_binomial(a2, int(a1), math.exp(-2.0))
+    # With kd left at 1.0 the ratio would be exp(-2) = 0.14, not exp(-0.5) = 0.61.
+    assert _within_binomial(a3, int(a2), math.exp(-0.5))
 
 
 @needs_bng2
