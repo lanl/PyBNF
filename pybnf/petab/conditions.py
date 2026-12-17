@@ -1042,13 +1042,17 @@ def conditions_from_rows(condition_rows, surrogate_params, species_by_id=None,
     its numeric value."""
     species_by_id = species_by_id or {}
     kept = _kept_condition_ids(condition_rows, applied)
+    targets_of = {}
+    for row in condition_rows:
+        targets_of.setdefault(row.condition_id, set()).add(row.target_id)
     conditions = {}
     for row in condition_rows:
         name = condition_name_from_id(row.condition_id)
         if name is None or row.condition_id not in kept:
             continue
         pert = _perturbation_from_row(row, surrogate_params, species_by_id,
-                                      free_names, fixed_params or {})
+                                      free_names, fixed_params or {},
+                                      targets_of[row.condition_id])
         if pert is not None:
             conditions.setdefault(name, []).append(pert)
     return conditions
@@ -1085,7 +1089,7 @@ _BARE_IDENTIFIER = re.compile(r'[A-Za-z_]\w*\Z')
 
 
 def _perturbation_from_row(row, surrogate_params, species_by_id=None,
-                           free_names=frozenset(), fixed_params=None):
+                           free_names=frozenset(), fixed_params=None, condition_targets=()):
     """One condition row -> a ``(var, op, val)`` perturbation, or ``None`` for a base pin.
 
     * ``target_id`` a mapping species id -> a species ``setConcentration`` (recover the BNGL
@@ -1102,8 +1106,11 @@ def _perturbation_from_row(row, surrogate_params, species_by_id=None,
       estimated initial condition, ADR-0076): when the id is an estimated parameter (``free_names``)
       the ``val`` stays a *string* naming it (resolved from the PSet at apply time); when it is a
       fixed parameter (``fixed_params``) its numeric value is inlined (an absolute set). The
-      export writes a reference to a fit parameter ``p`` of the surrogate set as ``p__REF``, which
-      reads back as a reference to ``p`` (#956).
+      export writes a reference to a fit parameter ``p`` of the surrogate set as ``p__REF``, and
+      every condition it writes also sets ``p`` (``condition_targets``, the targets of the row's
+      condition); in that shape ``p__REF`` reads back as a reference to ``p`` (#956). Without
+      the row setting ``p``, PEtab leaves ``p`` at the model's value, so ``p__REF`` is not the
+      fitted ``p`` there and the value is refused as before.
     * anything else -> a multi-symbol ``targetValue`` expression for the deferred sympy layer.
     """
     species_by_id = species_by_id or {}
@@ -1128,7 +1135,7 @@ def _perturbation_from_row(row, surrogate_params, species_by_id=None,
     # symbolic reference (val a string); a fixed one inlines its nominal value.
     if _BARE_IDENTIFIER.match(value):
         stem = value[:-len(REF_MARKER)] if value.endswith(REF_MARKER) else None
-        if stem in surrogate_params and stem in free_names:
+        if stem in surrogate_params and stem in condition_targets:
             return (var, '=', stem)               # the export's name for the estimate of `stem`
         if value in free_names:
             return (var, '=', value)              # a free-parameter reference (val stays a STRING)

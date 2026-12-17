@@ -162,15 +162,16 @@ Every row, fixed or estimated, must name something PEtab allows in the parameter
 parameter of a model of the problem, or a parameter the other tables introduce. That is a name
 in an ``observableFormula`` or ``noiseFormula`` that is not a model entity, a parameter id in
 the measurements table's ``observableParameters`` or ``noiseParameters``, or a name in a
-condition's ``targetValue``. The import refuses any other row, as libpetab-python does
-(its lint reports most as "Extraneous parameter(s) in parameter table"), and says what its id
-is: a species, an observable or another model entity; an SBML parameter that an assignment
-rule, a rate rule or an event assignment sets (one that a rule sets is allowed when another
-table names it, as libpetab-python allows it; one that only event assignments set never is); a
-target of a condition, whose value the condition gives; a placeholder, whose value the
-measurements table gives; a mapping-table alias of a model entity, which PEtab does not allow;
-``time``; or nothing in the problem, a typo such as ``V3`` for ``v3``, in which case the error
-names the closest parameter. One error lists every such row. A formula is read as written: a name in it counts even where it cancels
+condition's ``targetValue``. The import refuses any other row, as libpetab-python does (its
+lint reports most as "Extraneous parameter(s) in parameter table"), and says what its id is: a
+species, an observable or another model entity; an SBML parameter that an assignment rule, a
+rate rule or an event assignment sets (an estimated row of one that a rule sets is allowed when
+another table names it, as libpetab-python allows it, but a fixed row of it is not; one that
+only event assignments set never is); a target of a condition, whose value the condition gives;
+a placeholder, whose value the measurements table gives; a mapping-table alias of a model
+entity, which PEtab does not allow; ``time``; or nothing in the problem, a typo such as ``V3``
+for ``v3``, in which case the error names the closest parameter. One error lists every such
+row. A formula is read as written: a name in it counts even where it cancels
 (``A + 0 * scale``), which libpetab-python reads after simplifying and leaves out.
 
 The exporter never writes an ``estimate = false`` row. A parameter a PyBNF job does not fit
