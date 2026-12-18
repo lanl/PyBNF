@@ -1,4 +1,4 @@
-![PyBioNetFit — Parameterization, uncertainty quantification and statistical model checking. Agent- and HPC-ready.](https://raw.githubusercontent.com/lanl/PyBNF/main/docs/pybnf-wolf-logo/pybnf-wolf-turquoise-gold-card.svg)
+![PyBioNetFit — Parameterization, uncertainty quantification and statistical model checking. HPC-ready.](https://raw.githubusercontent.com/lanl/PyBNF/main/docs/pybnf-wolf-logo/pybnf-wolf-turquoise-gold-card.svg)
 
 PyBioNetFit (PyBNF) is a general-purpose program for parameterizing biological models specified using the BioNetGen
 rule-based modeling language (BNGL) or the Systems Biology Markup Language (SBML). PyBioNetFit offers a suite of
