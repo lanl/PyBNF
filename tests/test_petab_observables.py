@@ -295,8 +295,9 @@ class TestTableLevel:
         assert isinstance(_sole_source(default_spec), noise.DataColumnSigma)
 
     def test_read_observable_table_parses_columns(self, tmp_path):
-        # The re-injected observableTransformation column (issue #499) is read; the extra
-        # observablePlaceholders column is tolerated and ignored.
+        # The re-injected observableTransformation column (issue #499) is read, and so is the
+        # observablePlaceholders column, which the importer checks the parameters table against
+        # (#956).
         tsv = tmp_path / 'observables.tsv'
         tsv.write_text(
             'observableId\tobservableFormula\tnoiseFormula\tnoiseDistribution\t'
@@ -307,7 +308,9 @@ class TestTableLevel:
         rows = read_observable_table(str(tsv))
         assert rows[0] == PetabObservableRow(
             observable_id='obs1', observable_formula='scale * A',
-            noise_formula='sigma_obs1', noise_distribution='log-normal')
+            noise_formula='sigma_obs1', noise_distribution='log-normal',
+            observable_placeholders='scale')
+        assert rows[1].observable_placeholders is None
         # blank optional columns -> None (the mapping applies the defaults).
         assert rows[1].noise_distribution is None
         assert rows[1].noise_formula == '0.5'

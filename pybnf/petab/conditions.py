@@ -210,6 +210,18 @@ def mutation_target_value(op, val, *, nominal=None, surrogate=None, target=None)
 # Asset: named conditions + experiments -> conditions/experiments (surrogate-base)
 # ---------------------------------------------------------------------------
 
+def _names_the_estimate(var, op, val, surrogate):
+    """``val``, or ``<p>__REF`` when the perturbation is a parameter reference ``var = p`` to a
+    parameter ``p`` of the surrogate set M (ADR-0076). Only a bare reference is rewritten: the
+    fitter reads it from the fit vector, which in the exported problem is ``<p>__REF``. A
+    species expression is left as written, since BioNetGen evaluates it in the model at the
+    ``setConcentration``, after the condition's own ``setParameter``, not from the fit vector."""
+    if (op == '=' and isinstance(val, str) and val.strip() in surrogate
+            and not is_species_target(var)):
+        return surrogate_name(val.strip())
+    return val
+
+
 def _condition_rows_for(cid, perturbations, surrogate, nominal_of, species_id_of=None):
     """The condition rows for one PEtab Condition ``cid`` from its ``perturbations``
     (``[(var, op, val), ...]``), under the problem-global surrogate set ``surrogate``.
@@ -231,6 +243,11 @@ def _condition_rows_for(cid, perturbations, surrogate, nominal_of, species_id_of
     param. When ``None`` the condition has no species targets (every prior shape)."""
     species_id_of = species_id_of or {}
     rows = []
+    # A parameter reference to a parameter of M (``A0 = kr``, ADR-0076) names its estimate
+    # ``kr__REF``: the model's ``kr`` is only a condition target in the exported problem, and
+    # petab's CheckInitialChangeSymbols refuses a targetValue that names it (#956).
+    perturbations = [(var, op, _names_the_estimate(var, op, val, surrogate))
+                     for var, op, val in perturbations]
     mut_by_var = {var: (op, val) for var, op, val in perturbations}
     for p in sorted(surrogate):
         if p in mut_by_var:
@@ -1084,7 +1101,10 @@ def _perturbation_from_row(row, surrogate_params, species_by_id=None,
     * a bare parameter id -> a **parameter reference** ``var = <free param>`` (a per-condition
       estimated initial condition, ADR-0076): when the id is an estimated parameter (``free_names``)
       the ``val`` stays a *string* naming it (resolved from the PSet at apply time); when it is a
-      fixed parameter (``fixed_params``) its numeric value is inlined (an absolute set).
+      fixed parameter (``fixed_params``) its numeric value is inlined (an absolute set). A
+      value ``p__REF`` (the export's name for the estimate of a fit parameter ``p`` the
+      conditions set, #956) is refused like any other unknown name: read as ``p``, it would make
+      ``p`` free in every simulation, also in one that PEtab runs at the model's ``p``.
     * anything else -> a multi-symbol ``targetValue`` expression for the deferred sympy layer.
     """
     species_by_id = species_by_id or {}

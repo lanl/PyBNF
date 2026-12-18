@@ -144,7 +144,7 @@ def _sbml(tmp_path, experiment='timecourse', model_file=None, measurement_model=
     job = _copy(SBML_TUTORIAL, tmp_path)
     conf = job / 'fit_sbml.conf'
     _replace(conf, 'experiment: timecourse, data: decay.exp',
-             f'condition: fast, perturbations: k = 2\n'
+             f'condition: fast, perturbations: k * 2\n'
              f'experiment: {experiment}, condition: fast, data: decay.exp')
     if model_file:
         (job / 'decay.xml').rename(job / model_file)

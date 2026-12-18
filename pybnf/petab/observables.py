@@ -163,9 +163,12 @@ class PetabObservableRow:
     noise_distribution: str | None = None
     observable_transformation: str | None = None
     # The semicolon-delimited placeholder ids (PEtab v2 ``observablePlaceholders`` /
-    # ``noisePlaceholders``). The importer does not yet consume them (the deferred
-    # formula half, ADR-0023); the exporter sets ``noise_placeholders`` to declare the
-    # per-point ``_SD`` noise slot a ``noiseParameters`` override binds to (ADR-0025).
+    # ``noisePlaceholders``). The importer reads both to refuse a placeholder listed in the
+    # parameters table (#956), and ``noise_placeholders`` to recognize a declared noise
+    # placeholder (ADR-0037); it binds placeholders by their ``observableParameter${n}_`` /
+    # ``noiseParameter${n}_`` names (the deferred formula half, ADR-0023). The exporter sets
+    # ``noise_placeholders`` to declare the per-point ``_SD`` noise slot a ``noiseParameters``
+    # override binds to (ADR-0025).
     observable_placeholders: str | None = None
     noise_placeholders: str | None = None
 
@@ -456,8 +459,9 @@ def read_observable_table(path):
     named noiseFormula placeholder whose value the measurements' ``noiseParameters``
     column supplies -- a per-observable estimated sigma, ADR-0037). ``observableTransformation``
     is recorded too -- the v1 residual-scale column the scale-preserving converter re-injects
-    (issue #499). Other unknown extra columns (e.g. ``observableName``,
-    ``observablePlaceholders``) are tolerated and ignored.
+    (issue #499). ``observablePlaceholders`` is recorded for the parameters-table check, which
+    refuses a placeholder listed as a parameter (#956). Other unknown extra columns (e.g.
+    ``observableName``) are tolerated and ignored.
     """
     with open(path, newline='') as fh:
         reader = csv.DictReader(fh, delimiter='\t')
@@ -473,6 +477,7 @@ def _row_from_record(rec):
         observable_formula=_parse_str(rec.get('observableFormula')),
         noise_formula=_parse_str(rec.get('noiseFormula')),
         noise_distribution=_parse_str(rec.get('noiseDistribution')),
+        observable_placeholders=_parse_str(rec.get('observablePlaceholders')),
         noise_placeholders=_parse_str(rec.get('noisePlaceholders')),
         observable_transformation=_parse_str(rec.get('observableTransformation')),
     )

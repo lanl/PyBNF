@@ -4862,6 +4862,9 @@ class TestPlaceholderReductionImport:
         # A numeric per-row scale keeps the fixture self-contained (no extra declared parameters).
         prob = tmp_path / 'prob'
         shutil.copytree(SCALING_DIR, prob)
+        # No table names 'scaling' once the scale is numeric, so PEtab no longer allows its
+        # parameters-table row (#956; libpetab's lint calls it extraneous too): drop it.
+        _drop_parameter_rows(prob / 'parameters.tsv', 'scaling')
         (prob / 'measurements.tsv').write_text(
             'observableId\texperimentId\ttime\tmeasurement\tobservableParameters\tnoiseParameters\n'
             'obs_sx\tepo\t0\t-20\t2\t\n'
@@ -4891,6 +4894,12 @@ class TestPlaceholderReductionImport:
 # PerMeasurementFormulaSigma. Import-only: oracled by import correctness + a simulator-free score
 # against a hand-derived NLL where the per-row sigma differs (a broadcast bug is caught).
 # ---------------------------------------------------------------------------
+
+def _drop_parameter_rows(path, *ids):
+    """Remove the rows of the parameters table at ``path`` whose parameterId is in ``ids``."""
+    lines = path.read_text().splitlines(keepends=True)
+    path.write_text(''.join(ln for ln in lines if ln.split('\t', 1)[0] not in ids))
+
 
 class TestRowVaryingNoiseImport:
 
@@ -4975,6 +4984,9 @@ class TestRowVaryingNoiseImport:
         # across rows is a per-row source-kind change -> still the deferred frontier (ADR-0045).
         prob = tmp_path / 'prob'
         shutil.copytree(ROWSIGMA_DIR, prob)
+        # This table no longer names sd_hi, so PEtab no longer allows its parameters-table row
+        # (#956; libpetab's lint calls it extraneous too): drop it.
+        _drop_parameter_rows(prob / 'parameters.tsv', 'sd_hi')
         (prob / 'measurements.tsv').write_text(
             'observableId\texperimentId\ttime\tmeasurement\tobservableParameters\tnoiseParameters\n'
             'obs_x\tepo\t0\t-10\t\t\n'

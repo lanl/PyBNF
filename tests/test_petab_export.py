@@ -116,6 +116,18 @@ def _petab_validation_errors(problem_yaml):
     return errors
 
 
+def _parameters_libpetab_leaves_out(exported):
+    """The parameters-table ids that libpetab-python's own set of allowed ids leaves out (#956):
+    an id the problem does not use, or a condition target. Its lint's default tasks do not all
+    report these, so the set is read directly."""
+    pytest.importorskip('petab.v2')
+    from petab.v2 import Problem
+    from petab.v2.lint import get_valid_parameters_for_parameter_table
+
+    problem = Problem.from_yaml(str(exported / 'problem.yaml'))
+    return {p.id for p in problem.parameters} - get_valid_parameters_for_parameter_table(problem)
+
+
 def _half_sse_by_hand(exported, estimates, model_values, predict):
     """Half the sum of squared residuals of an exported problem, evaluated by hand (#892/#895).
 
@@ -1753,6 +1765,91 @@ class TestExportDoseResponse:
                 ('cond_dr_2', 'kd', 'kd__REF')} <= conds
         _assert_petab_clean(out)
 
+    # -- #956: a scan over a fit parameter ---------------------------------------------------
+    # The dose conditions set the swept parameter, so a fit swept parameter is a condition target
+    # and joins M: the parameter table carries L__REF and every other simulation pins L = L__REF.
+    # Before #956 the export listed L as estimated AND as the target of every dose condition, a
+    # problem PEtab refuses. tc.exp is resp = L/kd (1 - exp(-kd t)) at L = 2, kd = 2, i.e.
+    # 1 - exp(-2 t); the doses are measured at kd = 2 (resp = L/2).
+    _TC_L2 = ('# time resp\n0\t0\n0.5\t0.632120558829\n1\t0.864664716763\n'
+              '2\t0.981684361111\n')
+    _FIT_L = 'uniform_var = L 0.1 10\n'
+
+    def test_a_scan_over_a_fit_parameter_beside_a_time_course_exports_its_surrogate(
+            self, tmp_path_factory):
+        src = self._src(tmp_path_factory, 'dr_fit_swept')
+        (src / 'tc.exp').write_text(self._TC_L2)
+        # tc is declared first: the fitter leaks a scan's setParameter into later experiments
+        # (#830).
+        (src / 'job.conf').write_text(
+            self._HEAD + 'experiment: tc, data: tc.exp\nexperiment: dr, data: dose.exp\n'
+            + self._PARAMS + self._FIT_L)
+        out = src / 'petab'
+        export_job(src / 'job.conf', out)
+        assert {r['parameterId'] for r in _tsv_rows(out / 'parameters.tsv')} == {'kd', 'L__REF'}
+        conds = [(c['conditionId'], c['targetId'], c['targetValue'])
+                 for c in _tsv_rows(out / 'conditions.tsv')]
+        # The time course runs at the estimate; each dose sets L and pins nothing else (M = {L}).
+        assert conds == [('cond_wildtype', 'L', 'L__REF'), ('cond_dr_0', 'L', '1'),
+                         ('cond_dr_1', 'L', '2'), ('cond_dr_2', 'L', '5')]
+        _assert_petab_clean(out)
+        assert _parameters_libpetab_leaves_out(out) == set()
+        # The oracle by hand: at L__REF = 2, kd = 2 every point fits (to the 12 digits of tc.exp:
+        # 4 residuals of at most 5e-13 give a half-SSE below 1e-24) ...
+        assert _half_sse_by_hand(out, {'L__REF': 2.0, 'kd': 2.0}, {'L': 1.0, 'kd': 5.0},
+                                 _dr_birth_death) == pytest.approx(0.0, abs=1e-20)
+        # ... and the time course informs L__REF: at L__REF = 4 it is twice the data.
+        assert _half_sse_by_hand(out, {'L__REF': 4.0, 'kd': 2.0}, {'L': 1.0, 'kd': 5.0},
+                                 _dr_birth_death) > 0.5
+
+    @pytest.mark.parametrize('lines, setters', [
+        # The scan is the only experiment: no simulation runs at the fitted L.
+        ('experiment: dr, data: dose.exp\n' + 'uniform_var = L 0.1 10\n',
+         "experiment 'dr' scans it"),
+        # A condition sets L to a number in the only other experiment.
+        ('condition: hi, perturbations: L = 3\nexperiment: tc, condition: hi, data: tc.exp\n'
+         'experiment: dr, data: dose.exp\nuniform_var = L 0.1 10\n',
+         "condition 'hi' sets it; experiment 'dr' scans it"),
+        # Every experiment applies a condition that sets kd to a number.
+        ('condition: lo, perturbations: kd = 1\ncondition: hi, perturbations: kd = 3\n'
+         'experiment: t1, condition: lo, data: tc.exp\n'
+         'experiment: t2, condition: hi, data: tc.exp\n',
+         "condition 'lo' sets it; condition 'hi' sets it"),
+        # A pre-equilibration sets L, then the scan sets it again: the estimate is never used.
+        ('condition: eq, perturbations: L = 3\n'
+         'experiment: scan, preequilibrate: eq, type: parameter_scan, data: dose.exp\n'
+         'uniform_var = L 0.1 10\n',
+         "experiment 'scan' scans it; condition 'eq' sets it"),
+    ], ids=['scan_only', 'scan_and_absolute_condition', 'absolute_conditions_only',
+            'preequilibration_then_scan'])
+    def test_a_fit_parameter_no_simulation_runs_at_is_refused(
+            self, tmp_path_factory, lines, setters):
+        src = self._src(tmp_path_factory, 'dr_unused_fit')
+        (src / 'tc.exp').write_text(self._TC_L2)
+        (src / 'job.conf').write_text(self._HEAD + lines + self._PARAMS)
+        with pytest.raises(PybnfError) as info:
+            export_job(src / 'job.conf', src / 'out')
+        message = str(info.value)
+        p = 'kd' if 'kd =' in lines else 'L'
+        assert f"Fit parameter(s) ['{p}'] cannot be exported" in message
+        assert f'({setters})' in message
+        assert f"'{p}__REF'" in message and f"Fix '{p}'" in message
+        assert not (src / 'out').exists() or not any((src / 'out').iterdir())
+
+    def test_an_absolute_condition_beside_a_wildtype_experiment_still_exports(
+            self, tmp_path_factory):
+        # The control: one experiment runs at the estimate, so kd__REF has a use.
+        src = self._src(tmp_path_factory, 'dr_abs_wt')
+        (src / 'tc.exp').write_text(self._TC_L2)
+        (src / 'job.conf').write_text(
+            self._HEAD + 'condition: hi, perturbations: kd = 3\n'
+            'experiment: wt, data: tc.exp\nexperiment: ko, condition: hi, data: tc.exp\n'
+            + self._PARAMS)
+        out = src / 'petab'
+        export_job(src / 'job.conf', out)
+        assert {r['parameterId'] for r in _tsv_rows(out / 'parameters.tsv')} == {'kd__REF'}
+        assert _parameters_libpetab_leaves_out(out) == set()
+
     def test_a_dose_response_on_a_second_model_is_re_pinned_and_keyed_by_dose(
             self, tmp_path_factory):
         # Multi-model sibling (ADR-0041): the condition perturbs kd on model a, and the
@@ -2710,6 +2807,33 @@ class TestExportPreequilibratedDoseResponse:
             'type: parameter_scan, data: dose.exp\n' + fit_lines + self._PARAMS)
         with pytest.raises(NotImplementedError, match=match):
             export_job(src / 'job.conf', src / 'out')
+
+    @pytest.mark.parametrize('fit', [True, False], ids=['swept_fit', 'swept_fixed'])
+    def test_the_wash_refusals_advice_exports_the_job(self, tmp_path_factory, fit):
+        # #956: with L fitted, removing L from the wash alone led to the next refusal (the wash
+        # re-pins a fitted swept parameter), so the advice must also say to fix L. Following
+        # the advice the message gives must give a job that exports.
+        src = self._src(tmp_path_factory, f'pdr_wash_advice_{fit}')
+        (src / 'tc.exp').write_text('# time resp\n0\t0\n1\t0.5\n')
+        fit_lines = ('condition: hi, perturbations: L * 2\nexperiment: tc, condition: hi, '
+                     'data: tc.exp\nuniform_var = L 0.1 10\n')
+
+        def write(wash, fitted):
+            (src / 'job.conf').write_text(
+                self._HEAD + 'condition: incubate, perturbations: "A()" = 100\n'
+                f'condition: wash, perturbations: {wash}\n'
+                'experiment: scan, preequilibrate: incubate, condition: wash, '
+                'type: parameter_scan, data: dose.exp\n'
+                + (fit_lines if fitted else '') + self._PARAMS)
+
+        write('"A()" = 0, L = 7', fit)
+        with pytest.raises(NotImplementedError) as refused:
+            export_job(src / 'job.conf', src / 'out')
+        says_fix = "and fix 'L' (do not fit it)" in str(refused.value)
+        assert says_fix == fit
+        write('"A()" = 0', False)
+        export_job(src / 'job.conf', src / 'ok')
+        assert _petab_validation_errors(src / 'ok' / 'problem.yaml') == []
 
     def test_carried_state_and_a_wash_only_fit_parameter_match_the_protocol(
             self, tmp_path_factory):

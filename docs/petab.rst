@@ -158,6 +158,26 @@ leads from ``out_dir`` back to it. Import into another directory. A row, fixed o
 for a BNGL parameter defined by other parameters is refused as well, since PEtab does not
 allow it in the table at all (:ref:`rule 4 <petab_bngl_rules>`).
 
+Every row, fixed or estimated, must name something PEtab allows in the parameters table: a
+parameter of a model of the problem, or a parameter the other tables introduce. That is a name
+in an ``observableFormula`` or ``noiseFormula`` that is not a model entity, a parameter id in
+the measurements table's ``observableParameters`` or ``noiseParameters``, or a name in a
+condition's ``targetValue``. The import refuses any other row, as libpetab-python does (its
+lint reports most as "Extraneous parameter(s) in parameter table"), and says what its id is: a
+species, an observable or another model entity; an SBML parameter that an assignment rule, a
+rate rule or an event assignment sets (an estimated row of one that a rule sets is allowed when
+another table names it, as libpetab-python allows it, but a fixed row of it is not; one that
+only event assignments set never is); a target of a condition, whose value the condition gives;
+a placeholder, whose value the measurements table gives; a mapping-table alias of a model
+entity, which PEtab does not allow; ``time``; or nothing in the problem, a typo such as ``V3``
+for ``v3``, in which case the error names the closest parameter. One error lists every such
+row. A formula is read as written: a name in it counts even where it cancels (``A + 0 *
+scale``), which libpetab-python reads after simplifying and leaves out. An override token in
+the measurements table names the parameter libpetab-python's parser reduces it to (``(sd)``,
+``+sd`` and ``sd + 0`` name ``sd``; ``2*sd`` and a number name none); without the ``petab``
+extra only a bare id, or one in parentheses, names a parameter, so a row named only through
+``+sd`` is then refused.
+
 The exporter never writes an ``estimate = false`` row. A parameter a PyBNF job does not fit
 stays in the exported model at the model file's value, which is exactly what PEtab uses for a
 parameter absent from the table. So re-exporting an imported job writes the edited model and
@@ -193,6 +213,30 @@ concern a job that otherwise looks perfectly exportable:
   sampling time. A PEtab measurement carries one exact ``time``, so the job is refused
   rather than silently exported as an exact-time fit.
 
+A fitted parameter that every experiment sets to a value of its own, by a condition that sets
+it to a number (``kr = 0``) or by a dose-response that scans it, is refused too (a
+``PybnfError`` naming the parameter and what sets it). No simulation runs at its fitted value,
+and PEtab allows in the parameters table only ids that the problem uses. (An observable or
+noise formula that names the parameter reads its fitted value in the fitter, but the model's
+value, which every condition sets, in the exported problem; give such a formula a fit parameter
+of its own.) Fix the parameter, or add an experiment that runs at the fitted value. Before,
+such a job exported a problem that libpetab-python refuses (an unused ``<p>__REF`` row, or a
+condition target in the parameters table), and PyBNF's import read it back to the same job. A
+dose-response over a fitted parameter beside such an experiment exports: the dose conditions
+set the parameter, and its estimate is written as ``<p>__REF``, which the other experiments'
+conditions set it to, and which a condition value that names the parameter (``A0 = kr``) names
+instead. The test is whether some exported condition names ``<p>__REF``, so two cases pass it
+although no simulation of the job runs at the fitted value: a parameter that only a
+pre-equilibration sets, which the export re-pins to ``<p>__REF`` for the measured phase while
+the fitter keeps the pre-equilibration's value (a known difference of the export), and, in a
+job of several models, a parameter whose only setter is a dose-response of the one model that
+has it, while another model's experiments are pinned to ``<p>__REF``. The import refuses the
+condition value ``A0 = kr__REF``, as before: read back as ``A0 = kr``, it would make ``kr``
+free also in a simulation that PEtab runs at the model's ``kr``, and telling the two problems
+apart needs the whole problem. So PyBNF does not re-import its own export of that shape.
+Before, the export wrote ``A0 = kr``, which libpetab-python refuses but PyBNF's import read
+back to the same job; that round trip is lost, in exchange for a valid PEtab problem.
+
 Job-wide settings and the model's own actions are checked too. ``noise_location = mean``
 on an ``lnnormal`` fit is refused like a ``location = mean`` field (on a linear Gaussian or
 Laplace the mean is the median, so either spelling exports), and a ``postprocess`` script is
@@ -225,8 +269,8 @@ id and the names it is written for. A job's names become these ids:
   function, and a measurement model's own name.
 
 The check also covers the ids the exporter adds: the base condition ``cond_wildtype``, the
-parameter ``<p>__REF`` for a fitted parameter that a condition sets, the noise and observable
-placeholders, and the ids that map a species condition onto the model.
+parameter ``<p>__REF`` for a fitted parameter that a condition or a dose-response sets, the
+noise and observable placeholders, and the ids that map a species condition onto the model.
 
 So an experiment that applies a condition and is named like its model file is refused, as is a
 model parameter named ``cond_<condition>``. Rename one of the two names. The export does not
