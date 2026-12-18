@@ -42,11 +42,16 @@ def test_project_metadata_declares_python_floor_and_bngsim_dependency():
     # from 0.17.0 on, so an install resolved from PyPI gets the answers they assert.
     # The gradient fit's own run-time gate still names 0.16.0, the oldest build that
     # code is right on.
+    # 0.20.0 is the floor since #1119: three tests assert what bngsim 0.20.0 does, and
+    # CI picked it up the day it was released. A RuleMonkey session takes a parameter
+    # between two simulate actions (lanl/bngsim#1482), every ODE model is compiled by
+    # default (lanl/bngsim#2167), and an infinite slope times a zero sensitivity reads 0
+    # (lanl/bngsim#1939).
     # (0.12.2/0.12.0 bought the carried-state parameter_scan/bifurcate sensitivities of
     # lanl/bngsim#81 and #111 for #532; 0.11.35 the steady-state
     # SteadyStateResult.output_sensitivities of lanl/bngsim#12 for #478; 0.11.34 the native
     # carried-state parameter_scan + named saved states of lanl/bngsim#11 for #474.)
-    assert 'bngsim>=0.17.0,<1' in project['dependencies']
+    assert 'bngsim>=0.20.0,<1' in project['dependencies']
 
 
 def _canonical_name(name):
@@ -469,7 +474,7 @@ def test_the_floor_check_reads_a_requirement_and_orders_versions():
 
     floors = _declared_floors()
     assert floors['petab'] == '0.9'                            # read out of pyproject, not typed
-    assert floors['bngsim'] == '0.17.0'                        # extras stripped
+    assert floors['bngsim'] == '0.20.0'                        # extras stripped
     assert 'h5py' not in floors                                # declared with no lower bound
 
 
