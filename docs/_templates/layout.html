@@ -2,12 +2,12 @@
 
 {% block extrahead %}
 {{super()}}
-<link rel="stylesheet" href="_static/custom.css" type="text/css" />
+<link rel="stylesheet" href="{{ pathto('_static/custom.css', 1) }}" type="text/css" />
 {% endblock %}
 
 {% block header %}
         <div class=headerimage>
-        <img src="{{ pathto('_static/pronghorn-logo.svg', 1) }}" height="120" alt="PyBNF">
+        <img src="{{ pathto('_static/wolf-logo.svg', 1) }}" height="120" alt="PyBNF">
         </div>
 {{super()}}
 {% endblock %}

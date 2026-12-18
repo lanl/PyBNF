@@ -97,7 +97,7 @@ html_theme = 'sphinxdoc'
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ['_static']
 
-# Browser-tab icon: the pronghorn favicon (rounded card, padded). SVG favicons
+# Browser-tab icon: the gray wolf favicon (rounded card, padded). SVG favicons
 # are served as-is by GitHub Pages and supported by all current browsers.
 html_favicon = '_static/favicon.svg'
 
