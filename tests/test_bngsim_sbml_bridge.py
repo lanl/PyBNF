@@ -805,6 +805,15 @@ def _count_codegen_preparations(monkeypatch):
     """
     import bngsim._codegen as _cg
 
+    from pybnf import _bngsim_caps
+
+    # PyBNF's capability probe ``sensitivity_follows_derived_overrides`` builds Simulators on
+    # a one-reaction model of its own, once per process, the first time a gradient action asks
+    # it. In a full run an earlier test has already settled it. Run alone, a test here counted
+    # the probe's two preparations as the actions' own: 3 where 1 is right (#1119). Settle it
+    # before counting.
+    _bngsim_caps.sensitivity_follows_derived_overrides()
+
     calls = {'n': 0, 'sens': 0}
     original = _cg.prepare_model_codegen
     original_source = _cg.prepare_model_codegen_source
@@ -898,11 +907,17 @@ def test_template_loaded_before_the_request_is_warmed_at_the_first_action(
     model.has_discrete_events                      # loads the template, request still inactive
     template, = bngsim_sbml_model._ENGINE_TEMPLATE_CACHE.values()
     assert not bngsim_sbml_model._template_is_warm(template)
-    assert calls['n'] == 0
+    # The scalar warm builds a plain Simulator on the template. From bngsim 0.20.0 that
+    # compiles every ODE model, not only those of 256 species or more (lanl/bngsim#2167), so
+    # it prepares a plain-RHS artifact (#1119). It must never prepare one for sensitivities.
+    assert calls['sens'] == 0
+    scalar = calls['n']
+    assert scalar <= 1
 
     _run_raf_gradient_actions(tmp_path, (8000., 8100., 8200.))
 
-    assert calls['n'] == 1
+    # The three gradient actions pay for one preparation between them, the sensitivity warm.
+    assert calls['n'] - scalar == 1
     assert calls['sens'] == 1
     assert bngsim_sbml_model._template_is_warm(template)
 

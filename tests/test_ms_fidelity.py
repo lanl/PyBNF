@@ -1057,7 +1057,7 @@ begin molecule types
   Rp()
 end molecule types
 begin seed species
-  L()  0
+  L()  k
   R()  1
 end seed species
 begin observables
@@ -1065,7 +1065,7 @@ begin observables
   Molecules Ltot L()
 end observables
 begin functions
-  act() = k * Ltot^0.5
+  act() = (Ltot - k)^0.5
 end functions
 begin reaction rules
   R() -> Rp()  act()
@@ -1078,9 +1078,12 @@ end model
 @pytest.mark.parametrize('fit', ['ms', 'gntr'])
 def test_a_fit_whose_sensitivities_fail_everywhere_ends_with_the_simulators_reason(
         tmp_path, monkeypatch, fit):
-    """``k L^0.5`` with ``L = 0``: the rate law is 0, but its derivative in L is infinite, so
-    the forward sensitivities cannot be computed at any parameter point. ``gntr`` ends with
-    the simulator's message. ``ms`` scores each failed segment as a failed point, and used to
+    """``(L - k)^0.5`` with ``L`` seeded at ``k``: the rate law is 0, but its derivatives in k
+    and in L are both infinite, and L's sensitivity to k is 1, so the forward sensitivities
+    cannot be computed at any parameter point. ``gntr`` ends with the simulator's message. (The model was
+    ``k L^0.5`` at ``L = 0`` until #1119. bngsim 0.20.0 reads an infinite slope times a zero
+    sensitivity as 0 (lanl/bngsim#1939), so its sensitivities in k are computed, and ``gntr``
+    fit it.) ``ms`` scores each failed segment as a failed point, and used to
     end with no fit, "Fitting complete" and an exit status of 0, the message dropped; it now
     ends as gntr does, naming the start and the simulator's reason."""
     H.require_bng2pl()
