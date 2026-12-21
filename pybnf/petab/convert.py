@@ -206,7 +206,11 @@ def petab1to2_preserve_scale(v1_yaml_path, out_dir):
     #    converted exactly keeps petab1to2's bytes.
     if v2_priors or log_estimated:
         v2_param_path = out_dir / v2_spec['parameter_files'][0]
-        v2_pdf = pd.read_csv(v2_param_path, sep='\t')
+        # As text, with only an empty cell read as missing: pandas' default reads a cell
+        # holding only ``NA`` (BNGL's usual name for Avogadro's number), ``null`` or
+        # ``None`` as missing, and the rewrite below then blanks that parameterId (#1121).
+        # Text also keeps every cell this function does not change as petab1to2 wrote it.
+        v2_pdf = pd.read_csv(v2_param_path, sep='\t', dtype=str, keep_default_na=False)
         changed = write_v2_priors(v2_pdf, v2_priors)
         if log_estimated:
             inject_log_uniform_priors(v2_pdf, log_estimated, set(v2_priors))
