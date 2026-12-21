@@ -1917,9 +1917,13 @@ class Algorithm(ABC):
                 best_pset, replicates=self._information_criteria_replicates(), client=client))
             self._emit_profiled_noise()
             self._emit_profiled_linear()
-            self._emit_inference_data()
         self._finalize_backup_pickle()
         self._teardown_sim_dir()
+        # Last, after the backup is marked finished: a failure to write inference_data.nc ends
+        # the run with an error (#1130), and by then everything else the run writes is
+        # written, so a later -r does not take the finished run for an interrupted one.
+        if len(self.trajectory) > 0:
+            self._emit_inference_data()
 
         logger.info("Fitting complete")
 
@@ -3090,33 +3094,39 @@ class Algorithm(ABC):
     def _emit_inference_data(self):
         """Write Results/inference_data.nc when ``output_inference_data`` is set (ADR-0055).
 
-        Opt-in, and a no-op on a non-Bayesian fit (only the samplers write
-        ``samples.txt``, the bridge's source). Builds the InferenceData from the
-        saved samples via :func:`pybnf.inference_data.from_pybnf`, passing the live
-        ``self.variables`` so log parameters land in sampling space without a config
-        reload. The ``arviz`` extra is optional and imported lazily by the bridge; a
-        missing extra (or any build/write failure) is logged, never fatal -- the run
-        has already completed and written every other artifact.
+        Builds the InferenceData from the saved samples via
+        :func:`pybnf.inference_data.from_pybnf`, passing the live ``self.variables`` so log
+        parameters land in sampling space without a config reload.
+
+        A run that sets the key but cannot write the file is refused when it starts
+        (:meth:`pybnf.config.Configuration.check_inference_data_output`, #1130): a job type that
+        is not a sampler, or an environment without arviz or the netCDF packages it needs. A
+        failure that still happens here ends the run with an error naming its cause, rather
+        than a line in the log: the user asked for the file. Every other result of the run is
+        written by then. The one silent return left is for a job type that is not a sampler,
+        which reaches here only in a run resumed with ``-r`` from before that refusal existed,
+        or in the refiner that follows a sampler, after the sampler wrote the file itself.
         """
         if not self.config.config.get('output_inference_data'):
             return
         from .samplers.base import BayesianAlgorithm
         if not isinstance(self, BayesianAlgorithm):
             return
+        out_path = str(Path(self.res_dir) / 'inference_data.nc')
         try:
             from ..inference_data import from_pybnf
             idata = from_pybnf(self.res_dir, variables=self.variables)
-            out_path = str(Path(self.res_dir) / 'inference_data.nc')
             idata.to_netcdf(out_path)
-            logger.info('Wrote ArviZ InferenceData %s' % out_path)
-        except ImportError:
-            logger.warning('output_inference_data is set but the optional arviz extra is not '
-                           'installed; skipping inference_data.nc. Install with: pip install pybnf[arviz]')
-            print1('Skipped inference_data.nc: the optional arviz extra is not installed '
-                   '(pip install pybnf[arviz]).')
-        except Exception:
-            logger.exception('Failed to write inference_data.nc')
-            print1('Could not write the ArviZ InferenceData artifact; see log.')
+        except Exception as error:
+            logger.exception('Failed to write %s' % out_path)
+            raise PybnfError(
+                f'Could not write {out_path}: {type(error).__name__}: {error}',
+                f"output_inference_data = 1 asked for {out_path}, but writing it failed: "
+                f"{type(error).__name__}: {error}. The run's other results, including its "
+                f"samples, are written.",
+                hint="Fix the cause above, then build the file from the samples with "
+                     "pybnf.inference_data.from_pybnf('%s')." % self.res_dir) from error
+        logger.info('Wrote ArviZ InferenceData %s' % out_path)
 
     def _best_fit_header(self, best_obj, best_name):
         """The comment block prefacing a best-fit BNGL, labelled by family (ADR-0048).

@@ -745,6 +745,61 @@ class Configuration:
             f"{'it' if len(named) == 1 else 'them'} and write no trajectory file.",
             hint=f"Remove {' and '.join(named)}, or run job_type = am.")
 
+    def check_inference_data_output(self, resumed=False):
+        """Refuse ``output_inference_data = 1`` where the run could not write the file (#1130).
+
+        ``Results/inference_data.nc`` is written at the end of a sampler run. Before #1130 a run
+        that could not write it went ahead, sampled, and ended without it, saying so only in one
+        line of output. Two cases are refused when a run starts instead:
+
+        * a job type that is not a Bayesian sampler, which never writes the file. The key is
+          global, so these job types accepted it and warned about nothing. Not refused for a run
+          resumed with ``-r``, for the reason :meth:`check_trajectory_output_job_type` gives.
+        * an environment that cannot write the file: arviz, or a package its netCDF write needs,
+          is missing or broken. Checked by writing a small file the same way the end of the run
+          writes its own (:func:`pybnf.inference_data.check_can_write`). A resumed run is checked
+          too, since its end would fail in the same way.
+
+        Called when a run starts, not when a configuration loads: ``from_pybnf`` loads a
+        finished run's configuration to read it back, and must not be refused for a key that
+        only affects what the run writes at its end.
+        """
+        if not self.config.get('output_inference_data'):
+            return
+        fit_type = self.config['fit_type']
+        entry = FIT_TYPE_REGISTRY.get(fit_type)
+        if entry is None or entry.family != 'sampler':
+            if resumed:
+                return
+            samplers = ' / '.join(sorted(c for c, e in FIT_TYPE_REGISTRY.items()
+                                         if e.family == 'sampler'))
+            raise PybnfError(
+                f"output_inference_data is written only by a Bayesian sampler, and this is "
+                f"job_type = {fit_type}",
+                f"output_inference_data = 1 writes Results/inference_data.nc from a sampler's "
+                f"posterior samples. Only the samplers ({samplers}) write it; job_type = "
+                f"{fit_type} would ignore the setting and write no file.",
+                hint=f"Remove output_inference_data, or run one of the samplers ({samplers}).")
+        from . import inference_data
+        try:
+            inference_data.check_can_write()
+        except Exception as error:
+            source = ('The run being resumed was started with' if resumed
+                      else 'This config file sets')
+            hints = ['Install the optional arviz extra, which includes the packages the file '
+                     'needs: pip install pybnf[arviz]']
+            if not resumed:
+                hints.append('Or remove output_inference_data. The samples are written to '
+                             'Results/ either way, and pybnf.inference_data.from_pybnf can '
+                             'build the file from them later.')
+            raise PybnfError(
+                'output_inference_data = 1, but this environment cannot write '
+                f'Results/inference_data.nc: {type(error).__name__}: {error}',
+                f"{source} 'output_inference_data = 1', which writes Results/inference_data.nc "
+                f"at the end of the run, but a test write of that file failed: "
+                f"{type(error).__name__}: {error}",
+                hint=hints) from error
+
     @staticmethod
     def _valid_config_keys(conf_dict):
         """The config keys the chosen fit_type legitimately reads (#401, ADR-0014).
@@ -4658,6 +4713,7 @@ class Configuration:
         (review 8 of #860 / #1013). One method, so a driver cannot call some and miss others.
         """
         self.check_trajectory_output_job_type()
+        self.check_inference_data_output()
         self.check_sampler_run_settings()
 
     def check_sampler_run_settings(self, resumed=False, max_iterations=None):

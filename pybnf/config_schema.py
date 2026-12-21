@@ -302,9 +302,10 @@ class GlobalConfig(PyBNFConfigModel):
     # Results/inference_data.nc -- an ArviZ InferenceData built from the saved
     # samples (pybnf.inference_data.from_pybnf, ADR-0055) -- so the posterior is
     # ready for the ArviZ/bayesplot/loo ecosystem with no extra user step. Needs
-    # the optional `arviz` extra (pip install pybnf[arviz]); a no-op (0) and on a
-    # non-sampler fit. Edition-agnostic (the bridge reads samples.txt, which any
-    # sampler writes).
+    # the optional `arviz` extra (pip install pybnf[arviz]). Refused when a run
+    # starts on a job type that is not a sampler, or where a test write of the
+    # file fails (Configuration.check_inference_data_output, #1130). 0 = off.
+    # Edition-agnostic (the bridge reads samples.txt, which any sampler writes).
     output_inference_data: int = 0
     simulation_dir: Optional[str] = None
     parallelize_models: int = 1

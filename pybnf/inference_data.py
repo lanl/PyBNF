@@ -43,6 +43,7 @@ extra is uncapped so installing the bridge never downgrades a user's arviz.
 import json
 import logging
 import re
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -72,6 +73,26 @@ def _require_arviz():
             "Install it with:  pip install pybnf[arviz]"
         ) from e
     return az
+
+
+def check_can_write():
+    """Raise if this environment cannot write ``Results/inference_data.nc`` (#1130).
+
+    The check a run with ``output_inference_data = 1`` makes before it starts, so that a
+    missing arviz, or a missing piece of the netCDF stack the file needs (``h5netcdf``,
+    ``h5py``), stops the run at once rather than after the sampling. It builds a two-draw
+    InferenceData with :func:`_build_idata` and writes it with ``to_netcdf`` into a temporary
+    directory, the two calls the end of a run makes, so it fails for the same reasons
+    whichever netCDF engine xarray picks, and with the same error.
+
+    :raises ImportError: arviz is not installed (the message names ``pip install pybnf[arviz]``).
+    :raises Exception: whatever ``to_netcdf`` raises where the file cannot be written.
+    """
+    az = _require_arviz()
+    draws = np.zeros((1, 2))
+    idata = _build_idata(az, {'probe': draws}, draws)
+    with tempfile.TemporaryDirectory() as directory:
+        idata.to_netcdf(str(Path(directory) / 'inference_data.nc'))
 
 
 def _discover_am_chain_files(results_dir):

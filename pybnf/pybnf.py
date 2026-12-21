@@ -267,7 +267,11 @@ def _load_resumed_algorithm(continue_file, cmdline_args):
     # add_iterations, because mh and pt restart their finished chains there, which records a
     # draw: a refusal after it came with samples.txt already changed (review 7). A backup made
     # during the refine holds the refiner, whose sampling is over, so it is not checked.
+    # A resumed run that asked for inference_data.nc is checked here too, so one that could not
+    # write it stops now rather than at its end (#1130). A refiner's sampling is over, and the
+    # sampler wrote the file when it finished, so it is not checked either.
     if not alg.refine:
+        config.check_inference_data_output(resumed=True)
         config.check_sampler_run_settings(
             resumed=True, max_iterations=alg.max_iterations + (cmdline_args.resume or 0))
     alg.add_iterations(cmdline_args.resume)
