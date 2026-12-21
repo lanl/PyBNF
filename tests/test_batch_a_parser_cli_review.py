@@ -259,6 +259,10 @@ def test_petab_write_conf_omits_max_iterations_only_for_hmc(tmp_path):
 
 @pytest.mark.petab
 def test_shipped_notebook_03_posterior_exploration_hmc_conf_passes_fresh_run(tmp_path, monkeypatch):
+    # The notebook's conf sets output_inference_data = 1, which a fresh run refuses where the
+    # file cannot be written (#1130), so the check passes only with the arviz extra installed.
+    for module in ('arviz', 'h5netcdf', 'h5py'):
+        pytest.importorskip(module)
     monkeypatch.chdir(tmp_path)
     nb_path = Path(__file__).resolve().parent.parent / 'examples' / 'notebooks' / '03_posterior_exploration.ipynb'
     nb_data = json.loads(nb_path.read_text())
