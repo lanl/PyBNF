@@ -16,8 +16,10 @@ benchmark problems in the fitting harness; here we pin the transforms that could
   out by hand from the v1 and v2 definitions and against libpetab's own v1 and v2 readings; the
   converter lets through every petab1to2 warning it does not repair.
 """
+import csv
 import math
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -961,6 +963,167 @@ class TestRestoreV1NoiseFormulas:
         odf = self._odf({'obs_V': '2.302585 * (sigma_V)'})
         with pytest.raises(PybnfError, match=r"obs_V.*'sigma_V'.*'2\.302585 \* \(sigma_V\)'"):
             restore_v1_noise_formulas(odf, {'obs_V': 'sigma_V'})
+
+
+class TestIdsPandasReadsAsMissing:
+    """A parameter named ``NA``, ``null`` or ``None`` keeps its name through the conversion
+    (#1121). pandas' default reader takes a cell holding only one of these as missing, and the
+    converter's rewrite of the v2 parameter table then wrote that ``parameterId`` as a blank.
+    ``NA`` is BNGL's usual name for Avogadro's number.
+
+    The petab releases PyBNF supports read ``NA`` as missing in the v1 table too, so the real
+    petab1to2 stops before the converter's own step is reached. The first test therefore has
+    petab1to2 write the name into the v2 table itself; the second runs the real conversion
+    once the installed petab reads such a name correctly (PEtab-dev/libpetab-python#671).
+    The expected tables are read with the stdlib ``csv`` module, which reads every cell as
+    text, so the check does not go through pandas."""
+
+    @staticmethod
+    def _cells(path):
+        with open(path, newline='') as fh:
+            return list(csv.reader(fh, delimiter='\t'))
+
+    @pytest.mark.parametrize('name', ['NA', 'null', 'None'])
+    def test_the_name_survives_the_parameter_table_rewrite(self, tmp_path, monkeypatch, name):
+        import petab.v2.petab1to2 as upstream
+        real = upstream.petab1to2
+        written = {}
+
+        def petab1to2_writing_the_name(v1_yaml, out_dir):
+            real(v1_yaml, out_dir)
+            table = Path(out_dir) / 'parameters.tsv'
+            table.write_text(table.read_text().replace('Avogadro\t', f'{name}\t'))
+            written['cells'] = self._cells(table)
+
+        monkeypatch.setattr(upstream, 'petab1to2', petab1to2_writing_the_name)
+        rows = [('Avogadro', 'lin', '1', '1e30', '6.022e23', 0),
+                ('k', 'log10', '1e-3', '1e3', 0.1, 1)]
+        yaml = _write_v1_parameters(tmp_path / 'v1', _PRIOR_COLUMNS[:6], rows)
+        v2_yaml = petab1to2_preserve_scale(yaml, tmp_path / 'v2')
+
+        before = written['cells']
+        after = self._cells(v2_yaml.parent / 'parameters.tsv')
+        assert [r[0] for r in after] == ['parameterId', name, 'k']
+        header = after[0]
+        # The fixed row is exactly as petab1to2 wrote it: no cell blanked or reformatted.
+        assert after[1] == before[1] + [''] * (len(header) - len(before[1]))
+        # The converter's one intended change: k's log10 scale becomes a log-uniform prior
+        # over the bounds petab1to2 wrote.
+        k = dict(zip(header, after[2]))
+        k_before = dict(zip(before[0], before[2]))
+        assert k['priorDistribution'] == 'log-uniform'
+        assert k['priorParameters'] == f"{k_before['lowerBound']};{k_before['upperBound']}"
+
+    def test_a_v1_problem_with_a_parameter_named_na_converts_and_loads(self, tmp_path):
+        import petab.v1 as petab_v1
+        from petab.v2 import Problem
+        rows = [('NA', 'lin', '1', '1e30', '6.022e23', 0), ('k', 'log10', '1e-3', '1e3', 0.1, 1)]
+        yaml = _write_v1_parameters(tmp_path / 'v1', _PRIOR_COLUMNS[:6], rows)
+        if petab_v1.get_parameter_df(str(tmp_path / 'v1' / 'parameters.tsv')).index[0] != 'NA':
+            pytest.skip('the installed petab reads a v1 parameter named NA as missing '
+                        '(PEtab-dev/libpetab-python#671 is not in this release)')
+        v2_yaml = petab1to2_preserve_scale(yaml, tmp_path / 'v2')
+        assert [r[0] for r in self._cells(v2_yaml.parent / 'parameters.tsv')][1:] == ['NA', 'k']
+        assert [p.id for p in Problem.from_yaml(v2_yaml).parameters] == ['NA', 'k']
+
+
+class TestParameterTableRereadAsText:
+    """Added by the independent review of #1121. The converter now reads the v2 parameter
+    table as text. These pin the two things that follow from that and that the tests above
+    do not reach: no number outside the prior columns is reformatted, and a row whose id
+    pandas would read as missing still receives its own prior."""
+
+    @staticmethod
+    def _cells(path):
+        with open(path, newline='') as fh:
+            return list(csv.reader(fh, delimiter='\t'))
+
+    def test_a_17_digit_number_and_a_blank_bound_survive_the_rewrite(self, tmp_path):
+        # Before #1121 the reread parsed every number with pandas' default float parser and
+        # wrote it back: 0.30000000000000004 came out as 0.3 and 1.0000000000000002e-3 as
+        # 0.001, each a different double, and `false` came out as `False`. The oracle is
+        # Python's own float() of the v1 text (correctly rounded), plus plain petab1to2's
+        # table for every cell the converter has no reason to change.
+        from petab.v2.petab1to2 import petab1to2
+        nominal, lower = '0.30000000000000004', '1.0000000000000002e-3'
+        assert float(nominal) != 0.3 and float(lower) != 1e-3   # the doubles do differ
+        rows = [('f', 'lin', '', '', nominal, 0), ('k', 'log10', lower, '1e3', 0.1, 1)]
+        yaml = _write_v1_parameters(tmp_path / 'v1', _PRIOR_COLUMNS[:6], rows)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            petab1to2(str(yaml), str(tmp_path / 'plain'))
+        ours = petab1to2_preserve_scale(yaml, tmp_path / 'v2')
+
+        plain = self._cells(tmp_path / 'plain' / 'parameters.tsv')
+        after = self._cells(ours.parent / 'parameters.tsv')
+        header = after[0]
+        table = {r[0]: dict(zip(header, r)) for r in after[1:]}
+        assert list(table) == ['f', 'k']
+        # Every cell outside k's two prior cells is petab1to2's own text.
+        for plain_row in plain[1:]:
+            for column, cell in zip(plain[0], plain_row):
+                if plain_row[0] == 'k' and column in ('priorDistribution', 'priorParameters'):
+                    continue
+                assert table[plain_row[0]][column] == cell, (plain_row[0], column)
+        # The values, against the v1 text.
+        assert float(table['f']['nominalValue']) == float(nominal)
+        assert float(table['k']['lowerBound']) == float(lower)
+        assert table['f']['lowerBound'] == '' and table['f']['upperBound'] == ''
+        assert table['f']['estimate'].lower() == 'false'
+        assert table['f']['priorDistribution'] == '' and table['f']['priorParameters'] == ''
+        # k's log-uniform prior is over exactly the bounds v1 states, not a rounded copy.
+        assert table['k']['priorDistribution'] == 'log-uniform'
+        assert [float(x) for x in table['k']['priorParameters'].split(';')] == [
+            float(lower), 1000.0]
+
+    @pytest.mark.parametrize('name', ['NA', 'null', 'None'])
+    @pytest.mark.parametrize('kind', ['bare log scale', 'declared prior'])
+    def test_a_row_with_such_a_name_receives_its_own_prior(self, tmp_path, monkeypatch,
+                                                           name, kind):
+        # The rows above that carry the name are fixed, so the converter never looks them
+        # up. Here the named row is the one a prior is written to: a bare log10 scale gets a
+        # log-uniform prior over its bounds, and a log10 parameterScaleNormal(23; 1) becomes
+        # log-normal with both numbers times ln 10. With the name read as missing, the first
+        # was skipped without a word and the second was refused as a missing row.
+        #
+        # The supported petab releases cannot read such a name from v1, so both of petab's
+        # readings are given the name here: petab1to2 writes it into the v2 table and the
+        # v1 table is returned with it. Under a petab that reads the name, this is what the
+        # real calls return.
+        import petab.v1 as petab_v1
+        import petab.v2.petab1to2 as upstream
+        real_convert, real_read = upstream.petab1to2, petab_v1.get_parameter_df
+
+        def petab1to2_writing_the_name(v1_yaml, out_dir):
+            real_convert(v1_yaml, out_dir)
+            table = Path(out_dir) / 'parameters.tsv'
+            table.write_text(table.read_text().replace('Avogadro\t', f'{name}\t'))
+
+        def v1_table_with_the_name(*args, **kwargs):
+            return real_read(*args, **kwargs).rename(index={'Avogadro': name})
+
+        monkeypatch.setattr(upstream, 'petab1to2', petab1to2_writing_the_name)
+        monkeypatch.setattr(petab_v1, 'get_parameter_df', v1_table_with_the_name)
+        prior = ('', '') if kind == 'bare log scale' else ('parameterScaleNormal', '23;1')
+        rows = [('Avogadro', 'log10', '1e20', '1e30', '6.022e23', 1) + prior,
+                ('k', 'lin', '0', '5', 1, 1, '', '')]
+        yaml = _write_v1_parameters(tmp_path / 'v1', _PRIOR_COLUMNS, rows)
+        v2_yaml = petab1to2_preserve_scale(yaml, tmp_path / 'v2')
+
+        after = self._cells(v2_yaml.parent / 'parameters.tsv')
+        assert [r[0] for r in after] == ['parameterId', name, 'k']
+        named = dict(zip(after[0], after[1]))
+        numbers = [float(x) for x in named['priorParameters'].split(';')]
+        if kind == 'bare log scale':
+            assert named['priorDistribution'] == 'log-uniform'
+            assert numbers == [1e20, 1e30]
+        else:
+            assert named['priorDistribution'] == 'log-normal'
+            assert numbers == pytest.approx([23 * math.log(10.0), math.log(10.0)], rel=1e-14)
+        assert float(named['lowerBound']) == 1e20 and float(named['upperBound']) == 1e30
+        assert float(named['nominalValue']) == 6.022e23
+        # The imported problem searches the named parameter, on a log scale.
+        assert set(_imported(v2_yaml)) == {name, 'k'}
 
 
 class TestHelpers:
