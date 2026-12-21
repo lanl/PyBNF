@@ -60,6 +60,8 @@ from pybnf.petab import export as export_module
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
 
+from ._libsbml_ids import skip_if_libsbml_misses_l3v2_prefixed_ids
+
 bngl_reader = import_module('pybnf.petab._bngl')
 sbml_reader = import_module('pybnf.petab._sbml')
 
@@ -546,8 +548,18 @@ SBML_DISAGREEMENTS = {
     for _l, _v in ((2, 1), (3, 1))}
 
 
+# The documents whose comparison has no oracle on a libsbml older than 5.22.0 (#1126).
+_SKIPS_ON_AN_OLD_LIBSBML = {
+    name: skip_if_libsbml_misses_l3v2_prefixed_ids
+    for name in ('level 3 version 2, a prefixed id',
+                 'level 3 version 2, a prefix bound to the default namespace',
+                 'level 3 version 2, prefixed ids the search leaves out')}
+assert set(_SKIPS_ON_AN_OLD_LIBSBML) <= set(SBML_DOCUMENTS)
+
+
 @pytest.mark.parametrize('text', [
-    pytest.param(text, id=name) for name, text in SBML_DOCUMENTS.items()]
+    pytest.param(text, id=name, marks=_SKIPS_ON_AN_OLD_LIBSBML.get(name, ()))
+    for name, text in SBML_DOCUMENTS.items()]
     + [pytest.param(text, id=name) for name, text in SBML_DISAGREEMENTS.items()])
 def test_sbml_ids_with_a_prefix_or_on_a_message_are_the_ids_libsbml_finds(text):
     assert set(sbml_reader.entity_ids(text)) == _ids_libsbml_finds(text)
