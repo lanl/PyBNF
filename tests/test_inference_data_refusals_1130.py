@@ -4,7 +4,8 @@ Before #1130 a run that set the key but could not write ``Results/inference_data
 ahead and ended without it: a missing arviz was one line of output, any other failure to write
 it went only to the log, and a job type that is not a sampler ignored the key without a word.
 Now a run refuses the key when it starts if its job type does not write the file or a test
-write fails, and a write that still fails at the end of a run ends it with an error.
+write fails. The file is written by the driver once the sampling ends and has draws, before any
+refine, and a write that still fails then ends the run with an error.
 
 The oracles are independent of the new check: which job types write the file is read from the
 class the run-end writer accepts (``BayesianAlgorithm``), and a written file is compared with
@@ -148,7 +149,7 @@ def test_check_fresh_run_makes_the_check(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------------------------
-# At the end of a run
+# When the sampling ends
 # ---------------------------------------------------------------------------------------------
 
 def _am(tmp_path, monkeypatch, **overrides):
@@ -163,23 +164,66 @@ def _am(tmp_path, monkeypatch, **overrides):
     return Adaptive_MCMC(conf)
 
 
-def test_a_failed_write_at_the_end_of_a_run_ends_it_after_everything_else_is_written(
-        tmp_path, monkeypatch):
+def _write(alg):
+    """What pybnf.main and the notebook driver do once the fit has draws."""
+    from pybnf.pybnf import _write_inference_data
+    _write_inference_data(alg.config, alg)
+
+
+def test_the_fit_itself_leaves_the_file_to_the_driver(tmp_path, monkeypatch):
+    # run() must not write it: a run with no draw has to end with that error (#921), and a
+    # failed write has to be recorded against the phases it stops, which run() cannot see.
+    def must_not_be_called(*args, **kwargs):
+        raise AssertionError('run() tried to write inference_data.nc')
+    monkeypatch.setattr(inference_data, 'from_pybnf', must_not_be_called)
+    alg = _am(tmp_path, monkeypatch)
+    H.drive(alg)
+    assert not (tmp_path / 'out' / 'Results' / 'inference_data.nc').exists()
+
+
+def test_a_failed_write_names_its_cause_and_how_to_build_the_file(tmp_path, monkeypatch):
     def broken(*args, **kwargs):
-        raise OSError(28, 'No space left on device')
+        raise ValueError('The draws could not be read.')      # a cause ending in a period
     monkeypatch.setattr(inference_data, 'from_pybnf', broken)
-    alg = _am(tmp_path, monkeypatch, backup_every=5)
+    alg = _am(tmp_path, monkeypatch)
+    H.drive(alg)
     with pytest.raises(printing.PybnfError) as info:
-        H.drive(alg)
+        _write(alg)
     message = info.value.message
-    assert 'No space left on device' in message and 'inference_data.nc' in message
-    assert 'from_pybnf' in message
-    out = tmp_path / 'out'
-    # The rest of the run was written first, and the backup marked finished, so a later -r
-    # does not take this finished run for an interrupted one.
-    assert (out / 'alg_finished.bp').exists() and not (out / 'alg_backup.bp').exists()
-    assert list((out / 'Results').glob('*credible*'))
-    assert not (out / 'Results' / 'inference_data.nc').exists()
+    assert 'ValueError: The draws could not be read. The sampler' in message
+    assert '..' not in message
+    assert 'a refine or bootstrap the run asked for has not run' in message
+    # The hint is a line that builds the file, not just the object.
+    results = str(tmp_path / 'out' / 'Results')
+    assert ("from_pybnf(%r).to_netcdf(%r)" % (results, results + '/inference_data.nc')
+            in message)
+    assert not (tmp_path / 'out' / 'Results' / 'inference_data.nc').exists()
+
+
+def test_a_write_that_fails_part_way_leaves_no_file_behind(tmp_path, monkeypatch):
+    # A partial netCDF file can read back as a smaller posterior, so none may be left.
+    class HalfWritten:
+        def to_netcdf(self, path):
+            with open(path, 'wb') as f:
+                f.write(b'\x89HDF\r\n\x1a\n')
+            raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(inference_data, 'from_pybnf', lambda *args, **kwargs: HalfWritten())
+    alg = _am(tmp_path, monkeypatch)
+    H.drive(alg)
+    with pytest.raises(printing.PybnfError) as info:
+        _write(alg)
+    assert 'No space left on device' in info.value.message
+    assert not list((tmp_path / 'out' / 'Results').glob('inference_data*'))
+
+
+def test_a_run_that_does_not_ask_for_the_file_does_not_write_it(tmp_path, monkeypatch):
+    def must_not_be_called(*args, **kwargs):
+        raise AssertionError('wrote inference_data.nc without output_inference_data')
+    monkeypatch.setattr(inference_data, 'from_pybnf', must_not_be_called)
+    alg = _am(tmp_path, monkeypatch, output_inference_data=0)
+    H.drive(alg)
+    _write(alg)
+    assert not (tmp_path / 'out' / 'Results' / 'inference_data.nc').exists()
 
 
 @_needs_writer
@@ -188,6 +232,7 @@ def test_a_run_that_can_write_the_file_writes_the_draws_it_recorded(tmp_path, mo
     alg = _am(tmp_path, monkeypatch)
     alg.config.check_fresh_run()
     H.drive(alg)
+    _write(alg)
     results = tmp_path / 'out' / 'Results'
     idata = az.from_netcdf(str(results / 'inference_data.nc'))
     # am records its draws per chain in A_MCMC/Runs/params_<chain>.txt; read them with numpy.
@@ -201,6 +246,7 @@ def test_a_run_that_can_write_the_file_writes_the_draws_it_recorded(tmp_path, mo
         for name in ('p1', 'p2'):
             column = rows[:, names.index(name)]
             np.testing.assert_array_equal(idata.posterior[name].values[chain], column)
+    assert not list(results.glob('inference_data.nc.*'))     # no temporary file left
 
 
 def test_a_resumed_sampler_run_that_cannot_write_the_file_stops_before_it_continues(

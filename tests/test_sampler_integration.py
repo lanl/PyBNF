@@ -140,6 +140,8 @@ def test_output_inference_data_with_non_likelihood_records_no_sidecar(tmp_path):
     alg = SAMPLERS['am'](conf)
     assert alg._record_loglik is False  # direct_pass is not a per-point likelihood
     H.drive(alg)
+    from pybnf.pybnf import _write_inference_data
+    _write_inference_data(conf, alg)     # what main() does once the fit has draws (#1130)
     results = os.path.join(conf.config['output_dir'], 'Results')
     assert not os.path.exists(os.path.join(results, 'log_likelihood.txt'))
     assert os.path.isfile(os.path.join(results, 'inference_data.nc'))

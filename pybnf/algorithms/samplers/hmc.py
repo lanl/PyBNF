@@ -312,7 +312,7 @@ class HMCSampler(BayesianAlgorithm):
         else:
             print2('HMC saw no divergent transitions.')
         self.update_histograms('_final')
-        self._emit_inference_data()
+        # Results/inference_data.nc is written by the driver, as for every sampler (#1130).
         print0('HMC sampling complete: %i chains x %i draws written to %s'
                % (self.num_parallel, self.num_samples, self.samples_file))
 

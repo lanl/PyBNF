@@ -791,7 +791,10 @@ class Configuration:
             if not resumed:
                 hints.append('Or remove output_inference_data. The samples are written to '
                              'Results/ either way, and pybnf.inference_data.from_pybnf can '
-                             'build the file from them later.')
+                             'build the InferenceData from them later on a machine with arviz, '
+                             'but without the log_likelihood group that az.loo and az.waic '
+                             'need: a run records the per-point log-likelihoods only when '
+                             'output_inference_data = 1.')
             raise PybnfError(
                 'output_inference_data = 1, but this environment cannot write '
                 f'Results/inference_data.nc: {type(error).__name__}: {error}',

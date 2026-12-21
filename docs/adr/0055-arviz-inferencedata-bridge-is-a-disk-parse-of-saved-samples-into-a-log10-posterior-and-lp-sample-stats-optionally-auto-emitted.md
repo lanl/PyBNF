@@ -46,8 +46,9 @@ a ~5-line addition in `run()`'s tail plus one schema key, not a second implement
 
 **(Amended by issue #1130: the auto-emit was first a no-op, with a log note, when arviz was
 missing or the write failed, and on a job type that is not a sampler. A run now refuses the key
-when it starts if its job type is not a sampler or a test write of the file fails, and a failure
-that still happens at the end of the run ends it with an error naming the cause.)**
+when it starts if its job type is not a sampler or a test write of the file fails. The file is
+written by the driver once the sampling ends and is recorded, before any refine, rather than by
+the tail of `run()`; a failure then ends the run with an error naming the cause.)**
 
 ### 2. Source — one disk parse of `samples.txt`, for **both** surfaces (not in-memory chains)
 
