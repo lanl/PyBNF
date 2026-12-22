@@ -8,7 +8,7 @@ its own, so this module does not import the ``core`` seam.
 """
 
 
-from ..base import Algorithm
+from ..base import Algorithm, _name_list
 from ...config_schema import PyBNFConfigModel
 from ...printing import print1, print2, PybnfError
 from ... import diagnostics
@@ -657,6 +657,15 @@ class BayesianAlgorithm(Algorithm):
         files = [self.samples_file, getattr(self, 'constraint_samples_file', None),
                  getattr(self, 'log_likelihood_file', None), str(results / 'diagnostics.txt')]
         return super()._appended_files() + [str(f) for f in files if f]
+
+    def _checkpoint_note(self):
+        iterations = sorted(set(vars(self).get('iteration') or []))
+        if not iterations:
+            return ''
+        if len(iterations) == 1:
+            return '. At that checkpoint every chain was on iteration %d' % iterations[0]
+        return ('. At that checkpoint the chains were on iterations %s'
+                % _name_list(str(i) for i in iterations))
 
     def sample_pset(self, pset, ln_prob, chain_index=None):
         """

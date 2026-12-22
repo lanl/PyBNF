@@ -97,7 +97,7 @@ def test_a_file_gone_since_the_checkpoint_is_refused(tmp_path, monkeypatch):
     os.remove(alg.samples_file)
     with pytest.raises(printing.PybnfError) as info:
         alg.rewind_appended_files()
-    assert 'samples.txt is gone' in info.value.message
+    assert 'samples.txt is missing' in info.value.message
 
 
 def test_a_file_made_after_the_checkpoint_is_removed(tmp_path, monkeypatch):
@@ -115,6 +115,11 @@ def test_a_backup_without_the_lengths_is_refused_when_its_files_hold_rows(tmp_pa
     with pytest.raises(printing.PybnfError) as info:
         alg.rewind_appended_files()
     assert 'older PyBNF' in info.value.message and 'samples.txt' in info.value.message
+    # The rows to remove by hand are those after the checkpoint, so it is located.
+    iterations = sorted(set(alg.iteration))
+    assert len(iterations) > 1
+    assert ('the chains were on iterations %s and %d.' % (', '.join(map(str, iterations[:-1])),
+                                                          iterations[-1])) in info.value.message
 
 
 def test_a_backup_without_the_lengths_resumes_when_no_file_has_a_row(tmp_path, monkeypatch):
@@ -163,3 +168,58 @@ def test_a_refused_resume_leaves_the_files_as_they_were(tmp_path, monkeypatch, c
     code = _run(monkeypatch, tmp_path, _conf('mh', 100), '-r', '10', overwrite=False)
     assert code == 1 and 'burn_in' in capsys.readouterr().out
     assert {p: os.path.getsize(p) for p in sizes} == sizes
+
+
+def test_the_checks_at_load_change_nothing(tmp_path, monkeypatch):
+    """check_appended_files refuses what the rewind would; it cuts nothing itself."""
+    alg, _ = _finished(tmp_path, monkeypatch)
+    before = Path(alg.samples_file).read_bytes()
+    alg.check_appended_files()
+    assert Path(alg.samples_file).read_bytes() == before
+    alg.rewind_appended_files()
+    assert len(Path(alg.samples_file).read_bytes()) < len(before)
+
+
+# An optimizer's bootstrap (#933, found in review) ---------------------------------------------
+
+_LINE = [(0, 1), (1, 3), (2, 5), (3, 7)]
+
+
+def _bootstrap_conf(folder):
+    data = folder / 'line.exp'
+    data.write_text('# x\ty\n' + ''.join('%d\t%d\n' % row for row in _LINE))
+    return ['edition = 2', 'objective = expression', 'expression = 0.5*(y - (m*x + b))^2',
+            'data = %s' % data, 'job_type = de', 'uniform_var = m -5 5', 'uniform_var = b -5 5',
+            'population_size = 5', 'max_iterations = 3', 'bootstrap = 3', 'backup_every = 1',
+            'output_dir = out', 'random_seed = 1', 'verbosity = 0']
+
+
+def _bootstrap_rows(folder):
+    return (folder / 'out' / 'Results' / 'bootstrapped_parameter_sets.txt').read_text().splitlines()
+
+
+def test_a_bootstrap_resumed_between_replicates_writes_each_replicate_once(tmp_path, monkeypatch):
+    """Stopped at replicate 1's first result, before replicate 1 has made a checkpoint, the
+    run's backup is replicate 0's last one, made before replicate 0's row was written. The
+    resumed run finishes replicate 0 again and writes its row: before the fix, a second time,
+    with a second header. The oracle is an uninterrupted run with the same seed."""
+    from pybnf.algorithms import base
+    straight, resumed = tmp_path / 'straight', tmp_path / 'resumed'
+    straight.mkdir()
+    assert _run(monkeypatch, straight, _bootstrap_conf(straight)) == 0
+    expected = _bootstrap_rows(straight)
+    assert [row.split()[0] for row in expected[1:]] == ['bootstrap_run_%d' % i for i in range(3)]
+
+    record = base.Algorithm._record_result_and_decide
+
+    def interrupted(self, res):
+        if self.bootstrap_number == 1:
+            raise KeyboardInterrupt
+        return record(self, res)
+    resumed.mkdir()
+    with monkeypatch.context() as m:
+        m.setattr(base.Algorithm, '_record_result_and_decide', interrupted)
+        assert _run(m, resumed, _bootstrap_conf(resumed)) == 1
+    assert [row.split()[0] for row in _bootstrap_rows(resumed)[1:]] == ['bootstrap_run_0']
+    assert _run(monkeypatch, resumed, _bootstrap_conf(resumed), '-r', '0', overwrite=False) == 0
+    assert _bootstrap_rows(resumed) == expected
