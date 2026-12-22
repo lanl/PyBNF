@@ -914,6 +914,21 @@ class Adaptive_MCMC(BayesianAlgorithm):
 
         return self.output
 
+    def _appended_files(self):
+        """Also every file in A_MCMC/Runs: the per-chain scores, parameters and trajectories,
+        which get rows as a chain advances, and the combined files made from them when the run
+        ends, which a resumed run makes again (#933)."""
+        runs_dir = Path(self.config.config['output_dir']) / 'Results' / 'A_MCMC' / 'Runs'
+        return super()._appended_files() + sorted(str(p) for p in runs_dir.glob('*')
+                                                  if p.is_file())
+
+    def _holds_data(self, path):
+        """A params_<chain>.txt opens with a line of parameter names, not marked by ``#``."""
+        if not Path(path).name.startswith('params_'):
+            return super()._holds_data(path)
+        with open(path) as f:
+            return any(line.strip() for line in list(f)[1:])
+
     def write_out_scores(self, idx):
         # Write out the scores. Need more practical method
         self.write_out_score = self.scores[idx]

@@ -650,6 +650,14 @@ class BayesianAlgorithm(Algorithm):
             self._loglik_ids = ids
         self.current_pointwise_loglik[chain_index] = values
 
+    def _appended_files(self):
+        """samples.txt and the files kept row by row beside it, and the diagnostics table: each
+        gets rows as the chains advance, and is cut back to the checkpoint on resume (#933)."""
+        results = Path(self.config.config['output_dir']) / 'Results'
+        files = [self.samples_file, getattr(self, 'constraint_samples_file', None),
+                 getattr(self, 'log_likelihood_file', None), str(results / 'diagnostics.txt')]
+        return super()._appended_files() + [str(f) for f in files if f]
+
     def sample_pset(self, pset, ln_prob, chain_index=None):
         """
         Adds this pset to the set of sampled psets for the final distribution.

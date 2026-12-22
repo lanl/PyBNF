@@ -274,6 +274,10 @@ def _load_resumed_algorithm(continue_file, cmdline_args):
         config.check_inference_data_output(resumed=True)
         config.check_sampler_run_settings(
             resumed=True, max_iterations=alg.max_iterations + (cmdline_args.resume or 0))
+        # The run continues from its last checkpoint, so what it appended after that is cut
+        # off, or it would be written twice (#933). After the refusals above, which leave the
+        # files as they are, and before add_iterations, which can record a draw.
+        alg.rewind_appended_files()
     alg.add_iterations(cmdline_args.resume)
     alg.prepare_resume()
     if isinstance(alg, algs.SimplexAlgorithm):
