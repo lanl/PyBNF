@@ -229,26 +229,24 @@ _MIN_OBJECTIVE = ['max_iterations = 40', 'burn_in = 20', 'sample_every = 1',
     ('am', ['population_size = 3', 'adaptive = 6'])], ids=['mh', 'pt', 'dream', 'p_dream', 'am'])
 def test_a_min_objective_stop_before_the_first_draw_is_not_a_success(tmp_path, monkeypatch,
                                                                      capsys, job_type, extra):
-    """The objective of the unit Gaussian is 0.5 * |x|^2 <= 100 in the box [-10, 10]^2, and a
-    first point scoring below 50 is all but certain (seed fixed), so min_objective = 50 stops
-    the run at its first result, 20 iterations before a draw could be recorded. The run must
-    not report success over an empty samples.txt (unmodified main does)."""
+    """Since #1072, ``min_objective`` is refused for every sampler at start before any simulation
+    runs or ``samples.txt`` is created; the run exits 1 and never reports ``Fitting complete``."""
     _write(tmp_path, _HEAD + ['job_type = %s' % job_type] + _MIN_OBJECTIVE + extra)
     capsys.readouterr()
     code = _main(monkeypatch, tmp_path, overwrite=True)
     said = capsys.readouterr().out
-    assert _sample_rows(tmp_path) == []                               # the premise
+    assert not (tmp_path / 'out' / 'Results' / 'samples.txt').exists()
     assert code == 1 and 'Fitting complete' not in said
 
 
-# Author edit (review round 5): xfail removed with the fix.
+# Author edit (review round 5): xfail removed with the fix; updated for #1072 start-time refusal.
 def test_the_no_draw_error_names_min_objective_when_that_stopped_the_run(tmp_path, monkeypatch,
                                                                         capsys):
     _write(tmp_path, _HEAD + ['job_type = dream', 'population_size = 4'] + _MIN_OBJECTIVE)
     capsys.readouterr()
     assert _main(monkeypatch, tmp_path, overwrite=True) == 1
     said = capsys.readouterr().out
-    assert _sample_rows(tmp_path) == []
+    assert not (tmp_path / 'out' / 'Results' / 'samples.txt').exists()
     error = said[said.index('Error:'):]
     assert 'min_objective' in error, error
 

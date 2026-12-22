@@ -264,6 +264,9 @@ class Configuration:
         # there (the edition int is already parse-coerced; full validation is later in
         # _check_edition).
         self._user_objfunc = 'objfunc' in d
+        # Raw presence: the schema defaults min_objective to -inf, so raw presence lets
+        # check_sampler_run_settings refuse even an explicit 'min_objective = -inf' (#1072).
+        self._user_min_objective = 'min_objective' in d
         # Raw presence: main() later writes a drawn seed into config['random_seed'].
         self.random_seed_given = 'random_seed' in d
         # Raw presence for hmc's unread-max_iterations check (#1077).
@@ -369,6 +372,11 @@ class Configuration:
         logger.debug('Loaded observable overrides')
         self.obj = self._load_obj_func()
         logger.debug('Loaded objective function')
+        # Refuse bootstrap with expression/callable objectives (#1015), whose data are never
+        # resampled by exp_data weights, and validate per-observable noise_model / cumulative
+        # names against the loaded data columns (#818).
+        self._check_bootstrap_models()
+        self._check_per_observable_names()
         self.variables = self._load_variables()
         # New-era measurement-model observation layer (ADR-0036). Runs after the objective
         # (which it attaches to) and the variables (whose free-parameter names it excludes
@@ -387,6 +395,9 @@ class Configuration:
         # namespace it shares) and before the orphan check; a no-op when none is declared.
         self._load_prediction_noise()
         logger.debug('Loaded prediction-dependent noise')
+        # Cross-check measurement_params sidecars against noise and measurement-model placeholders
+        # in both directions (#958) before scoring or orphan checks.
+        self._check_measurement_params()
         if self.config['fit_type'] != 'check':
             self._check_variable_correspondence()
         logger.debug('Loaded variables')
@@ -3691,6 +3702,33 @@ class Configuration:
             # config via its from_config classmethod -- no per-objfunc recipe.
             obj = entry.cls.from_config(self.config)
 
+        # Per-observable ``noise_model <obs> = ...`` lines are only read by LikelihoodObjective
+        # subclasses (#825). Legacy non-likelihood objfuncs (sos, sod, norm_sos, ave_norm_sos,
+        # kl, direct_pass) and modern non-likelihood objectives (score, expression, callable,
+        # analytical targets) would silently ignore them.
+        if has_per_obs_noise and not isinstance(obj, objective.LikelihoodObjective):
+            obs_names = sorted(k[1] for k in self.config
+                               if isinstance(k, tuple) and k[0] == 'noise_model'
+                               and k[1] is not None)
+            raise UnknownObjectiveFunctionError(
+                'per-observable noise_model overrides require a likelihood objective',
+                f"Per-observable 'noise_model <obs> = ...' override(s) ({', '.join(obs_names)}) "
+                f"are only supported for a likelihood (per-point noise-model) objective, not "
+                f"'{type(obj).__name__}'. Use a likelihood objective (edition = 2 with "
+                f"'objective = ...' or 'noise_model = ...', or legacy chi_sq / lognormal / "
+                f"laplace / neg_bin), or remove the per-observable noise_model line(s).")
+
+        # Column-joint objectives (kl, wasserstein) evaluate whole columns and ignore per-point
+        # exp_data.weights, so every bootstrap replicate would refit the unresampled data (#822).
+        if (self.config.get('bootstrap') or 0) > 0 and isinstance(obj, objective.ColumnSummationObjective):
+            raise PybnfError(
+                'bootstrap is not supported for a column-joint objective',
+                f"bootstrap = {self.config['bootstrap']} resamples experimental data by assigning "
+                f"per-point weights, which the column-joint objective '{type(obj).__name__}' "
+                f"(kl / wasserstein) ignores -- every bootstrap replicate would refit the "
+                f"unchanged data. Remove 'bootstrap', or use a per-point objective "
+                f"(e.g. chi_sq, normal, laplace, sos).")
+
         # Measurement-time uncertainty (ADR-0112, #587): a ``time_error`` clause on the
         # noise_model line marginalizes the latent sampling time out of the likelihood. Parsed
         # under its own ('time_error', observable) structural key, so it is read here and swaps
@@ -3738,6 +3776,15 @@ class Configuration:
         # silently drop it (mirrors `_attach_per_measurement_models`).
         cumulative_cols = objective._build_cumulative_cols(self.config)
         if cumulative_cols:
+            from .measurement.time_error import MarginalizedTimeObjective
+            if ('time_error', None) in self.config or isinstance(obj, MarginalizedTimeObjective):
+                raise UnknownObjectiveFunctionError(
+                    'cumulative is not supported with time_error',
+                    f"The cumulative->incident prediction transform "
+                    f"({', '.join(sorted(cumulative_cols))}) cannot be combined with time_error "
+                    f"marginalization: MarginalizedTimeObjective integrates over the raw "
+                    f"simulated trajectory and does not difference cumulative counts (#820). "
+                    f"Remove 'cumulative' or remove 'time_error'.")
             if not isinstance(obj, objective.SummationObjective):
                 raise UnknownObjectiveFunctionError(
                     'cumulative is not available for a column-joint objective',
@@ -3747,6 +3794,153 @@ class Configuration:
                     f"only with a per-point objective (chi_sq, sos, laplace, neg_bin, ...).")
             obj._cumulative_cols = cumulative_cols
         return obj
+
+    def _check_bootstrap_models(self):
+        """Refuse ``bootstrap > 0`` for ``objective = expression`` and ``objective = callable`` (#1015).
+
+        Bootstrapping resamples points by drawing weights on ``alg.exp_data``. Neither
+        :class:`~pybnf.analytical_model.ExpressionModel` nor
+        :class:`~pybnf.analytical_model.CallableModel` puts its data in ``exp_data`` or applies
+        row weights, so every replicate would silently refit the exact same data.
+        """
+        n_boot = self.config.get('bootstrap') or 0
+        if n_boot <= 0:
+            return
+        from .analytical_model import CallableModel, ExpressionModel
+        for model in self.models.values():
+            if isinstance(model, ExpressionModel):
+                raise PybnfError(
+                    'bootstrap is not supported for objective = expression',
+                    f"bootstrap = {n_boot} is not supported with 'objective = expression': "
+                    "PyBNF's bootstrap resamples per-point weights on experimental data, which "
+                    "an expression objective does not read -- every replicate would refit the "
+                    "unchanged data (#1015). Remove 'bootstrap', or fit with a simulator model "
+                    "and a per-point objective.")
+            if isinstance(model, CallableModel):
+                raise PybnfError(
+                    'bootstrap is not supported for objective = callable',
+                    f"bootstrap = {n_boot} is not supported with 'objective = callable': "
+                    "PyBNF's bootstrap resamples per-point weights on experimental data, which "
+                    "cannot be applied to a user-supplied callable -- every replicate would "
+                    "refit the unchanged data (#1015). Remove 'bootstrap', or perform resampling "
+                    "outside PyBNF.")
+
+    def _check_per_observable_names(self):
+        """Verify that every per-observable ``noise_model <obs>`` and ``cumulative`` directive
+        names a data column present in at least one experimental data file (#818).
+
+        Without this check a mistyped observable name (even differing only in case) silently
+        matches nothing and leaves the real column scored with the default noise model / raw
+        cumulative counts.
+        """
+        per_obs_noise = sorted(
+            k[1] for k in self.config
+            if isinstance(k, tuple) and k[0] == 'noise_model' and k[1] is not None)
+        per_obs_cum = sorted(
+            k[1] for k in self.config
+            if isinstance(k, tuple) and k[0] == 'cumulative' and k[1] is not None)
+        if not per_obs_noise and not per_obs_cum:
+            return
+        available = {
+            c for model_data in self.exp_data.values()
+            for d in model_data.values()
+            for c in d.cols
+            if c != d.indvar and not c.endswith('_SD')
+        }
+        avail_str = ', '.join(sorted(available)) if available else '(none)'
+        for obs in per_obs_noise:
+            if obs not in available:
+                raise PybnfError(
+                    f"Per-observable noise_model '{obs}' matches no data column",
+                    f"Per-observable 'noise_model {obs} = ...' names observable '{obs}', which "
+                    f"does not match any scored column in the experimental data (available "
+                    f"columns: {avail_str}). Check for a typo or case mismatch (#818).")
+        for obs in per_obs_cum:
+            if obs not in available:
+                raise PybnfError(
+                    f"Per-observable cumulative flag on '{obs}' matches no data column",
+                    f"The 'cumulative' flag for observable '{obs}' does not match any scored "
+                    f"column in the experimental data (available columns: {avail_str}). Check "
+                    f"for a typo or case mismatch (#818).")
+
+    def _check_measurement_params(self):
+        """Cross-check ``measurement_params:`` tables against noise and measurement-model
+        placeholders in both directions (#958).
+
+        * Forward: every ``(column, placeholder)`` in an experiment's ``measurement_params``
+          must be on a scored column of that experiment and referenced by that column's
+          :class:`~pybnf.noise.PerMeasurementFormulaSigma` or
+          :class:`~pybnf.measurement.PerMeasurementModel`.
+        * Reverse: every placeholder referenced by a column's noise source or measurement model
+          must be bound in ``measurement_params`` for every experiment that scores that column
+          (with at least one non-NaN measurement).
+        """
+        from .noise import PerMeasurementFormulaSigma
+        spec_for = getattr(self.obj, '_spec_for', None)
+        pm_models = getattr(self.obj, '_per_measurement_models', None) or {}
+
+        def _expected_placeholders(col):
+            expected = set()
+            if spec_for is not None:
+                _family, sources = spec_for(col)
+                for source in sources.values():
+                    if isinstance(source, PerMeasurementFormulaSigma):
+                        expected |= source.placeholders()
+            if col in pm_models:
+                expected |= pm_models[col].placeholders()
+            return expected
+
+        for _model_name, model_data in self.exp_data.items():
+            for exp_name, d in model_data.items():
+                table = getattr(d, 'measurement_params', None) or {}
+                noise_cols = self._noise_columns_of(d)
+                scored_cols = {
+                    c for c in d.cols
+                    if c != d.indvar and c not in noise_cols
+                }
+                # Forward: every (column, placeholder) in measurement_params must be read.
+                for col in sorted(table):
+                    by_ph = table[col]
+                    if col not in scored_cols:
+                        phs = ', '.join(sorted(by_ph))
+                        raise PybnfError(
+                            f"Unused measurement_params column '{col}' in experiment '{exp_name}'",
+                            f"Experiment '{exp_name}': measurement_params specifies placeholder(s) "
+                            f"({phs}) for column '{col}', but '{col}' is not a scored observable "
+                            f"column of this experiment (scored columns: "
+                            f"{', '.join(sorted(scored_cols)) or '(none)'}).")
+                    expected = _expected_placeholders(col)
+                    for ph in sorted(by_ph):
+                        if ph not in expected:
+                            raise PybnfError(
+                                f"Unused measurement_params placeholder '{ph}' for '{col}' "
+                                f"in experiment '{exp_name}'",
+                                f"Experiment '{exp_name}': measurement_params specifies "
+                                f"placeholder '{ph}' for column '{col}', but neither the noise "
+                                f"model nor any measurement formula for '{col}' reads '{ph}' "
+                                f"(expected placeholders: "
+                                f"{', '.join(sorted(expected)) or '(none)'}). Remove the unused "
+                                f"measurement_params entry, or reference '{ph}' in a "
+                                f"'sigma = formula ...' / 'observable: {col}, formula: ...' line.")
+                # Reverse: every placeholder referenced on a scored column must be bound.
+                for col in sorted(scored_cols):
+                    expected = _expected_placeholders(col)
+                    if not expected:
+                        continue
+                    col_vals = np.asarray(d[col], dtype=float)
+                    if col_vals.size == 0 or np.all(np.isnan(col_vals)):
+                        continue
+                    bound = table.get(col) or {}
+                    for ph in sorted(expected):
+                        if ph not in bound:
+                            raise PybnfError(
+                                f"Missing measurement_params binding for placeholder '{ph}' of "
+                                f"'{col}' in experiment '{exp_name}'",
+                                f"Experiment '{exp_name}': column '{col}' references "
+                                f"per-measurement placeholder '{ph}' in its noise model or "
+                                f"measurement formula, but this experiment does not bind '{ph}' "
+                                f"for '{col}' in a 'measurement_params:' file (bound placeholders "
+                                f"for '{col}': {', '.join(sorted(bound)) or '(none)'}).")
 
     #: Gradient fit types the marginal-time objective still cannot serve, each for its own reason
     #: (phase 2 lifted ``lbfgs`` / ``gntr``; ADR-0113). ``trf`` needs an *exact least-squares
@@ -3855,6 +4049,15 @@ class Configuration:
         analytic_scale = self.config.get('analytic_scale')
         if not analytic_scale:
             return
+        from .measurement.time_error import MarginalizedTimeObjective
+        if ('time_error', None) in self.config or isinstance(self.obj, MarginalizedTimeObjective):
+            raise UnknownObjectiveFunctionError(
+                'analytic scale is not supported with time_error',
+                "Analytic per-series scaling ('normalization ... = scale', #479) cannot be "
+                "combined with time_error marginalization: MarginalizedTimeObjective does not "
+                "profile a scale factor inside the time integral (#820). Remove 'scale' (or "
+                "declare a free scale parameter in an 'observable: ..., formula: c * ...' "
+                "measurement model), or remove 'time_error'.")
         self._refuse_scale_for_a_sampler(analytic_scale)
         if not isinstance(self.obj, objective.SummationObjective):
             raise UnknownObjectiveFunctionError(
@@ -4758,6 +4961,26 @@ class Configuration:
 
         if not resumed:
             self.check_bootstrap_supported()
+
+        # min_objective is an optimizer's stop criterion (#1072): stopping a sampler at the first
+        # proposal below a threshold makes the run's length path-dependent and truncates the
+        # posterior sample. Refuse for every sampler (fresh or resumed with a pickled threshold).
+        min_obj = self.config.get('min_objective', float('-inf'))
+        has_min_obj = getattr(self, '_user_min_objective', False) or min_obj != float('-inf')
+        if has_min_obj:
+            setting = f"'min_objective = {min_obj:g}'"
+            raise PybnfError(
+                f"min_objective is not supported for job_type = {fit_type}",
+                (f"The run being resumed was started with {setting} on the sampler "
+                 f"job_type = {fit_type}. " if resumed else
+                 f"This config file sets {setting} with the sampler job_type = {fit_type}. ")
+                + "min_objective applies only to optimizers: stopping a Bayesian sampler as soon "
+                  "as a single proposal scores below a threshold makes the chain length depend on "
+                  "its own path and does not produce a valid posterior sample.",
+                ["A resumed run keeps the settings it was started with; start a fresh run "
+                 "without min_objective."] if resumed else
+                "Remove the 'min_objective' line from the configuration file (or use an "
+                "optimizer job_type).")
 
         # Imported here: the samplers package imports this module.
         from .algorithms.samplers.base import BETA_READERS

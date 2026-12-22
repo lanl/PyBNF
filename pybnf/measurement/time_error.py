@@ -673,6 +673,21 @@ def build_time_error_objective(base_obj, time_prior, sigma_t_source, support=Non
     per-point likelihood; the time half rides on top of its ``noise`` / ``sigma_source`` /
     ``overrides`` without disturbing them.
     """
+    if getattr(base_obj, '_cumulative_cols', None):
+        cols = ', '.join(sorted(base_obj._cumulative_cols))
+        raise PybnfError(
+            'cumulative is not supported with time_error',
+            f"The cumulative->incident prediction transform ({cols}) cannot be combined with "
+            "time_error marginalization: MarginalizedTimeObjective integrates over the raw "
+            "simulated trajectory and does not difference cumulative counts. Remove 'cumulative' "
+            "or remove 'time_error'.")
+    if getattr(base_obj, '_analytic_scale', None):
+        raise PybnfError(
+            'analytic scale is not supported with time_error',
+            "Analytic per-series scaling ('normalization ... = scale') cannot be combined with "
+            "time_error marginalization: MarginalizedTimeObjective does not profile a scale "
+            "factor inside the time integral. Remove 'scale' (or declare a free scale parameter "
+            "in an 'observable: ..., formula: c * ...' measurement model), or remove 'time_error'.")
     if isinstance(sigma_t_source, FixedTimeError) and sigma_t_source.is_zero:
         return base_obj
     obj = MarginalizedTimeObjective(
@@ -685,9 +700,10 @@ def build_time_error_objective(base_obj, time_prior, sigma_t_source, support=Non
         sigma_t_source=sigma_t_source,
         support=support)
     # Carry over the observation-layer / structural attributes config sets on any objective
-    # (ADR-0036 measurement layer, ADR-0045 per-measurement models, ADR-0051 cumulative).
-    for attr in ('measurement', '_per_measurement_models', '_cumulative_cols',
-                 '_analytic_scale', 'constraints'):
+    # (ADR-0036 measurement layer, ADR-0045 per-measurement models). _cumulative_cols and
+    # _analytic_scale are refused above rather than copied, because MarginalizedTimeObjective
+    # does not go through SummationObjective._prediction (#820).
+    for attr in ('measurement', '_per_measurement_models', 'constraints'):
         if hasattr(base_obj, attr):
             setattr(obj, attr, getattr(base_obj, attr))
     return obj

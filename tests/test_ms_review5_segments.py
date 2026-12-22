@@ -806,13 +806,7 @@ _REFUSED_PER_EVALUATION = {
 
 
 @pytest.mark.bngsim
-@pytest.mark.parametrize('case', [
-    pytest.param(case, marks=pytest.mark.xfail(
-        strict=True, reason='#1059: whether a scored continuation scan starts from a carried '
-                            'state is the action list\'s to decide; a check of the scan alone '
-                            'refused the carried case, which the backend differentiates'))
-    if case == 'continuation_scan' else case
-    for case in sorted(_REFUSED_PER_EVALUATION)])
+@pytest.mark.parametrize('case', sorted(_REFUSED_PER_EVALUATION))
 def test_a_gradient_refiner_refuses_before_the_search_what_its_backend_refuses(tmp_path,
                                                                                monkeypatch, case):
     """The fourth review's fifth finding, in the cases the fix leaves. ``check_models`` now

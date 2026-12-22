@@ -236,6 +236,11 @@ class PerMeasurementModel:
                         f"parameters, and the row-varying observableParameters placeholder(s)."))
         return self._compiled
 
+    def placeholders(self):
+        """The per-measurement placeholder names this formula reads from ``measurement_params``."""
+        _, names = self._compile()
+        return {n for n in names if _PLACEHOLDER.match(n)}
+
     def _compile_derivatives(self):
         """The partials ``{symbol: ∂formula/∂symbol}``, sharing :meth:`_compile`'s argument
         order, for the gradient path (#453). Lazy + not pickled, the same compile-once-per-

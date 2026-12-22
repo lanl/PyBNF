@@ -450,6 +450,8 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
     measurement_models = _read_measurement_models(conf)
     observable_rows, column_to_observable_id, column_means = _observable_rows(
         experiments, registry, noise, per_obs_noise, inline_functions, measurement_models)
+    _check_export_measurement_params(
+        experiments, noise, per_obs_noise, measurement_models)
 
     def _noise_values_for(exp):
         # A column-mean sigma that differs between experiments (#894) is written row by row:
@@ -1890,6 +1892,15 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
                 if mf not in column_models[col]:
                     column_models[col].append(mf)
 
+    for col in sorted(per_obs_noise):
+        if col not in column_models:
+            avail = ', '.join(sorted(column_models)) or '(none)'
+            raise PybnfError(
+                f"Per-observable noise_model '{col}' matches no data column",
+                f"Per-observable 'noise_model {col} = ...' names observable '{col}', which "
+                f"does not match any scored column in the experimental data (available "
+                f"columns: {avail}). Check for a typo or case mismatch (#818).")
+
     observable_rows = []
     column_to_observable_id = {}
     column_means = {}
@@ -1925,6 +1936,89 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
             "The job's experiment data has no fittable observable/function columns "
             "(only an independent variable and/or _SD columns).")
     return observable_rows, column_to_observable_id, column_means
+
+
+def _check_export_measurement_params(experiments, noise, per_obs_noise, measurement_models):
+    """Cross-check each experiment's ``measurement_params:`` sidecar against noise and
+    measurement-model placeholders in both directions before exporting (#958)."""
+    measurement_models = measurement_models or {}
+
+    def _placeholders_in_expr(expr):
+        if not expr:
+            return set()
+        return {tok for tok in _FORMULA_SYMBOL.findall(expr) if _PLACEHOLDER.match(tok)}
+
+    def _expected_placeholders(col):
+        expected = set()
+        _dist, verb, arg = per_obs_noise.get(col, noise)
+        if verb == 'formula' and arg and _PLACEHOLDER.search(arg):
+            expected |= _placeholders_in_expr(arg)
+        if col in measurement_models:
+            expected |= _placeholders_in_expr(measurement_models[col])
+        return expected
+
+    def _noise_columns_in(data):
+        noise_cols = {c for c in data.cols if c.endswith('_SD')}
+        for c in data.cols:
+            _dist, verb, arg = per_obs_noise.get(c, noise)
+            if verb == 'read_exp_file' and arg:
+                cand = f'{c}{arg}'
+                if cand in data.cols:
+                    noise_cols.add(cand)
+        return noise_cols
+
+    for exp in experiments:
+        exp_name = exp['name']
+        table = exp.get('measurement_params') or {}
+        scored_cols = set()
+        non_nan_cols = set()
+        for data in exp['datas']:
+            indvar = data.indvar if data.indvar is not None else _independent_variable(data)
+            noise_cols = _noise_columns_in(data)
+            for col in data.cols:
+                if col == indvar or col in noise_cols:
+                    continue
+                scored_cols.add(col)
+                vals = np.asarray(data[col], dtype=float)
+                if vals.size > 0 and not np.all(np.isnan(vals)):
+                    non_nan_cols.add(col)
+        # Forward: every (column, placeholder) in the sidecar must be read.
+        for col in sorted(table):
+            by_ph = table[col]
+            if col not in scored_cols:
+                phs = ', '.join(sorted(by_ph))
+                raise PybnfError(
+                    f"Unused measurement_params column '{col}' in experiment '{exp_name}'",
+                    f"Experiment '{exp_name}': measurement_params specifies placeholder(s) "
+                    f"({phs}) for column '{col}', but '{col}' is not a scored observable "
+                    f"column of this experiment (scored columns: "
+                    f"{', '.join(sorted(scored_cols)) or '(none)'}).")
+            expected = _expected_placeholders(col)
+            for ph in sorted(by_ph):
+                if ph not in expected:
+                    raise PybnfError(
+                        f"Unused measurement_params placeholder '{ph}' for '{col}' "
+                        f"in experiment '{exp_name}'",
+                        f"Experiment '{exp_name}': measurement_params specifies placeholder "
+                        f"'{ph}' for column '{col}', but neither the noise model nor any "
+                        f"measurement formula for '{col}' reads '{ph}' (expected placeholders: "
+                        f"{', '.join(sorted(expected)) or '(none)'}).")
+        # Reverse: every placeholder referenced on a scored column must be bound.
+        for col in sorted(non_nan_cols):
+            expected = _expected_placeholders(col)
+            if not expected:
+                continue
+            bound = table.get(col) or {}
+            for ph in sorted(expected):
+                if ph not in bound:
+                    raise PybnfError(
+                        f"Missing measurement_params binding for placeholder '{ph}' of "
+                        f"'{col}' in experiment '{exp_name}'",
+                        f"Experiment '{exp_name}': column '{col}' references per-measurement "
+                        f"placeholder '{ph}' in its noise model or measurement formula, but "
+                        f"this experiment does not bind '{ph}' for '{col}' in a "
+                        f"'measurement_params:' file (bound placeholders for '{col}': "
+                        f"{', '.join(sorted(bound)) or '(none)'}).")
 
 
 def _classify_column(col, model, model_file, measurement_models, inline_functions):

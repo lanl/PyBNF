@@ -377,6 +377,10 @@ class PerMeasurementFormulaSigma(SigmaSource):
         # (they vary by row, so they are not a fixed required-name set here).
         return {n for n in self._ensure_names() if not _PLACEHOLDER.match(n)}
 
+    def placeholders(self):
+        """The per-measurement placeholder names this formula reads from ``measurement_params``."""
+        return {n for n in self._ensure_names() if _PLACEHOLDER.match(n)}
+
     def value(self, owner, sim_data, sim_row, exp_data, exp_row, col_name):
         func, names = self._callable()
         bindings = self._row_bindings(exp_data, col_name)

@@ -1535,7 +1535,10 @@ Algorithm Options
     * ``local_objective_eval = 1``
   
 **min_objective**
-  Stop fitting if an objective function lower than this value is reached. 
+  Stop fitting if an objective function lower than this value is reached. Applies only to
+  optimizers; refused at start for Bayesian samplers (``am``, ``dream``, ``p_dream``, ``mh``,
+  ``pt``, ``hmc``), because stopping a sampler when a single proposal scores below a threshold
+  makes the chain length path-dependent and truncates the posterior sample.
   
   Default: None; always run for the maximum iterations
   
