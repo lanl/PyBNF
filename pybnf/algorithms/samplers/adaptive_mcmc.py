@@ -9,7 +9,7 @@ execution seam from Algorithm.
 from ..core import FailedSimulation
 from .base import BayesianAlgorithm, MCMCFamilyConfig
 from ...pset import PSet, OutOfBoundsException, BNGLModel
-from ...printing import print0, print1, print2, PybnfError
+from ...printing import print1, print2, PybnfError
 from ...registry import register_fit_type
 from ...noise import ConstantSigma, FreeParameterSigma, NegBinomial
 from ...noise.negative_binomial import draw_count
@@ -495,49 +495,19 @@ class Adaptive_MCMC(BayesianAlgorithm):
         return self.trajectory_suffixes
 
     def prepare_resume(self):
-        """Report experiments whose trajectories a resumed run records for the first time (#990).
+        """Resolve, for a backup made before #990, which experiments' trajectories are recorded.
 
-        A backup made before #990 recorded trajectories only for the action suffixes of
-        ``time_length``, which it kept as ``self.time``: an experiment under a condition or an
-        edition-1 mutant had none. Resumed, such a run records them from here on. The backup
-        holds no simulation of a chain's current point for them, so a chain's files for them
-        begin with the first move it accepts after the resume, while the other experiments'
-        files already hold rows: they are shorter, and do not line up row for row. That is said
-        here rather than left for a reader to find in the row counts."""
+        Such a backup recorded trajectories only for the action suffixes of ``time_length``, so
+        an experiment under a condition or an edition-1 mutant had none, and it did not store
+        ``trajectory_suffixes``. They are resolved here from the configuration. Before #933
+        this also warned that the newly recorded experiments' files would be shorter than the
+        others' and not line up with them. That case no longer arises: such a backup is also
+        older than #933, so if any chain's files already hold rows, the resume is refused
+        (:meth:`check_appended_files`), and if none do, every experiment's files start
+        together."""
         super().prepare_resume()
-        if self.trajectory_suffixes is not None or not (self.output_columns
-                                                        or self.output_noise_columns):
-            return
-        before = vars(self).get('time')      # what a backup made before #990 recorded
-        suffixes = self._trajectory_suffixes()
-        if before is None:
-            return
-        new = [s for outputs in suffixes.values() for s in outputs if s not in before]
-        runs_dir = Path(self.config.config['output_dir']) / 'Results' / 'A_MCMC' / 'Runs'
-
-        def rows(name):
-            path = runs_dir / name
-            return len(path.read_text().splitlines()) if path.is_file() else 0
-
-        written = {chain: max((rows('%s%s%s_chain_%d.txt' % (prefix, s, column, chain))
-                               for prefix, columns in (('traj_', self.output_columns),
-                                                       ('traj_noise_', self.output_noise_columns))
-                               for column in columns for s in before), default=0)
-                   for chain in range(self.num_parallel)}
-        if not new or not any(written.values()):
-            return
-        counts = set(written.values())
-        already = ('%d rows in every chain' % counts.pop() if len(counts) == 1 else
-                   ', '.join('%d rows in chain %d' % (n, c) for c, n in sorted(written.items())))
-        message = ("Note: this run was backed up before PyBNF recorded the trajectories of "
-                   "experiment%s %s. A chain's traj_* files for %s begin with the first move it "
-                   "accepts after iteration %d, where the run resumes, so they are shorter than "
-                   "the other experiments' files, which already hold %s, and do not line up "
-                   "with them row for row."
-                   % ('' if len(new) == 1 else 's', ', '.join(new),
-                      'it' if len(new) == 1 else 'them', min(self.iteration), already))
-        logger.warning(message)
-        print0(message)
+        if self.output_columns or self.output_noise_columns:
+            self._trajectory_suffixes()
 
     def _record_iteration(self, index):
         """Record chain ``index``'s current point for the iteration that just ended, and

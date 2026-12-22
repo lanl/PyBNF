@@ -2354,62 +2354,46 @@ def test_a_penalized_first_result_records_nothing_and_checks_nothing(tmp_path, m
     np.testing.assert_array_equal(am.output_run_current['par1y'][0], [[1.0, 2.0]])
 
 
-def _edition_1_mutant_am(tmp_path, monkeypatch):
-    """An edition-1 am over the SIR model with a mutant ``hi``: experiments ``epi``, ``epihi``."""
-    from . import lwf_harness as L
-    from . import recovery_harness as R
-    from pybnf.parse import load_config
-    R.require_bng2pl()
-    (tmp_path / 'sir1.bngl').write_text(_E1_SIR)
-    for name in ('epi.exp', 'epihi.exp'):
-        (tmp_path / name).write_text('# time cases\n' + ''.join(
-            '%d %d\n' % (t, c) for t, c in enumerate(L.COUNTS, 1)))
-    (tmp_path / 'am.conf').write_text('\n'.join([
-        'model = sir1.bngl : epi.exp', 'mutant = sir1 hi rho=0.6 : epihi.exp',
-        'fit_type = am', 'objfunc = sos', 'output_dir = out',
-        'uniform_var = beta__FREE 0.3 1.2', 'uniform_var = gamma__FREE 0.1 0.5',
-        'output_trajectory = cases', 'population_size = 2', 'max_iterations = 40', 'sample_every = 1',
-        'burn_in = 10', 'adaptive = 10']) + '\n')
-    monkeypatch.chdir(tmp_path)
-    return algorithms.Adaptive_MCMC(load_config(str(tmp_path / 'am.conf')))
-
-
-@pytest.mark.parametrize('made', ['before_990', 'after_990'])
-def test_resuming_a_backup_made_before_990_says_which_files_start_late(tmp_path, monkeypatch,
-                                                                       capsys, made):
-    """A backup made before #990 recorded only the action suffixes of ``time_length`` (kept as
-    ``self.time``), so the mutant ``epihi`` had no file. ``-r`` records it from then on, so its
-    files are shorter than ``epi``'s and do not line up with them, and the resumed run says
-    so: which experiment, from which iteration, and how many rows the others already hold.
-    A backup made after #990 records every experiment from the start and says nothing.
-    Driven through ``pybnf._load_resumed_algorithm``, as ``-r`` does."""
+@pytest.mark.parametrize('rows', [7, 0])
+def test_a_backup_made_before_990_is_refused_once_its_trajectories_hold_rows(tmp_path, capsys,
+                                                                             rows):
+    """A backup made before #990 has no ``trajectory_suffixes`` and, being older than #933 too,
+    no record of how long its files were at the checkpoint. Resumed while a chain's traj_*
+    file holds rows, it is refused, changing nothing: those rows may include some written after
+    the checkpoint, which the resumed run would write again (#933). (This used to resume with a
+    note that experiments recorded for the first time would have shorter files.) With no rows
+    yet, it resumes, resolves its suffixes from the configuration, and says nothing about
+    trajectories. Driven through ``pybnf._load_resumed_algorithm``, as ``-r`` does."""
     import pickle
     from types import SimpleNamespace
     from pybnf.pybnf import _load_resumed_algorithm
-    am = _edition_1_mutant_am(tmp_path, monkeypatch)
+    am = algorithms.Adaptive_MCMC(_make_config(tmp_path, 2, UNIFORM_VARS,
+                                               output_trajectory=['y']))
     am.start_run()
     am.iteration = [9, 9]
-    runs = tmp_path / 'out' / 'Results' / 'A_MCMC' / 'Runs'
+    runs = tmp_path / 'Results' / 'A_MCMC' / 'Runs'
     for chain in (0, 1):
-        np.savetxt(runs / ('traj_epicases_chain_%d.txt' % chain), np.ones((7, 13)))
-    if made == 'before_990':
-        del am.trajectory_suffixes                 # what __init__ kept before #990 ...
-        am.time = {'epi': 12}                     # ... and what it kept instead
-    backup = tmp_path / 'out' / 'alg_backup.bp'
+        np.savetxt(runs / ('traj_par1y_chain_%d.txt' % chain), np.ones((rows, 13)))
+    del am.trajectory_suffixes                     # what __init__ kept before #990 ...
+    am.time = {'par1': 12}                         # ... and what it kept instead
+    assert '_appended_file_sizes' not in vars(am)  # older than #933 too
+    backup = tmp_path / 'alg_backup.bp'
     with open(backup, 'wb') as f:
         pickle.dump((am, []), f)
+    before = {p.name: p.read_bytes() for p in runs.iterdir()}
     capsys.readouterr()
-    resumed, _pending, _config = _load_resumed_algorithm(backup, SimpleNamespace(resume=0))
-    out = capsys.readouterr().out
-    assert resumed.trajectory_suffixes == {'sir1': ['epi', 'epihi']}
-    if made == 'after_990':
-        assert 'Note:' not in out
+    if rows:
+        with pytest.raises(PybnfError) as info:
+            _load_resumed_algorithm(backup, SimpleNamespace(resume=0))
+        assert info.value.log_message.startswith('Backup has no record of the length of ')
+        assert ('did not record the length of traj_par1y_chain_0.txt and '
+                'traj_par1y_chain_1.txt at its last checkpoint') in info.value.message
+        assert 'At that checkpoint every chain was on iteration 9.' in info.value.message
+        assert {p.name: p.read_bytes() for p in runs.iterdir()} == before
         return
-    assert ("Note: this run was backed up before PyBNF recorded the trajectories of experiment "
-            "epihi. A chain's traj_* files for it begin with the first move it accepts after "
-            "iteration 9, where the run resumes, so they are shorter than the other experiments' "
-            "files, which already hold 7 rows in every chain, and do not line up with them row "
-            "for row.") in out
+    resumed, _pending, _config = _load_resumed_algorithm(backup, SimpleNamespace(resume=0))
+    assert resumed.trajectory_suffixes == {'parabola': ['par1']}
+    assert 'trajector' not in capsys.readouterr().out
 
 
 def _two_models_sharing_a_suffix(tmp_path, monkeypatch, wanted, print_functions=True):
