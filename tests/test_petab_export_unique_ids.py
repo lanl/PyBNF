@@ -12,7 +12,9 @@ The oracle is libpetab-python itself. Each job below is exported once with the e
 turned off, and libpetab's ``CheckGloballyUniqueIds`` is run on the problem it writes. With the
 check on, the exporter must refuse exactly the jobs libpetab finds a clash in, and name the same
 ids. Those tests skip on a libpetab-python without the check (before 0.11.0). The two entity
-readers the check uses are compared with libpetab's own BNGL and SBML readers.
+readers the check uses are compared with libpetab's own BNGL and SBML readers; the SBML Level 3
+Version 2 comparisons skip on a libsbml older than 5.22.0, whose lookup misses some of that
+version's ids (#1126; see tests/_libsbml_ids.py).
 """
 
 import os
@@ -27,6 +29,8 @@ from pybnf._bngl_parameters import ParameterLineError
 from pybnf.petab import export as export_module
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
+
+from ._libsbml_ids import misses_l3v2_ids, skip_if_libsbml_misses_l3v2_rule_ids
 
 # The two model readers the check uses.
 bngl_reader = import_module('pybnf.petab._bngl')
@@ -589,14 +593,17 @@ def _libpetab_finds(text, ids):
     return {id_ for id_ in ids if is_entity(id_)}
 
 
-@pytest.mark.parametrize('level, version', [(2, 4), (3, 1), (3, 2)],
-                         ids=['level 2 version 4', 'level 3 version 1', 'level 3 version 2'])
+@pytest.mark.parametrize('level, version', [
+    pytest.param(2, 4, id='level 2 version 4'),
+    pytest.param(3, 1, id='level 3 version 1'),
+    pytest.param(3, 2, id='level 3 version 2', marks=skip_if_libsbml_misses_l3v2_rule_ids)])
 def test_sbml_entities_are_libpetabs_with_an_id_on_every_core_element(level, version):
     text, ids = _sbml_with_an_id_on_every_element(level, version)
     assert set(sbml_reader.entity_ids(text)) == _libpetab_finds(text, set(ids) | {'the_model'})
 
 
-@pytest.mark.parametrize('version', [1, 2])
+@pytest.mark.parametrize('version', [
+    1, pytest.param(2, marks=skip_if_libsbml_misses_l3v2_rule_ids)])
 def test_sbml_package_ids_are_the_only_ones_left_out(version):
     # The documented limit: on SBML core the reader is libpetab's; of the package elements'
     # ids, libsbml finds some (an fbc objective) and not others (a comp port), and the reader
@@ -608,6 +615,98 @@ def test_sbml_package_ids_are_the_only_ones_left_out(version):
     assert ours == theirs & core
     assert theirs - core   # some package ids are libpetab entities, so the limit is real
     assert {'obj', 'qs'} <= theirs - ours
+
+
+# The SBML Level 3 Version 2 elements whose ids libsbml's getElementBySId finds only from 5.22.0
+# on (#1126). The tests below check the skips above against the libsbml installed, so that they
+# hide nothing but this.
+_FOUND_FROM_LIBSBML_5_22 = ('initialAssignment', 'assignmentRule', 'rateRule', 'algebraicRule',
+                            'eventAssignment')
+
+
+def _l3v2_model_with_an_id_on(element_name):
+    """An SBML L3V2 model, written and read back by libsbml, with one element of the given kind
+    and the id ``the_id`` on it."""
+    libsbml = pytest.importorskip('libsbml')
+    doc = libsbml.SBMLDocument(3, 2)
+    model = doc.createModel()
+    compartment = model.createCompartment(); compartment.setId('c')
+    compartment.setConstant(True)
+    for pid in ('p', 'q'):
+        par = model.createParameter(); par.setId(pid); par.setValue(1)
+        par.setConstant(pid == 'p')
+    math = libsbml.parseL3Formula
+    if element_name == 'eventAssignment':
+        event = model.createEvent(); event.setUseValuesFromTriggerTime(True)
+        trigger = event.createTrigger(); trigger.setMath(math('time > 1'))
+        trigger.setPersistent(True); trigger.setInitialValue(False)
+        element = event.createEventAssignment(); element.setVariable('q')
+    elif element_name == 'initialAssignment':
+        element = model.createInitialAssignment(); element.setSymbol('q')
+    elif element_name == 'algebraicRule':
+        element = model.createAlgebraicRule()
+    else:
+        element = getattr(model, 'create' + element_name[0].upper() + element_name[1:])()
+        element.setVariable('q')
+    element.setMath(math('p'))
+    assert element.setIdAttribute('the_id') == libsbml.LIBSBML_OPERATION_SUCCESS
+    document = libsbml.readSBMLFromString(libsbml.writeSBMLToString(doc))
+    assert document.getNumErrors(libsbml.LIBSBML_SEV_ERROR) == 0, \
+        document.getErrorLog().toString()
+    return libsbml, document.getModel()
+
+
+@pytest.mark.parametrize('element_name', _FOUND_FROM_LIBSBML_5_22)
+def test_libsbml_finds_these_l3v2_ids_from_5_22_on(element_name):
+    # The oracle for the skips' threshold is getElementBySId itself, on the libsbml installed:
+    # if a libsbml that misses_l3v2_ids calls old finds these ids, or a newer one misses them,
+    # the threshold is wrong.
+    libsbml, model = _l3v2_model_with_an_id_on(element_name)
+    found = model.getElementBySId('the_id')
+    assert (found is None) == misses_l3v2_ids(libsbml.getLibSBMLVersion())
+    if found is not None:
+        assert found.getElementName() == element_name
+
+
+@pytest.mark.parametrize('number, misses', [(52002, True), (52101, True), (52102, True),
+                                            (52200, False), (52301, False), (60000, False)])
+def test_the_l3v2_skips_fire_below_libsbml_5_22(number, misses):
+    assert misses_l3v2_ids(number) == misses
+
+
+@pytest.mark.parametrize('packages', [False, True], ids=['core', 'with packages'])
+def test_what_the_l3v2_skip_hides_is_only_these_ids(packages):
+    # Where the L3V2 comparisons skip, PyBNF's reader and libpetab must still disagree on the
+    # ids of the initial assignments, rules and event assignments only, and agree on every
+    # other core id. From libsbml 5.22.0 on they agree on all of them.
+    libsbml = pytest.importorskip('libsbml')
+    text, ids = _sbml_with_an_id_on_every_element(3, 2, packages=packages)
+    core = {id_ for id_, (package, _name) in ids.items() if package == 'core'}
+    ours = set(sbml_reader.entity_ids(text))
+    theirs = _libpetab_finds(text, set(ids)) & core
+    missed = {id_ for id_, (_package, name) in ids.items() if name in _FOUND_FROM_LIBSBML_5_22}
+    assert len(missed) == 4   # one initial assignment, two rules, one event assignment
+    if misses_l3v2_ids(libsbml.getLibSBMLVersion()):
+        assert ours - theirs == missed
+        assert theirs <= ours
+    else:
+        assert ours == theirs
+
+
+def test_libsbml_reads_a_prefixed_l3v2_id_from_5_22_on():
+    # The second gap the L3V2 skips cover (tests/test_reviewer_1084_r3.py): an id written with a
+    # prefix bound to the Level 3 Version 2 core namespace. libsbml reports the document invalid
+    # on every version; before 5.22.0 it also leaves the parameter without an id, so
+    # getElementBySId finds nothing, while PyBNF's reader counts 'pk'.
+    libsbml = pytest.importorskip('libsbml')
+    text = ('<?xml version="1.0" encoding="UTF-8"?>\n<s:sbml xmlns:s="http://www.sbml.org/sbml/'
+            'level3/version2/core" level="3" version="2"><s:model id="m"><s:listOfParameters>'
+            '<s:parameter s:id="pk" value="1" constant="true"/></s:listOfParameters></s:model>'
+            '</s:sbml>')
+    model = libsbml.readSBMLFromString(text).getModel()
+    found = model.getElementBySId('pk') is not None
+    assert found != misses_l3v2_ids(libsbml.getLibSBMLVersion())
+    assert set(sbml_reader.entity_ids(text)) == {'pk'}
 
 
 @pytest.mark.parametrize('model', sorted(str(p.relative_to(EXAMPLES))

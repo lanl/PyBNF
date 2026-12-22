@@ -61,6 +61,8 @@ from pybnf.petab.export import export_job
 from pybnf.petab.import_ import import_job
 from pybnf.printing import PybnfError
 
+from ._libsbml_ids import skip_if_libsbml_misses_l3v2_rule_ids
+
 bngl_reader = import_module('pybnf.petab._bngl')
 sbml_reader = import_module('pybnf.petab._sbml')
 
@@ -597,7 +599,8 @@ def _libpetab_sbml_entities(text):
     pytest.param(_L2V4_MORE, id='level 2 version 4, types, events, stoichiometryMath'),
     pytest.param(_L3V1_PREFIXED, id='level 3, prefixed namespace'),
     pytest.param(_L3V1_NOTES, id='level 3, ids inside notes and an annotation'),
-    pytest.param(_L3V2_IDS_EVERYWHERE, id='level 3 version 2, an id on every element'),
+    pytest.param(_L3V2_IDS_EVERYWHERE, id='level 3 version 2, an id on every element',
+                 marks=skip_if_libsbml_misses_l3v2_rule_ids),
     pytest.param(_L3V1_FBC, id='level 3 with the fbc package',
                  marks=pytest.mark.xfail(strict=True, raises=AssertionError,
                                          reason=_SBML_PACKAGES_NOT_READ)),

@@ -48,6 +48,8 @@ from pybnf.petab import export as export_module
 from pybnf.petab.export import export_job
 from pybnf.printing import PybnfError
 
+from ._libsbml_ids import skip_if_libsbml_misses_l3v2_rule_ids
+
 bngl_reader = import_module('pybnf.petab._bngl')
 sbml_reader = import_module('pybnf.petab._sbml')
 
@@ -244,9 +246,18 @@ SBML_DISAGREEMENTS = {
 }
 
 
+# The documents whose comparison has no oracle on a libsbml older than 5.22.0 (#1126).
+_SKIPS_ON_AN_OLD_LIBSBML = {
+    'level 3 version 2, ids on lists, kinetic law, units and event parts':
+        skip_if_libsbml_misses_l3v2_rule_ids,
+}
+assert set(_SKIPS_ON_AN_OLD_LIBSBML) <= set(SBML_DOCUMENTS)
+
+
 @pytest.mark.parametrize(
     'text',
-    [pytest.param(text, id=name) for name, text in SBML_DOCUMENTS.items()]
+    [pytest.param(text, id=name, marks=_SKIPS_ON_AN_OLD_LIBSBML.get(name, ()))
+     for name, text in SBML_DOCUMENTS.items()]
     + [pytest.param(text, id=name, marks=_limit(reason + _DOCUMENTED))
        for name, (text, reason) in SBML_DISAGREEMENTS.items()])
 def test_sbml_entities_are_the_ids_libsbml_finds(text):
