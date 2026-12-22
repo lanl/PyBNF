@@ -1565,10 +1565,14 @@ Algorithm Options
 
    - ``init`` - normalize to the initial value
    - ``peak`` - normalize to the maximum value
-   - ``zero`` - normalize such that each column has a mean of 0 and a standard deviation of 1. Refused with a ``time_error``, whose dense simulation grid has another mean and standard deviation than the measured points.
+   - ``zero`` - normalize such that each column has a mean of 0 and a standard deviation of 1.
    - ``unit`` - Scales data so that the range of values is between (min-init)/(max-init) and 1 (if the maximum value is 0 (i.e. max == init), then the data is scaled by the minimum value after subtracting the initial value so that the range of values is between 0 and -1).
    - ``floor <rho>`` - add a measurement-noise **floor** ``x' = x + rho*max(x)`` (``rho`` a small fraction, default ``0.03``), so a log / relative objective stays finite where a series legitimately touches zero. Applied **identically to the simulated and the experimental** column.
    - ``scale`` - profile out each series' **optimal multiplicative scale** at scoring time (analytic / hierarchical scaling), so an overall model-vs-data scale difference on arbitrary-unit data is not penalized -- with no extra fitted parameter. Family-appropriate: the geometric-mean ratio for a log objective (:ref:`lognormal <objective_key>`), the least-squares optimum ``c* = sum(s d)/sum(s^2)`` otherwise. Refused when the configuration loads for a column whose noise model has no additive scale to profile in (``neg_bin``), and for every Bayesian sampler (``am``, ``dream``, ``hmc``, ``mh``, ``p_dream``, ``pt``): the optimum is a **profile**, not a marginal, so the draws would not be posterior draws (`#996 <https://github.com/lanl/PyBNF/issues/996>`_), as for ``noise_profiling`` and ``linear_profiling``. To sample the scale, make it a free parameter in the measurement layer (``observable: y, formula: c * y`` with ``c`` declared free). Also refused with a ``time_error``, whose likelihood does not profile a scale.
+
+  ``peak``, ``zero``, ``unit`` and ``floor`` are refused with a ``time_error``. Such an experiment is
+  simulated on a dense grid of times up to its ``t_end``, so its maximum, mean and standard
+  deviation are not those of the measured points. ``init`` works.
 
   Normalization is a per-observable *prediction* transform -- a sibling of the per-observable
   :ref:`noise_model <noise_model_key>` / ``cumulative`` surface -- so under a modern

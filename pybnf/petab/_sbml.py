@@ -146,6 +146,13 @@ class SbmlEntities:
                 - set(self.assignment_rules) - set(self.derived_initial_values or {}))
 
     @property
+    def rate_rule_names(self):
+        """The ids that a ``rateRule`` drives. bngsim integrates and outputs each of them, a
+        parameter or a compartment as well as a species; RoadRunner outputs the species only."""
+        return frozenset(name for name, constructs in (self.assigned_by or {}).items()
+                         if 'rate rule' in constructs)
+
+    @property
     def derived_symbols(self):
         """Every entity the model file defines in terms of others, id -> :class:`DerivedSymbol`.
 

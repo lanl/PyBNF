@@ -242,9 +242,10 @@ and reuses the noise family the line names as the integrand.
 
 These do not work with a ``time_error`` and are refused when the configuration loads: a count
 family (``neg_bin``), a noise scale that is not ``fix_at``, ``fit`` or ``read_exp_file``, a
-``cumulative`` observable, ``normalization = scale`` or ``zero``, and an ``observable:`` formula
-that reads a per-measurement ``observableParameter`` value. ``cumulative`` and ``normalization =
-zero`` are refused with ``sigma_t = fix_at 0`` too, since the simulation grid is the same.
+``cumulative`` observable, a ``normalization`` other than ``init``, and an ``observable:`` formula
+that reads a per-measurement ``observableParameter`` value. ``cumulative`` and the normalizations
+``peak``, ``unit``, ``zero`` and ``floor`` read all the simulated rows, which are those of the dense
+grid below, so they are refused with ``sigma_t = fix_at 0`` too.
 
 Because a marginalized datum matches no single simulated row, the experiment is
 simulated on a **dense grid** over the support rather than only at the reported

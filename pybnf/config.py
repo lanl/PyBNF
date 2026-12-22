@@ -410,7 +410,7 @@ class Configuration:
         # design_grid adds extra simulated rows that alter row-coupled transforms (#823).
         self._refuse_design_grid_conflicts()
         # ...and so does the dense grid of a time_error experiment (#820).
-        self._refuse_zscore_on_a_time_error_grid()
+        self._refuse_normalization_on_a_time_error_grid()
         self._refuse_normalized_measurement_columns()
         # Analytic per-series scaling (ADR-0066) is resolved in _postprocess_normalization, so it
         # attaches to the (already-built) objective here, after the normalization grid is compiled.
@@ -2879,28 +2879,38 @@ class Configuration:
                     "and alter the objective.",
                     "Remove 'design_grid' (and 'design_t_end'), or use analytic 'scale' normalization.")
 
-    def _refuse_zscore_on_a_time_error_grid(self):
-        """Refuse ``normalization = zero`` with a ``time_error``, whatever its ``sigma_t`` (#820).
+    def _refuse_normalization_on_a_time_error_grid(self):
+        """Refuse a normalization other than ``init`` with a ``time_error``, whatever its
+        ``sigma_t`` (#820).
 
-        A ``time_error`` experiment is simulated on a dense grid over ``[t_start, t_end]``. The
-        z-score takes the mean and the standard deviation of all the simulated rows, so it would
-        use those of the grid, and the data were normalized with those of the measured points.
-        ``init``, ``peak``, ``unit`` and ``floor`` read the first and the extreme values of the
-        curve, which a denser grid only resolves better.
+        A ``time_error`` experiment is simulated on a dense grid over ``[t_start, t_end]``, which
+        runs past the last data point. ``peak``, ``unit``, ``floor`` and ``zero`` divide by, or
+        add, a statistic of all the simulated rows: a maximum, or a mean and a standard deviation.
+        They would use that of the grid, and the data were normalized with that of the measured
+        points. Exact data of an observable that still grows at the last data point were then
+        fitted best by a wrong rate. ``init`` reads the first row, the state that every experiment
+        starts from, so it is the same as without a ``time_error``.
         """
         if ('time_error', None) not in self.config:
             return
-        columns = sorted({column for groups in (self.config.get('normalization') or {}).values()
-                          for transform, cols in groups if transform == 'zero' for column in cols})
-        if columns:
+        refused = {}
+        for groups in (self.config.get('normalization') or {}).values():
+            for transform, columns in groups:
+                method = transform[0] if isinstance(transform, tuple) else transform
+                if method != 'init':
+                    refused.setdefault(method, set()).update(columns)
+        if refused:
+            methods = ' and '.join(sorted(refused))
+            columns = ', '.join(sorted(set().union(*refused.values())))
             raise PybnfError(
-                "normalization = zero is not supported with time_error",
-                f"normalization = zero is set for {', '.join(columns)}, in a fit with a "
-                f"time_error. Such an experiment is simulated on a dense grid of times, and the "
-                f"z-score would use the mean and the standard deviation of the whole grid, not "
-                f"those of the measured points, so the simulation and the data would be on "
-                f"different scales.",
-                "Remove 'time_error', or use another normalization (init, peak or unit).")
+                f"normalization = {methods} is not supported with time_error",
+                f"normalization = {methods} is set for {columns}, in a fit with a time_error. "
+                f"Such an experiment is simulated on a dense grid of times up to its t_end, and "
+                f"the normalization would use the maximum, or the mean and the standard "
+                f"deviation, of the whole grid, not of the measured points, so the simulation and "
+                f"the data would be on different scales.",
+                "Remove 'time_error', or use 'normalization = init', which reads the initial "
+                "value only.")
 
     def _time_error_timecourse(self, name, method, fields):
         """A uniform dense grid over ``[t_start, t_end]`` for a marginalized (``time_error``)
@@ -3981,7 +3991,7 @@ class Configuration:
         for name, key in getattr(self, '_experiment_data_keys', {}).items():
             named = self.config.get(('experiment', name), {}).get('measurement_params')
             if named:
-                file_of[key] = os.path.abspath(self._absolute(named))
+                file_of[key] = os.path.realpath(self._absolute(named))
         scored_with = {}                    # file -> the columns that its experiments score
         for (m, exp_name), mp_file in file_of.items():
             if exp_name in self.exp_data.get(m, {}):
@@ -4166,13 +4176,17 @@ class Configuration:
         """The names a data column of model ``model_name`` can be scored against: the observables
         and functions of a BNGL model, the species of an SBML or Antimony model, and the
         observables that an ``observable: <id>, formula: ...`` line defines. A BNGL function
-        counts even if a legacy action leaves it out of its output (``print_functions=>0``)."""
+        counts even if a legacy action leaves it out of its output (``print_functions=>0``).
+        bngsim, but not RoadRunner, also outputs each parameter and compartment that a rate rule
+        of an SBML or Antimony model drives."""
         names = {k[1] for k in self.config if isinstance(k, tuple) and k[0] == 'measurement'}
         mf = self._model_files.get(model_name)
         if mf is None:       # an analytical target, which has no file and no named outputs
             return names
         entities = self._model_entities(mf)
         if mf.endswith(('.xml', '.ant')):
+            if mf.endswith('.ant') or self.config['sbml_backend'] == 'bngsim':
+                names |= entities.rate_rule_names
             return names | entities.species_names
         return (names | entities.observable_names | entities.function_names
                 | entities.labelled_function_names)

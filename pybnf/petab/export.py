@@ -257,7 +257,8 @@ def export_job(conf_path, out_dir, inline_functions=False):
                 f"ADR-0021/0023, #439.")
     # A registry of per-language model views (ADR-0040/0041): a job may mix BNGL + SBML,
     # each read once and threaded through the language-agnostic classification below.
-    registry = {mf: _read_model(mf, conf_path.parent / mf, languages[mf]) for mf in models}
+    registry = {mf: _read_model(mf, conf_path.parent / mf, languages[mf],
+                                sbml_backend=conf.get('sbml_backend')) for mf in models}
     # Observation-layer nuisance free parameters (ADR-0034/0044/0045): a measurement scale, a
     # noise coefficient, or a row-varying per-row sigma -- a free parameter referenced by a
     # measurement-model / noise formula or a binding-table token but NOT a model entity. The
@@ -1003,7 +1004,7 @@ def _read_experiments(conf, conf_path, models):
                             'scan_time': scan_time, 'preequilibrate': preequilibrate,
                             'measurement_params': measurement_params,
                             'measurement_params_file':
-                                os.path.abspath(conf_path.parent / mp_file) if mp_file else None,
+                                os.path.realpath(conf_path.parent / mp_file) if mp_file else None,
                             'equil_t_end': _equil_t_end(name, fields, preequilibrate)})
     return experiments
 
@@ -1953,7 +1954,7 @@ def _noise_columns_of(exp, model, noise, per_obs_noise, measurement_models):
     indvar = data0.indvar if data0.indvar is not None else _independent_variable(data0)
     columns = {col for data in exp['datas'] for col in data.cols}
     outputs = (model.observable_names | model.function_names | model.labelled_function_names
-               | set(measurement_models))
+               | getattr(model, 'rate_rule_names', frozenset()) | set(measurement_models))
     noise_cols = sd_companions(columns, indvar) - outputs
     for col in columns - {indvar}:
         _dist, verb, arg = per_obs_noise.get(col, noise)
@@ -2616,6 +2617,9 @@ class _SbmlModelView:
     * ``parameters`` maps each global parameter id to its numeric nominal (or ``None``) --
       the free-parameter binding set, the condition-target set, and the nominal source.
     * ``compartment_names`` are the SBML compartments (also a valid condition target).
+    * ``rate_rule_names`` are the ids a rate rule drives, if the job simulates with bngsim, which
+      outputs a parameter or compartment of that kind next to the species. The export of such a
+      column is refused (:func:`_classify_column`).
     """
 
     text: str
@@ -2625,6 +2629,7 @@ class _SbmlModelView:
     function_names: frozenset = frozenset()
     function_bodies: dict = field(default_factory=dict)
     labelled_function_names: frozenset = frozenset()
+    rate_rule_names: frozenset = frozenset()
 
 
 def _model_language(model_file):
@@ -2641,7 +2646,7 @@ def _model_language(model_file):
         f"would need an Antimony->SBML conversion first -- a later chunk.")
 
 
-def _read_model(model_file, path, language):
+def _read_model(model_file, path, language, sbml_backend=None):
     """Read the job's model into the entity view the exporter consumes, per ``language``.
 
     BNGL -> :class:`~pybnf.petab._bngl.BnglEntities`; SBML -> :class:`_SbmlModelView`
@@ -2662,7 +2667,8 @@ def _read_model(model_file, path, language):
             # the key set, the nominal source is the value (a value-less parameter -> None).
             parameters={p: ent.parameter_values.get(p) for p in ent.parameter_names},
             observable_names=ent.species_names,
-            compartment_names=ent.compartment_names)
+            compartment_names=ent.compartment_names,
+            rate_rule_names=(ent.rate_rule_names if sbml_backend == 'bngsim' else frozenset()))
     try:
         return parse_bngl_model(text)
     except PybnfError as exc:

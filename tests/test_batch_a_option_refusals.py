@@ -654,30 +654,30 @@ class TestTimeErrorCumulativeAndScaleRefusal:
     @pytest.mark.parametrize('sigma_t', ['0', '0.2'])
     @pytest.mark.parametrize('setting', [
         'normalization = zero', 'normalization Obs_A = zero', 'normalization meas.Obs_A = zero',
-        'normalization = floor 0.03, zero'])
-    def test_a_zscore_is_refused(self, tmp_path, monkeypatch, setting, sigma_t):
-        """The simulation was normalized with the mean and standard deviation of the dense grid,
-        and the data with those of the measured points."""
+        'normalization = floor 0.03, zero', 'normalization = peak', 'normalization = unit',
+        'normalization = floor 0.03', 'normalization Obs_A = peak'])
+    def test_a_normalization_by_the_whole_grid_is_refused(self, tmp_path, monkeypatch, setting,
+                                                          sigma_t):
+        """The simulation was normalized with the maximum, or the mean and standard deviation, of
+        the dense grid, and the data with those of the measured points."""
         _write_decay_files(tmp_path)
         lines = self._time_error_lines(
             'gaussian, sigma = fix_at 1', setting,
             'experiment: meas, data: meas.exp, t_end: 4, n_steps: 400')
         lines[2] = lines[2].replace('fix_at 0.2', f'fix_at {sigma_t}')
-        with pytest.raises(PybnfError, match='zero.*time_error') as refusal:
+        with pytest.raises(PybnfError, match='normalization = .*time_error') as refusal:
             _load_conf(tmp_path, lines, monkeypatch)
-        assert 'Obs_A' in str(refusal.value)
+        named = {name for name in ('init', 'peak', 'unit', 'floor', 'zero') if name in setting}
+        assert f"normalization = {' and '.join(sorted(named))} is set for Obs_A" in str(refusal.value)
         lines[2] = 'noise_model = gaussian, sigma = fix_at 1'
         _load_conf(tmp_path, lines, monkeypatch)                    # without a time_error
 
-    @pytest.mark.parametrize('method', ['init', 'peak', 'unit', 'floor 0.03'])
-    def test_other_normalizations_are_kept(self, tmp_path, monkeypatch, method):
+    def test_init_normalization_is_kept(self, tmp_path, monkeypatch):
         _write_decay_files(tmp_path)
         cfg = _load_conf(tmp_path, self._time_error_lines(
-            'gaussian, sigma = fix_at 1', f'normalization = {method}',
+            'gaussian, sigma = fix_at 1', 'normalization = init',
             'experiment: meas, data: meas.exp, t_end: 4, n_steps: 400'), monkeypatch)
-        (transform, columns), = cfg.config['normalization']['meas']
-        assert (transform if isinstance(transform, str) else transform[0]) == method.split()[0]
-        assert columns == ['Obs_A']
+        assert cfg.config['normalization']['meas'] == [('init', ['Obs_A'])]
 
     @staticmethod
     def _time_error_lines(noise, *lines):
@@ -1702,3 +1702,104 @@ class TestPlaceholderOrder:
             [('2', '')] * 3)
         with pytest.raises(PybnfError, match='reads observableParameter1_Xo.*do not list.*own'):
             import_job(yaml, tmp_path / 'back')
+
+
+class TestParameterThatARateRuleDrives:
+    """bngsim outputs a parameter or compartment that a rate rule drives, as it does a species.
+    RoadRunner outputs the species only, so there an ``A_SD`` is the noise column of ``A``."""
+
+    @staticmethod
+    def _write(tmp_path, backend, *lines, driven='parameter', model='m.xml'):
+        element = {
+            'parameter': '<parameter id="A_SD" value="40" constant="false"/>',
+            'compartment': '<compartment id="A_SD" size="40" spatialDimensions="3" constant="false"/>',
+        }
+        sbml = _RATE_RULE_SBML.format(**{kind: xml if kind == driven else ''
+                                         for kind, xml in element.items()})
+        (tmp_path / 'm.xml').write_text(sbml)
+        (tmp_path / 'm.ant').write_text(
+            "model m\n  species A; A = 100; k = 0.5; A_SD = 40;\n  A' = -k*A; A_SD' = -k*A_SD;\nend\n")
+        times = np.arange(4.0)
+        (tmp_path / 'meas.exp').write_text('# time\tA\tA_SD\n' + ''.join(
+            f'{t:g}\t{y:.10g}\t{y:.10g}\n' for t, y in zip(times, np.exp(-0.5 * times))))
+        return ['edition = 2', f'model: {model}', f'sbml_backend = {backend}',
+                'noise_model = gaussian, sigma = fix_at 1', 'experiment: meas, data: meas.exp',
+                'uniform_var = k 0.05 3', 'job_type = de', 'population_size = 4',
+                'max_iterations = 2', f'output_dir = {tmp_path / "out"}', *lines]
+
+    @pytest.mark.parametrize('driven, model, backend', [
+        pytest.param('parameter', 'm.xml', 'bngsim', marks=pytest.mark.bngsim_sbml),
+        pytest.param('compartment', 'm.xml', 'bngsim', marks=pytest.mark.bngsim_sbml),
+        pytest.param('parameter', 'm.ant', 'bngsim', marks=pytest.mark.bngsim_antimony),
+        pytest.param('parameter', 'm.ant', 'roadrunner', marks=pytest.mark.bngsim_antimony)])
+    def test_bngsim_scores_it(self, tmp_path, monkeypatch, driven, model, backend):
+        """The names must be those that a simulation returns, which is asked here. bngsim
+        simulates an Antimony model whatever the ``sbml_backend``."""
+        lines = self._write(tmp_path, backend, 'noise_model A_SD = gaussian, sigma = fix_at 3',
+                            'normalization = init', driven=driven, model=model)
+        config = _load_conf(tmp_path, lines, monkeypatch)
+        from . import recovery_harness as H
+        simulator, = H.build(config, 'de').model_list
+        out = simulator.copy_with_param_set(
+            PSet([config.variables[0].set_value(0.5)])).execute(str(tmp_path), 'run', 60)
+        assert {'A', 'A_SD'} <= set(out['meas'].cols)
+        (_method, columns), = config.config['normalization']['meas']
+        assert set(columns) == {'A', 'A_SD'}
+
+    @pytest.mark.roadrunner
+    def test_roadrunner_does_not(self, tmp_path, monkeypatch):
+        config = _load_conf(tmp_path, self._write(tmp_path, 'roadrunner', 'normalization = init'),
+                            monkeypatch)
+        assert config.config['normalization']['meas'] == [('init', ['A'])]
+        with pytest.raises(PybnfError, match="'A_SD', which does not match any scored column"):
+            _load_conf(tmp_path, self._write(
+                tmp_path, 'roadrunner', 'noise_model A_SD = gaussian, sigma = fix_at 3'),
+                monkeypatch)
+
+    def test_export_refuses_it_for_bngsim_only(self, tmp_path):
+        """The export left the column out without a message. It has no form for one (it refuses a
+        rate-rule parameter of any other name too)."""
+        (tmp_path / 'job.conf').write_text('\n'.join(self._write(tmp_path, 'bngsim')) + '\n')
+        with pytest.raises(PybnfError, match="'A_SD' matches no observable"):
+            export_job(tmp_path / 'job.conf', tmp_path / 'petab')
+        (tmp_path / 'job.conf').write_text('\n'.join(self._write(tmp_path, 'roadrunner')) + '\n')
+        export_job(tmp_path / 'job.conf', tmp_path / 'petab')
+        rows = (tmp_path / 'petab' / 'measurements.tsv').read_text().splitlines()
+        assert {row.split('\t')[0] for row in rows[1:]} == {'obs_A'}
+
+
+_RATE_RULE_SBML = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+<model id="m">
+<listOfCompartments><compartment id="cell" size="1" spatialDimensions="3" constant="true"/>
+{compartment}</listOfCompartments>
+<listOfSpecies><species id="A" compartment="cell" initialConcentration="100"
+ hasOnlySubstanceUnits="false" boundaryCondition="true" constant="false"/></listOfSpecies>
+<listOfParameters><parameter id="k" value="0.5" constant="true"/>{parameter}</listOfParameters>
+<listOfRules>""" + ''.join(
+    f'<rateRule variable="{name}"><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/>'
+    f'<cn>-1</cn><ci>k</ci><ci>{name}</ci></apply></math></rateRule>' for name in ('A', 'A_SD')
+) + '</listOfRules>\n</model></sbml>\n'
+
+
+def test_an_export_reads_through_a_link_to_a_shared_measurement_params_file(tmp_path):
+    """The two experiments share one file, and one names it through a symbolic link."""
+    _write_decay_files(tmp_path, exp_text='# time\tObs_A\tTotal\n0\t100\t100\n1\t61\t100\n')
+    (tmp_path / 'decay.bngl').write_text(_DECAY_BNGL.replace(
+        '  Molecules Obs_A A()\n', '  Molecules Obs_A A()\n  Molecules Total A()\n'))
+    (tmp_path / 'a.exp').write_text('# time\tObs_A\n0\t100\n1\t61\n')
+    _write_mp(tmp_path, [f'Total\t{t}\tnoiseParameter1_obs_Total\t{s}' for t, s in ((0, 2), (1, 3))])
+    (tmp_path / 'link.tsv').symlink_to('mp.tsv')
+    (tmp_path / 'job.conf').write_text('\n'.join([
+        'edition = 2', 'model: decay.bngl', 'noise_model = gaussian, sigma = fix_at 1',
+        'noise_model Total = gaussian, sigma = formula noiseParameter1_obs_Total',
+        'experiment: one, data: meas.exp, measurement_params: mp.tsv',
+        'experiment: two, data: a.exp, measurement_params: link.tsv',
+        'uniform_var = k 0.05 3.0', 'job_type = de', 'population_size = 6',
+        'max_iterations = 5']) + '\n')
+    export_job(tmp_path / 'job.conf', tmp_path / 'petab')
+    header, *rows = [line.split('\t') for line in
+                     (tmp_path / 'petab' / 'measurements.tsv').read_text().splitlines()]
+    bound = [dict(zip(header, row)) for row in rows]
+    assert [row['noiseParameters'] for row in bound if row['observableId'] == 'obs_Total'] == [
+        '2', '3']
