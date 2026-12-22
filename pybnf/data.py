@@ -61,8 +61,9 @@ def sd_companions(columns, indvar):
     """The columns that are the ``<obs>_SD`` noise companion of another of ``columns``.
 
     A name that ends in ``_SD`` is a companion only next to the column it belongs to. Alone, it
-    is an observable whose own name ends that way, and the fit scores it. The independent
-    variable has no companion.
+    is an observable whose own name ends that way, and the fit scores it. So it does if the job
+    has an output of that name, which the caller has to check. The independent variable has no
+    companion.
     """
     columns = set(columns)
     return {c for c in columns

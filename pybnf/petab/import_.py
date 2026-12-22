@@ -102,6 +102,7 @@ job carries the edited model and no fixed row -- the same problem.
 import math
 import re
 from collections import Counter, namedtuple
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -156,6 +157,9 @@ from ._tsv import num
 # A bare model-entity name (an observableFormula in the common case). Anything with
 # operators / calls / whitespace is an expression for the deferred sympy layer.
 _IDENTIFIER = re.compile(r'[A-Za-z_]\w*\Z')
+
+# A name anywhere in a PEtab math formula. The exponent of a number (``1e5``) is no name.
+_FORMULA_NAME = re.compile(r'(?<!\w)[A-Za-z_]\w*')
 
 # A PEtab per-measurement placeholder anywhere in a formula (``observableParameter1_<id>`` /
 # ``noiseParameter2_<id>``). Phase 1 substitutes a constant-per-observable placeholder away
@@ -391,6 +395,7 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     refuse_unlisted_parameter_ids(
         parameter_rows, models, model_texts, observable_rows, measurement_rows,
         written_condition_rows, mapping_rows)
+    observable_rows = [_with_positional_placeholders(row) for row in observable_rows]
 
     # Observables -> the observableId -> model-column map (the data pivot's column order)
     # plus the measurement models (id, formula) synthesized from expression
@@ -1648,20 +1653,59 @@ def _measured_directives(lines, measured_columns, noise_ids, elsewhere):
     return kept
 
 
+def _with_positional_placeholders(row):
+    """An observables ``row`` whose placeholders have the names the rest of the import binds
+    values by: ``observableParameter${n}_<id>`` for the n-th of its observable placeholders and
+    ``noiseParameter${n}_<id>`` for the n-th of its noise placeholders.
+
+    PEtab v2 lets a placeholder have any name, and gives the n-th value of a measurement row to
+    the n-th placeholder the observable declares. Read by the number in its name instead,
+    ``observableParameter2_X;observableParameter1_X`` got the two values swapped.
+    """
+    renamed = {}
+    declared = {}
+    for kind, cell in (('observableParameter', row.observable_placeholders),
+                       ('noiseParameter', row.noise_placeholders)):
+        names = [name.strip() for name in (cell or '').split(';') if name.strip()]
+        declared[kind] = ';'.join(f'{kind}{n}_{row.observable_id}'
+                                  for n in range(1, len(names) + 1)) or None
+        for n, name in enumerate(names, start=1):
+            if name in renamed:
+                raise PybnfError(
+                    f"Observable '{row.observable_id}' declares the placeholder '{name}' twice",
+                    f"The PEtab observable '{row.observable_id}' lists the placeholder '{name}' "
+                    f"twice in observablePlaceholders and noisePlaceholders, so it would take two "
+                    f"values. PEtab requires each placeholder to be listed once.")
+            renamed[name] = f'{kind}{n}_{row.observable_id}'
+    read = set(_FORMULA_NAME.findall(f'{row.observable_formula} {row.noise_formula}'))
+    undeclared = sorted((read - set(renamed)) & set(renamed.values()))
+    if undeclared:
+        raise PybnfError(
+            f"Observable '{row.observable_id}' uses the placeholder '{undeclared[0]}' but does "
+            f"not declare it",
+            f"A formula of the PEtab observable '{row.observable_id}' reads "
+            f"{', '.join(undeclared)}, which its observablePlaceholders and noisePlaceholders do "
+            f"not list, although they list {', '.join(sorted(renamed))}. PEtab gives the values "
+            f"of a measurement row to the placeholders in the order of that list.")
+
+    def positional(formula):
+        return formula and _FORMULA_NAME.sub(
+            lambda match: renamed.get(match.group(), match.group()), formula)
+
+    return replace(row, observable_formula=positional(row.observable_formula),
+                   noise_formula=positional(row.noise_formula),
+                   observable_placeholders=declared['observableParameter'],
+                   noise_placeholders=declared['noiseParameter'])
+
+
 def _unused_placeholders(observable_rows):
-    """The per-measurement placeholders that an observable declares and none of its formulas uses,
-    by the positional name (``observableParameter${n}_<id>``, ``noiseParameter${n}_<id>``) that
-    the binding table gives them. PEtab v2 lets a declared placeholder have any name."""
+    """The placeholders that an observable declares and none of its formulas uses, for rows whose
+    placeholders have their positional names (:func:`_with_positional_placeholders`)."""
     unused = set()
     for row in observable_rows:
-        read = set(re.findall(r'\w+', f'{row.observable_formula} {row.noise_formula}'))
-        for kind, declared in (('observableParameter', row.observable_placeholders),
-                               ('noiseParameter', row.noise_placeholders)):
-            names = [name.strip() for name in (declared or '').split(';') if name.strip()]
-            for n, name in enumerate(names, start=1):
-                position = f'{kind}{n}_{row.observable_id}'
-                if not {name, position} & read:
-                    unused.add(position)
+        read = set(_FORMULA_NAME.findall(f'{row.observable_formula} {row.noise_formula}'))
+        for cell in (row.observable_placeholders, row.noise_placeholders):
+            unused |= {name for name in (cell or '').split(';') if name} - read
     return unused
 
 

@@ -1,7 +1,7 @@
 """Classes and methods for configuring the fitting run"""
 
 
-from .data import Data, DuplicateColumnError, sd_companions
+from .data import Data, DuplicateColumnError, has_no_observed_value, sd_companions
 from . import objective  # noqa: F401 -- imported for its side effect: running the module fires the @register_objfunc decorators, populating OBJFUNC_REGISTRY before _load_obj_func dispatches.
 from . import algorithms  # noqa: F401 -- imported for its side effect: running the leaves fires the @register_fit_type decorators, populating FIT_TYPE_REGISTRY (incl. each method's config schema) before _build_config dispatches. No cycle: nothing in algorithms/ imports config.
 from .registry import OBJFUNC_REGISTRY, FIT_TYPE_REGISTRY
@@ -317,6 +317,8 @@ class Configuration:
         self._check_edition()
 
         self._data_map = dict()  # Internal structure to help get both regular and mutant data to the right place
+        self._model_files = {}    # model name -> the file it was loaded from
+        self._entities_read = {}  # model file -> its named entities (see _model_entities)
         self.models = self._load_models()
         logger.debug('Loaded models')
         self._load_actions()
@@ -408,6 +410,8 @@ class Configuration:
         self._refuse_normalized_counts()
         # design_grid adds extra simulated rows that alter row-coupled transforms (#823).
         self._refuse_design_grid_conflicts()
+        # ...and so does the dense grid of a time_error experiment (#820).
+        self._refuse_zscore_on_a_time_error_grid()
         self._refuse_normalized_measurement_columns()
         # Analytic per-series scaling (ADR-0066) is resolved in _postprocess_normalization, so it
         # attaches to the (already-built) objective here, after the normalization grid is compiled.
@@ -1157,6 +1161,7 @@ class Configuration:
                 raise PybnfError(f'Multiple models with the name "{model.name}". Please give all your models different names. ')
             md[model.name] = model
             self._data_map[model.name] = self.config[mf]  # List of exp files associated with this model
+            self._model_files[model.name] = mf
 
         self._validate_analytical_data_key()
         self._add_inline_analytical_target(md)
@@ -2867,6 +2872,29 @@ class Configuration:
                     "and alter the objective.",
                     "Remove 'design_grid' (and 'design_t_end'), or use analytic 'scale' normalization.")
 
+    def _refuse_zscore_on_a_time_error_grid(self):
+        """Refuse ``normalization = zero`` with a ``time_error``, whatever its ``sigma_t`` (#820).
+
+        A ``time_error`` experiment is simulated on a dense grid over ``[t_start, t_end]``. The
+        z-score takes the mean and the standard deviation of all the simulated rows, so it would
+        use those of the grid, and the data were normalized with those of the measured points.
+        ``init``, ``peak``, ``unit`` and ``floor`` read the first and the extreme values of the
+        curve, which a denser grid only resolves better.
+        """
+        if ('time_error', None) not in self.config:
+            return
+        columns = sorted({column for groups in (self.config.get('normalization') or {}).values()
+                          for transform, cols in groups if transform == 'zero' for column in cols})
+        if columns:
+            raise PybnfError(
+                "normalization = zero is not supported with time_error",
+                f"normalization = zero is set for {', '.join(columns)}, in a fit with a "
+                f"time_error. Such an experiment is simulated on a dense grid of times, and the "
+                f"z-score would use the mean and the standard deviation of the whole grid, not "
+                f"those of the measured points, so the simulation and the data would be on "
+                f"different scales.",
+                "Remove 'time_error', or use another normalization (init, peak or unit).")
+
     def _time_error_timecourse(self, name, method, fields):
         """A uniform dense grid over ``[t_start, t_end]`` for a marginalized (``time_error``)
         experiment (ADR-0112, #587).
@@ -3423,29 +3451,16 @@ class Configuration:
         ``materialize``, so both are **excluded** from ``namespace_symbols``, and ``derived`` lets
         the loader **inline** a formula that references one down to the entities it is computed
         from."""
-        from ._bngl_parameters import read_bngl_file
-        from .petab._bngl import parse_model as parse_bngl
-        from .petab._sbml import parse_model as parse_sbml
         namespace = set()
         constants = {}
         derived = {}
         for mf in self.config['models']:
-            if mf.endswith('.xml') or mf.endswith('.ant'):
-                text = Path(self._absolute(mf)).read_text(encoding='utf-8', errors='replace')
-                if mf.endswith('.ant'):
-                    # Convert Antimony -> SBML text the same way the model loader does, so the
-                    # SBML scanner sees the model's species/parameters (#463). A .ant model
-                    # already needs the antimony package to run at all, so requiring it to
-                    # validate a .ant measurement formula is consistent.
-                    from .bngsim_antimony_model import _antimony_text_to_sbml_text
-                    text = _antimony_text_to_sbml_text(text, self._absolute(mf))
-                ent = parse_sbml(text)
+            ent = self._model_entities(mf)
+            if mf.endswith(('.xml', '.ant')):
                 namespace |= ent.namespace_symbols
                 constants.update(ent.constants)
                 derived.update(ent.derived_symbols)
             else:  # .bngl -- the BNGL ParamList (parameters u observables u functions)
-                # Read keeping a lone \r, which BNG2.pl does not read as a line break (#1097).
-                ent = parse_bngl(read_bngl_file(self._absolute(mf)))
                 namespace |= (set(ent.parameters) | set(ent.observable_names)
                               | set(ent.function_names))
                 for name, rhs in ent.parameters.items():
@@ -3454,6 +3469,29 @@ class Configuration:
                     except (TypeError, ValueError):
                         pass  # an expression-valued parameter is not a numeric constant
         return namespace, constants, derived
+
+    def _model_entities(self, mf):
+        """The named entities of model file ``mf``, read from the file: a
+        :class:`~pybnf.petab._sbml.SbmlEntities` for an SBML or Antimony model, else a
+        :class:`~pybnf.petab._bngl.BnglEntities`. Each file is read once per configuration."""
+        from ._bngl_parameters import read_bngl_file
+        from .petab._bngl import parse_model as parse_bngl
+        from .petab._sbml import parse_model as parse_sbml
+        if mf not in self._entities_read:
+            if mf.endswith(('.xml', '.ant')):
+                text = Path(self._absolute(mf)).read_text(encoding='utf-8', errors='replace')
+                if mf.endswith('.ant'):
+                    # Convert Antimony -> SBML text the same way the model loader does, so the
+                    # SBML scanner sees the model's species/parameters (#463). A .ant model
+                    # already needs the antimony package to run at all, so requiring it to
+                    # validate a .ant measurement formula is consistent.
+                    from .bngsim_antimony_model import _antimony_text_to_sbml_text
+                    text = _antimony_text_to_sbml_text(text, self._absolute(mf))
+                self._entities_read[mf] = parse_sbml(text)
+            else:
+                # Read keeping a lone \r, which BNG2.pl does not read as a line break (#1097).
+                self._entities_read[mf] = parse_bngl(read_bngl_file(self._absolute(mf)))
+        return self._entities_read[mf]
 
     def _load_simulators(self):
 
@@ -3791,15 +3829,18 @@ class Configuration:
         # silently drop it (mirrors `_attach_per_measurement_models`).
         cumulative_cols = objective._build_cumulative_cols(self.config)
         if cumulative_cols:
-            from .measurement.time_error import MarginalizedTimeObjective
-            if isinstance(obj, MarginalizedTimeObjective):
+            if ('time_error', None) in self.config:
+                # Not only for the marginal-time objective: 'sigma_t = fix_at 0' keeps the
+                # ordinary one, but the experiment is still simulated on the dense grid.
                 raise UnknownObjectiveFunctionError(
                     'cumulative is not supported with time_error',
                     f"The cumulative->incident prediction transform "
-                    f"({', '.join(sorted(cumulative_cols))}) cannot be combined with time_error "
-                    f"marginalization: MarginalizedTimeObjective integrates over the raw "
-                    f"simulated trajectory and does not difference cumulative counts (#820). "
-                    f"Remove 'cumulative' or remove 'time_error'.")
+                    f"({', '.join(sorted(cumulative_cols))}) cannot be combined with time_error, "
+                    f"whatever its sigma_t. It subtracts the count of the simulated row before, "
+                    f"and a time_error experiment is simulated on a dense grid of times, so the "
+                    f"result would be the increase over one step of that grid, not over the time "
+                    f"between two data points (#820). Remove 'cumulative' or remove "
+                    f"'time_error'.")
             if not isinstance(obj, objective.SummationObjective):
                 raise UnknownObjectiveFunctionError(
                     'cumulative is not available for a column-joint objective',
@@ -3870,14 +3911,13 @@ class Configuration:
         counts are drawn from its own noise model, ``cumulative`` flag included
         (``Adaptive_MCMC._noise_draw_spec``), which checks that the simulation has the column.
         """
-        # The parser stores 'cumulative' beside the noise_model key of the same line.
-        named = sorted({k[1] for k in self.config
-                        if isinstance(k, tuple) and k[0] in ('noise_model', 'cumulative')
-                        and k[1] is not None})
+        # A 'cumulative' flag is on a noise_model line, whose own key is stored beside it.
+        named = sorted(k[1] for k in self.config
+                       if isinstance(k, tuple) and k[0] == 'noise_model' and k[1] is not None)
         if not named:
             return
-        scored = {c for model_data in self.exp_data.values() for d in model_data.values()
-                  for c in self._scored_columns_of(d)}
+        scored = {c for m, model_data in self.exp_data.items() for d in model_data.values()
+                  for c in self._scored_columns_of(m, d)}
         drawn = set(self.config.get('output_noise_trajectory') or ())
         for obs in named:
             if obs not in scored | drawn:
@@ -3891,14 +3931,16 @@ class Configuration:
 
     def _refuse_time_error_noise(self):
         """Refuse a noise scale or family that the marginal-time likelihood cannot integrate
-        (#820). Each of these loaded, and then failed at every evaluation of the fit."""
+        (#820). Each of these loaded, and then failed at every evaluation of the fit. A column
+        with no reading is never scored, so its noise model is not judged."""
         from .measurement.time_error import MarginalizedTimeObjective
         if not isinstance(self.obj, MarginalizedTimeObjective):
             return
-        for model_data in self.exp_data.values():
+        for m, model_data in self.exp_data.items():
             for d in model_data.values():
-                for column in sorted(self._scored_columns_of(d)):
-                    self.obj.refuse_unsupported_noise(column)
+                for column in sorted(self._scored_columns_of(m, d)):
+                    if not has_no_observed_value(d[column]):
+                        self.obj.refuse_unsupported_noise(column)
 
     def _check_measurement_params(self):
         """Cross-check ``measurement_params:`` tables against noise and measurement-model
@@ -3928,12 +3970,12 @@ class Configuration:
                 expected |= pm_models[col].placeholders()
             return expected
 
-        scored_anywhere = {c for model_data in self.exp_data.values() for d in model_data.values()
-                           for c in self._scored_columns_of(d)}
-        for model_data in self.exp_data.values():
+        scored_anywhere = {c for m, model_data in self.exp_data.items()
+                           for d in model_data.values() for c in self._scored_columns_of(m, d)}
+        for m, model_data in self.exp_data.items():
             for exp_name, d in model_data.items():
                 table = getattr(d, 'measurement_params', None) or {}
-                scored_cols = self._scored_columns_of(d)
+                scored_cols = self._scored_columns_of(m, d)
                 # Forward: every (column, placeholder) in measurement_params must be read.
                 for col in sorted(table):
                     by_ph = table[col]
@@ -3963,8 +4005,7 @@ class Configuration:
                     expected = _expected_placeholders(col)
                     if not expected:
                         continue
-                    col_vals = np.asarray(d[col], dtype=float)
-                    if col_vals.size == 0 or np.all(np.isnan(col_vals)):
+                    if has_no_observed_value(d[col]):
                         continue
                     bound = table.get(col) or {}
                     for ph in sorted(expected):
@@ -4105,27 +4146,50 @@ class Configuration:
         self._require_additive_scale(analytic_scale)
         self.obj._analytic_scale = analytic_scale
 
-    def _scored_columns_of(self, data):
-        """The columns of ``data`` that hold readings of an observable: all but the independent
-        variable and the noise columns."""
-        return set(data.cols) - self._noise_columns_of(data) - {data.indvar}
+    def _output_names_of(self, model_name):
+        """The names a data column of model ``model_name`` can be scored against: the observables
+        and functions of a BNGL model, the species of an SBML or Antimony model, and the
+        observables that an ``observable: <id>, formula: ...`` line defines. A BNGL function
+        counts even if a legacy action leaves it out of its output (``print_functions=>0``)."""
+        names = {k[1] for k in self.config if isinstance(k, tuple) and k[0] == 'measurement'}
+        mf = self._model_files.get(model_name)
+        if mf is None:       # an analytical target, which has no file and no named outputs
+            return names
+        entities = self._model_entities(mf)
+        if mf.endswith(('.xml', '.ant')):
+            return names | entities.species_names
+        return (names | entities.observable_names | entities.function_names
+                | entities.labelled_function_names)
 
-    def _noise_columns_of(self, data):
-        """The columns of ``data`` that a noise model reads as a per-point scale, not as an
-        observable: the ``<obs>_SD`` of every other column (:func:`~pybnf.data.sd_companions`),
-        and any column a ``noise_model`` source reads from the data, such as ``<obs>_err`` under
-        ``sigma = read_exp_file _err``.
+    def _scored_columns_of(self, model_name, data):
+        """The columns of ``data``, an experiment of model ``model_name``, that hold readings of an
+        observable: all but the independent variable and the noise columns."""
+        return set(data.cols) - self._noise_columns_of(model_name, data) - {data.indvar}
+
+    def _noise_columns_of(self, model_name, data):
+        """The columns of ``data``, an experiment of model ``model_name``, that a noise model reads
+        as a per-point scale, not as an observable: the ``<obs>_SD`` of every other column
+        (:func:`~pybnf.data.sd_companions`), and any column a ``noise_model`` source reads from
+        the data, such as ``<obs>_err`` under ``sigma = read_exp_file _err``.
+
+        An ``<obs>_SD`` that is itself the name of an output of the model is no companion: the
+        objective scores every data column that the simulation provides
+        (:func:`~pybnf.objective._refuse_unmatched_columns`).
 
         Whole-fit and per-file normalization leave these out. Normalization transforms the
         simulation output, which has no such column, so including one failed every evaluation,
         and the error named a missing simulated column, not the cause (#1030).
         """
         noise = sd_companions(data.cols, data.indvar)
+        if noise:
+            noise -= self._output_names_of(model_name)
         spec_for = getattr(getattr(self, 'obj', None), '_spec_for', None)
         if spec_for is None:
             return noise
         overrides = getattr(self.obj, 'overrides', {}) or {}
         for column in data.cols:
+            if column == data.indvar:
+                continue
             _family, sources = spec_for(column)
             for source in sources.values():
                 read = source.exp_column(column)
@@ -5604,7 +5668,7 @@ class Configuration:
         for m in self.exp_data:
             for dk in self.exp_data[m]:
                 d = self.exp_data[m][dk]
-                noise = self._noise_columns_of(d)
+                noise = self._noise_columns_of(m, d)
                 cols = [c for c in d.cols if d.cols[c] != 0 and c not in noise]
                 all_observables.update(cols)
                 exp_name = dk_to_name.get((m, dk), dk)
@@ -5715,7 +5779,7 @@ class Configuration:
                 checkval(val)
                 exp_cols = [c for c in self.exp_data[m][suff].cols
                             if self.exp_data[m][suff].cols[c] != 0
-                            and c not in self._noise_columns_of(self.exp_data[m][suff])]
+                            and c not in self._noise_columns_of(m, self.exp_data[m][suff])]
                 if not exp_cols:
                     continue
                 val = [(val, exp_cols)]
@@ -5749,7 +5813,8 @@ class Configuration:
                             raise PybnfError(f"Invalid normalization column {c} for file {ef}",
                                              f"Specified normalization for column {c} in file {ef}, but that file does "
                                              "not contain that column name." + seedoc)
-                        if c[-3:] == '_SD' and c in self._noise_columns_of(self.exp_data[m][suff]):
+                        if (c[-3:] == '_SD'
+                                and c in self._noise_columns_of(m, self.exp_data[m][suff])):
                             logger.info(f'Removing {c} from the normalization list')
                             print1(f"Warning: You specified a normalization for {c}, but I can't normalize a "
                                    "standard deviation separately, because it's not an output of the simulation. "

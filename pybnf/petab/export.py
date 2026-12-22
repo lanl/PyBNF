@@ -451,7 +451,7 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
     observable_rows, column_to_observable_id, column_means = _observable_rows(
         experiments, registry, noise, per_obs_noise, inline_functions, measurement_models)
     _check_export_measurement_params(
-        experiments, noise, per_obs_noise, measurement_models)
+        experiments, registry, noise, per_obs_noise, measurement_models)
 
     def _noise_values_for(exp):
         # A column-mean sigma that differs between experiments (#894) is written row by row:
@@ -1881,7 +1881,7 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
     column_models = {}
     for exp in experiments:
         mf = exp['model']
-        noise_cols = _sd_companions_of(exp)
+        noise_cols = _noise_columns_of(exp, registry[mf], noise, per_obs_noise, measurement_models)
         for data in exp['datas']:
             indvar = data.indvar if data.indvar is not None else _independent_variable(data)
             for col in sorted(data.cols, key=data.cols.get):
@@ -1940,15 +1940,25 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
     return observable_rows, column_to_observable_id, column_means
 
 
-def _sd_companions_of(exp):
-    """The ``<obs>_SD`` noise columns of one experiment, judged as the fit judges them: on the
-    columns of all its replicates together."""
+def _noise_columns_of(exp, model, noise, per_obs_noise, measurement_models):
+    """The noise columns of one experiment, judged as the fit judges them
+    (``Configuration._noise_columns_of``), on the columns of all its replicates together: the
+    ``<obs>_SD`` of every other column, unless the model or a measurement model has an output of
+    that name, and any column a ``read_exp_file`` noise source reads."""
     data0 = exp['datas'][0]
-    return sd_companions({col for data in exp['datas'] for col in data.cols},
-                         data0.indvar if data0.indvar is not None else _independent_variable(data0))
+    indvar = data0.indvar if data0.indvar is not None else _independent_variable(data0)
+    columns = {col for data in exp['datas'] for col in data.cols}
+    outputs = (model.observable_names | model.function_names | model.labelled_function_names
+               | set(measurement_models))
+    noise_cols = sd_companions(columns, indvar) - outputs
+    for col in columns - {indvar}:
+        _dist, verb, arg = per_obs_noise.get(col, noise)
+        if verb == 'read_exp_file' and arg:
+            noise_cols.add(f'{col}{arg}')
+    return noise_cols
 
 
-def _check_export_measurement_params(experiments, noise, per_obs_noise, measurement_models):
+def _check_export_measurement_params(experiments, registry, noise, per_obs_noise, measurement_models):
     """Cross-check each experiment's ``measurement_params:`` sidecar against noise and
     measurement-model placeholders in both directions before exporting (#958)."""
     measurement_models = measurement_models or {}
@@ -1969,12 +1979,8 @@ def _check_export_measurement_params(experiments, noise, per_obs_noise, measurem
 
     def _scored_and_measured(exp):
         """The observable columns of one experiment, and those of them with a reading."""
-        noise_cols = _sd_companions_of(exp)
-        columns = {col for data in exp['datas'] for col in data.cols}
-        for col in columns:
-            _dist, verb, arg = per_obs_noise.get(col, noise)
-            if verb == 'read_exp_file' and arg:
-                noise_cols.add(f'{col}{arg}')
+        noise_cols = _noise_columns_of(exp, registry[exp['model']], noise, per_obs_noise,
+                                       measurement_models)
         scored, measured = set(), set()
         for data in exp['datas']:
             indvar = data.indvar if data.indvar is not None else _independent_variable(data)

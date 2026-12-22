@@ -1783,7 +1783,7 @@ def test_a_noise_trajectory_under_a_time_error_is_refused(tmp_path, monkeypatch)
         'adaptive = 10', 'sample_every = 1',
         'experiment: epi, data: cases.exp, t_end: 14, n_steps: 140',
         'uniform_var = beta 0.3 1.2', 'uniform_var = gamma 0.1 0.5',
-        'noise_model = neg_bin, dispersion = fix_at 20, location = mean, '
+        'noise_model = gaussian, sigma = fix_at 20, '
         'time_error = truncated_normal, sigma_t = fix_at 0.3',
         'output_noise_trajectory = cases']) + '\n')
     monkeypatch.chdir(tmp_path)

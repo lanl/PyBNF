@@ -284,9 +284,11 @@ def _unsupported_scored_output(model, exp_data, constraints=None):
     ``_execute_actions`` tracks it. A scan from a state an ODE run left routes to
     ``_scan_carried_state`` and is differentiated, so it is allowed.
 
-    An unscored scan needs no sensitivities and runs (#475). A scored output is one the
-    objective or a constraint reads (:func:`scored_suffixes`): one read by a constraint alone was
-    refused only at the first evaluation, after a refine's whole search.
+    An unscored scan needs no sensitivities (#475), so none is judged here. The backend still
+    refuses one of two kinds at the first evaluation: a continuation from the seed, and a scan
+    from the seed state put back by its label after a run. A scored output is one the objective
+    or a constraint reads (:func:`scored_suffixes`): one read by a constraint alone was refused
+    only at the first evaluation, after a refine's whole search.
     """
     outputs = scored_suffixes(model, exp_data, constraints)
     if not outputs:

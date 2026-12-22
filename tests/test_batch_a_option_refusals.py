@@ -13,7 +13,7 @@ from pybnf.algorithms.optimizers.gntr import GNTRAlgorithm
 from pybnf.algorithms.optimizers.gradient_base import _unsupported_scored_output
 from pybnf.algorithms.samplers.adaptive_mcmc import Adaptive_MCMC
 from pybnf.config import Configuration
-from pybnf.data import Data
+from pybnf.data import Data, sd_companions
 from pybnf.measurement.time_error import (
     FixedTimeError,
     TruncatedNormalTimeError,
@@ -26,7 +26,8 @@ from pybnf.petab.import_ import import_job
 from pybnf.printing import PybnfError
 from pybnf.pset import PSet
 
-from .test_batch_a_option_refusals_review import _write_petab
+from .test_batch_a_option_refusals_review import (
+    _DATA, _HALF_DECAY, _TIMES, _lint_errors, _load_text, _score, _write_petab)
 
 _DECAY_BNGL = """\
 begin model
@@ -630,18 +631,15 @@ class TestTimeErrorCumulativeAndScaleRefusal:
         with pytest.raises(PybnfError, match='scale.*time_error|time_error.*scale'):
             _load_conf(tmp_path, lines, monkeypatch)
 
-    @pytest.mark.parametrize('transform', ['cumulative', 'scale'])
-    def test_zero_sigma_t_is_the_ordinary_likelihood_and_still_transforms(
-            self, tmp_path, monkeypatch, transform):
-        """``sigma_t = fix_at 0`` keeps the ordinary per-point objective, which applies both
-        transforms. The expected scores are computed here with numpy."""
+    def test_zero_sigma_t_is_the_ordinary_likelihood_and_still_scales(self, tmp_path, monkeypatch):
+        """``sigma_t = fix_at 0`` keeps the ordinary per-point objective, which profiles the scale
+        over the data points. The expected score is computed here with numpy."""
         _write_decay_files(tmp_path)
         cfg = _load_conf(tmp_path, [
             'edition = 2', 'model: decay.bngl',
             'noise_model = gaussian, sigma = fix_at 0.5, time_error = truncated_normal, '
             'sigma_t = fix_at 0',
-            'noise_model Obs_A = gaussian, sigma = fix_at 0.5, cumulative'
-            if transform == 'cumulative' else 'normalization Obs_A = scale',
+            'normalization Obs_A = scale',
             'experiment: meas, data: meas.exp, t_end: 2, n_steps: 2', 'uniform_var = k 0.05 3.0',
             'job_type = de', 'population_size = 6', 'max_iterations = 5',
             f'output_dir = {tmp_path / "out"}'], monkeypatch)
@@ -649,10 +647,37 @@ class TestTimeErrorCumulativeAndScaleRefusal:
         sim = Data()
         sim.data = sim._read_file_lines(
             ['# time Obs_A\n'] + [f'{t} {v}\n' for t, v in enumerate(s)], r'\s+')
-        predicted = (np.diff(s, prepend=0.0) if transform == 'cumulative'
-                     else s * np.sum(s * y) / np.sum(s * s))
+        predicted = s * np.sum(s * y) / np.sum(s * s)
         got = cfg.obj.evaluate_multiple({'decay': {'meas': sim}}, cfg.exp_data, [])
         assert got == pytest.approx(np.sum((predicted - y) ** 2) / (2 * 0.5 ** 2), rel=1e-10)
+
+    @pytest.mark.parametrize('sigma_t', ['0', '0.2'])
+    @pytest.mark.parametrize('setting', [
+        'normalization = zero', 'normalization Obs_A = zero', 'normalization meas.Obs_A = zero',
+        'normalization = floor 0.03, zero'])
+    def test_a_zscore_is_refused(self, tmp_path, monkeypatch, setting, sigma_t):
+        """The simulation was normalized with the mean and standard deviation of the dense grid,
+        and the data with those of the measured points."""
+        _write_decay_files(tmp_path)
+        lines = self._time_error_lines(
+            'gaussian, sigma = fix_at 1', setting,
+            'experiment: meas, data: meas.exp, t_end: 4, n_steps: 400')
+        lines[2] = lines[2].replace('fix_at 0.2', f'fix_at {sigma_t}')
+        with pytest.raises(PybnfError, match='zero.*time_error') as refusal:
+            _load_conf(tmp_path, lines, monkeypatch)
+        assert 'Obs_A' in str(refusal.value)
+        lines[2] = 'noise_model = gaussian, sigma = fix_at 1'
+        _load_conf(tmp_path, lines, monkeypatch)                    # without a time_error
+
+    @pytest.mark.parametrize('method', ['init', 'peak', 'unit', 'floor 0.03'])
+    def test_other_normalizations_are_kept(self, tmp_path, monkeypatch, method):
+        _write_decay_files(tmp_path)
+        cfg = _load_conf(tmp_path, self._time_error_lines(
+            'gaussian, sigma = fix_at 1', f'normalization = {method}',
+            'experiment: meas, data: meas.exp, t_end: 4, n_steps: 400'), monkeypatch)
+        (transform, columns), = cfg.config['normalization']['meas']
+        assert (transform if isinstance(transform, str) else transform[0]) == method.split()[0]
+        assert columns == ['Obs_A']
 
     @staticmethod
     def _time_error_lines(noise, *lines):
@@ -970,6 +995,7 @@ class TestUnmatchedPerObservableNameRefusal:
             export_job(conf_path, tmp_path / 'petab_out')
         assert 'ObsA' in exc_info.value.message
         assert 'Obs_A' in exc_info.value.message
+        assert 'has no effect: remove it' in exc_info.value.message
 
 
 # =============================================================================
@@ -1247,6 +1273,24 @@ class TestMeasurementParamsCrossCheck:
                 export_job(tmp_path / 'job.conf', tmp_path / f'pet_{reading}')
 
     @pytest.mark.petab
+    def test_a_column_read_as_noise_needs_no_values(self, tmp_path, monkeypatch):
+        """Obs_A_err is the noise of Obs_A. Taken for an observable, it had the whole-fit noise
+        model, and the values of its own noiseParameter1_Obs_B were missing."""
+        lines = self._two_experiments(tmp_path, ['Obs_B'])[:-5]
+        lines[2:] = ['noise_model = normal, sigma = formula noiseParameter1_Obs_B',
+                     'noise_model Obs_A = normal, sigma = read_exp_file _err',
+                     'experiment: meas, data: meas.exp, measurement_params: mp.tsv',
+                     'uniform_var = k 0.05 3.0', 'job_type = de', 'population_size = 6',
+                     'max_iterations = 5']
+        (tmp_path / 'meas.exp').write_text(
+            '# time\tObs_A\tObs_A_err\tObs_B\n0\t100\t1\t99\n1\t61\t2\t60\n2\t37\t3\t38\n')
+        _load_conf(tmp_path, lines, monkeypatch)
+        export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+        found = _exported(tmp_path / 'pet')
+        assert {name: [float(sigma) for _, _, sigma in rows] for name, rows in found.items()} == {
+            'obs_Obs_A': [1, 2, 3], 'obs_Obs_B': [2, 5, 4]}
+
+    @pytest.mark.petab
     @pytest.mark.parametrize('rows', ['same', 'different'])
     @pytest.mark.parametrize('kind', ['observable', 'noise'])
     def test_import_refuses_a_parameter_that_only_an_unused_placeholder_takes(
@@ -1318,3 +1362,292 @@ class TestObservableThatEndsInSD:
                 _DECAY_BNGL_LEGACY.replace('Obs_A', 'Spread_SD'))
         cfg = _load_conf(tmp_path, lines, monkeypatch)
         assert cfg.config['normalization']['meas'] == [('init', ['Spread_SD'])]
+
+
+class TestObservableNamedLikeTheNoiseOfAnother:
+    """The data has columns Obs_A and Obs_A_SD, and the job has an output of each name. The
+    objective scores both."""
+
+    EXP = '# time\tObs_A\tObs_A_SD\n0\t4\t9\n1\t2\t6\n2\t1\t3\n'
+    MODEL = _TWO_OBSERVABLES.replace('Obs_B', 'Obs_A_SD')
+    FUNCTION = _DECAY_BNGL.replace(
+        'end observables\n',
+        'end observables\nbegin functions\n  %sObs_A_SD() = 2*Obs_A\nend functions\n')
+
+    def _load(self, tmp_path, monkeypatch, model, *lines):
+        _write_decay_files(tmp_path, exp_text=self.EXP)
+        (tmp_path / 'decay.bngl').write_text(model)
+        return _load_conf(tmp_path, [*TestObservableThatEndsInSD.LINES, *lines], monkeypatch)
+
+    @pytest.mark.parametrize('model', [MODEL, FUNCTION % '', FUNCTION % 'lab: '],
+                             ids=['observable', 'function', 'labelled_function'])
+    def test_it_is_normalized(self, tmp_path, monkeypatch, model):
+        """Its simulated values were compared with the data as they were."""
+        cfg = self._load(tmp_path, monkeypatch, model, 'objective = sos', 'normalization = init')
+        assert cfg.config['normalization']['meas'] == [('init', ['Obs_A', 'Obs_A_SD'])]
+
+    @pytest.mark.parametrize('model, lines', [
+        (_DECAY_BNGL, []),
+        (MODEL, ['noise_model = gaussian, sigma = read_exp_file _SD'])],
+        ids=['no_such_output', 'read_as_noise'])
+    def test_control_a_noise_column_is_not_normalized(self, tmp_path, monkeypatch, model, lines):
+        cfg = self._load(tmp_path, monkeypatch, model, *(lines or ['objective = sos']),
+                         'normalization = init')
+        assert cfg.config['normalization']['meas'] == [('init', ['Obs_A'])]
+
+    @pytest.mark.bngsim
+    @pytest.mark.parametrize('second', ['A_SD', 'B'])
+    def test_a_species_of_an_sbml_model(self, tmp_path, monkeypatch, second):
+        (tmp_path / 'two.xml').write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <model id="two">
+    <listOfCompartments><compartment id="cell" size="1" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="A" compartment="cell" initialAmount="4" hasOnlySubstanceUnits="true"
+               boundaryCondition="false" constant="false"/>
+      <species id="{second}" compartment="cell" initialAmount="9" hasOnlySubstanceUnits="true"
+               boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters><parameter id="k" value="1" constant="true"/></listOfParameters>
+  </model>
+</sbml>
+""")
+        (tmp_path / 'meas.exp').write_text(self.EXP.replace('Obs_A', 'A'))
+        cfg = _load_conf(tmp_path, [
+            line.replace('decay.bngl', 'two.xml') for line in TestObservableThatEndsInSD.LINES
+        ] + ['objective = sos', 'normalization = init'], monkeypatch)
+        assert cfg.config['normalization']['meas'] == [
+            ('init', ['A', 'A_SD'] if second == 'A_SD' else ['A'])]
+
+    def test_only_the_model_of_the_data_counts(self, tmp_path, monkeypatch):
+        """In the data of the first model, which has no such output, the column is noise."""
+        _write_decay_files(tmp_path, exp_text=self.EXP)
+        (tmp_path / 'two.bngl').write_text(self.MODEL)
+        cfg = _load_conf(tmp_path, [
+            'edition = 2', 'model: decay.bngl', 'model: two.bngl', 'objective = sos',
+            'normalization = init', 'experiment: one, model: decay.bngl, data: meas.exp',
+            'experiment: two, model: two.bngl, data: meas.exp', 'uniform_var = k 0.05 3.0',
+            'job_type = de', 'population_size = 6', 'max_iterations = 5'], monkeypatch)
+        assert cfg.config['normalization'] == {
+            'one': [('init', ['Obs_A'])], 'two': [('init', ['Obs_A', 'Obs_A_SD'])]}
+
+    def _export(self, tmp_path, model, *lines):
+        _write_decay_files(tmp_path, exp_text=self.EXP)
+        (tmp_path / 'decay.bngl').write_text(model)
+        (tmp_path / 'job.conf').write_text('\n'.join(
+            [*TestObservableThatEndsInSD.LINES, 'objective = sos', *lines]) + '\n')
+        export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+        return {name: [reading for reading, _, _ in rows]
+                for name, rows in _exported(tmp_path / 'pet').items()}
+
+    @pytest.mark.petab
+    @pytest.mark.parametrize('model, lines, name', [
+        (MODEL, [], 'obs_Obs_A_SD'), (FUNCTION % '', [], 'func_Obs_A_SD'),
+        (_DECAY_BNGL, ['observable: Obs_A_SD, formula: 3*Obs_A'], 'Obs_A_SD'),
+        (_DECAY_BNGL, [], None)], ids=['observable', 'function', 'formula', 'no_such_output'])
+    def test_it_is_exported(self, tmp_path, model, lines, name):
+        """The exporter took it for the noise of Obs_A and left it out."""
+        expected = {'obs_Obs_A': [4, 2, 1], **({name: [9, 6, 3]} if name else {})}
+        assert self._export(tmp_path, model, *lines) == expected
+
+    @pytest.mark.petab
+    def test_a_labelled_function_is_not_left_out_of_an_export(self, tmp_path):
+        """The PEtab reader cannot find such a function, so the export is refused (#1084)."""
+        with pytest.raises(PybnfError, match="names the function 'Obs_A_SD'"):
+            self._export(tmp_path, self.FUNCTION % 'lab: ')
+
+    @pytest.mark.petab
+    def test_replicates_with_different_columns_are_read_together(self, tmp_path, monkeypatch):
+        """The second replicate alone has a lone Obs_A_SD. The fit stacks the two files and finds
+        Obs_A beside it, so it is noise, and the export has to agree."""
+        _write_decay_files(tmp_path, exp_text='# time\tObs_A\n0\t4\n1\t2\n2\t1\n')
+        (tmp_path / 'second.exp').write_text('# time\tObs_A_SD\n0\t9\n1\t6\n2\t3\n')
+        lines = [*TestObservableThatEndsInSD.LINES, 'objective = sos', 'normalization = init']
+        lines[2] = 'experiment: meas, data: meas.exp, second.exp'
+        cfg = _load_conf(tmp_path, lines, monkeypatch)
+        assert cfg.config['normalization']['meas'] == [('init', ['Obs_A'])]
+        (tmp_path / 'job.conf').write_text('\n'.join(lines[:-1]) + '\n')
+        export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+        assert _exported(tmp_path / 'pet') == {
+            'obs_Obs_A': [(4, '', ''), (2, '', ''), (1, '', '')]}
+
+
+class TestObservableNamedLikeTheNoiseOfTime:
+    """``time_SD`` is an observable of the model, and ``time_SD_SD`` is its noise. The independent
+    variable has no noise column."""
+
+    LINES = [*TestObservableThatEndsInSD.LINES, 'noise_model = gaussian, sigma = read_exp_file _SD']
+
+    def _files(self, tmp_path):
+        _write_decay_files(
+            tmp_path, exp_text='# time\ttime_SD\ttime_SD_SD\n0\t4\t1\n1\t2\t2\n2\t1\t3\n')
+        (tmp_path / 'decay.bngl').write_text(_DECAY_BNGL.replace('Obs_A', 'time_SD'))
+
+    @pytest.mark.parametrize('columns, companions', [
+        (['time', 'A', 'A_SD'], {'A_SD'}), (['time', 'A_SD'], set()),
+        (['time', 'time_SD', 'time_SD_SD'], {'time_SD_SD'})])
+    def test_companions(self, columns, companions):
+        assert sd_companions(columns, 'time') == companions
+
+    def test_it_is_scored_and_normalized(self, tmp_path, monkeypatch):
+        self._files(tmp_path)
+        cfg = _load_conf(tmp_path, [*self.LINES, 'normalization = init'], monkeypatch)
+        assert cfg.config['normalization']['meas'] == [('init', ['time_SD'])]
+
+    @pytest.mark.petab
+    def test_it_is_exported(self, tmp_path):
+        self._files(tmp_path)
+        (tmp_path / 'job.conf').write_text('\n'.join(self.LINES) + '\n')
+        export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+        (rows,) = _exported(tmp_path / 'pet').values()
+        assert [(reading, float(sigma)) for reading, _, sigma in rows] == [(4, 1), (2, 2), (1, 3)]
+
+
+def _exported(folder):
+    """The (measurement, observableParameters, noiseParameters) of each exported observable."""
+    header, *rows = [line.split('\t') for line in
+                     (folder / 'measurements.tsv').read_text().splitlines()]
+    found = {}
+    for row in rows:
+        cell = dict(zip(header, row))
+        found.setdefault(cell['observableId'], []).append(
+            (float(cell['measurement']), cell.get('observableParameters', ''),
+             cell.get('noiseParameters', '')))
+    return found
+
+
+# =============================================================================
+# PEtab gives the values of a measurement row to the placeholders in their declared order
+# =============================================================================
+
+@pytest.mark.petab
+class TestPlaceholderOrder:
+    """The oracle is the PEtab rule itself: the n-th value of a cell belongs to the n-th name that
+    the observable declares. ``_bound`` applies it to the exported tables, and the scores of the
+    imported jobs are worked out by hand."""
+
+    #: name -> (observable formula, the number of placeholders)
+    _FORMULAS = {
+        'higher_number_first': ('observableParameter2_Xo*Obs_A + observableParameter1_Xo', 2),
+        'lower_number_first': ('observableParameter1_Xo*Obs_A + observableParameter2_Xo', 2),
+        'one_twice': ('observableParameter1_Xo*Obs_A + observableParameter1_Xo', 1),
+    }
+
+    @staticmethod
+    def _bound(folder, kind):
+        """The value of each declared placeholder of ``kind`` in each measurement row."""
+        header, row = [line.split('\t') for line in
+                       (folder / 'observables.tsv').read_text().splitlines()]
+        names = dict(zip(header, row))[f'{kind}Placeholders'].split(';')
+        header, *rows = [line.split('\t') for line in
+                         (folder / 'measurements.tsv').read_text().splitlines()]
+        cells = [dict(zip(header, row))[f'{kind}Parameters'].split(';') for row in rows]
+        assert all(len(cell) == len(names) for cell in cells)
+        return [{name: float(value) for name, value in zip(names, cell)} for cell in cells]
+
+    def _write(self, folder, *lines, placeholders):
+        _write_decay_files(folder, exp_text='# time\tXo\n0\t100\n1\t61\n2\t37\n')
+        values = [{name: 10 * n + t for n, name in enumerate(placeholders, start=1)}
+                  for t in range(3)]
+        _write_mp(folder, [f'Xo\t{t}\t{name}\t{value}'
+                           for t, row in enumerate(values) for name, value in row.items()])
+        (folder / 'job.conf').write_text('\n'.join([
+            'edition = 2', 'model: decay.bngl', *lines, 'uniform_var = k 0.05 3', 'job_type = de',
+            'experiment: meas, data: meas.exp, measurement_params: mp.tsv',
+            'population_size = 4', 'max_iterations = 2']) + '\n')
+        return values
+
+    @pytest.mark.parametrize('case', sorted(_FORMULAS))
+    def test_export_of_an_observable_formula(self, tmp_path, case):
+        """With the higher number first, the values were swapped, and the file passed the PEtab
+        linter. A placeholder that the formula uses twice was refused."""
+        formula, count = self._FORMULAS[case]
+        values = self._write(tmp_path, 'objective = sos', f'observable: Xo, formula: {formula}',
+                             placeholders=[f'observableParameter{n}_Xo' for n in (1, 2)[:count]])
+        export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+        assert self._bound(tmp_path / 'pet', 'observable') == values
+        problem, = (tmp_path / 'pet').glob('*.yaml')
+        assert _lint_errors(problem) == []
+
+    @pytest.mark.parametrize('formula, count', [
+        ('noiseParameter2_Xo + noiseParameter1_Xo^2', 2),
+        ('noiseParameter1_Xo + noiseParameter1_Xo^2', 1)], ids=['higher_number_first', 'one_twice'])
+    def test_export_of_a_noise_formula(self, tmp_path, formula, count):
+        values = self._write(
+            tmp_path, f'noise_model = gaussian, sigma = formula {formula}',
+            'observable: Xo, formula: 2*Obs_A',
+            placeholders=[f'noiseParameter{n}_Xo' for n in (1, 2)[:count]])
+        export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+        assert self._bound(tmp_path / 'pet', 'noise') == values
+        problem, = (tmp_path / 'pet').glob('*.yaml')
+        assert _lint_errors(problem) == []
+
+    def test_export_of_an_observable_placeholder_that_only_the_noise_reads(self, tmp_path):
+        """Undeclared, it had no value in the exported problem."""
+        values = self._write(
+            tmp_path, 'noise_model = gaussian, sigma = formula 2*observableParameter1_Xo',
+            'observable: Xo, formula: observableParameter2_Xo*Obs_A',
+            placeholders=['observableParameter1_Xo', 'observableParameter2_Xo'])
+        export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+        assert self._bound(tmp_path / 'pet', 'observable') == values
+        problem, = (tmp_path / 'pet').glob('*.yaml')
+        assert _lint_errors(problem) == []
+
+    _K = ('k', 'true', 0.05, 3, 0.5)
+
+    def _problem(self, folder, observable, cells):
+        return _write_petab(folder, [observable], [self._K], [
+            ('Xo', f'{t:g}', y, *both) for t, y, both in zip(_TIMES, _DATA, cells)])
+
+    @pytest.mark.parametrize('names', [
+        ('noiseParameter2_Xo', 'noiseParameter1_Xo'), ('noiseParameter1_Xo', 'noiseParameter2_Xo'),
+        ('spread', 'floor')], ids=['swapped', 'in_order', 'own_names'])
+    def test_import_of_a_noise_formula(self, tmp_path, monkeypatch, names):
+        """The formula is first + second^2, by declared place. Swapped, the job loaded and scored
+        second + first^2."""
+        first, second = names
+        yaml = self._problem(
+            tmp_path / 'petab', ('Xo', '2*Obs_A', f'{first} + {second}^2', 'normal', '',
+                                 f'{first};{second}'), [('', '2;3'), ('', '4;3'), ('', '4;1')])
+        assert _lint_errors(yaml) == []
+        import_job(yaml, tmp_path / 'back')
+        monkeypatch.setattr(Configuration, '_load_simulators', lambda self: None)
+        config = _load_text(tmp_path / 'back', 'imported.conf')
+        sigma = np.array([2 + 9, 4 + 9, 4 + 1])
+        got, expected = [], []
+        for factor in (1, 0.9):         # a difference, so that a constant in the score cancels
+            got.append(_score(config, {'Obs_A': factor * _HALF_DECAY}, {'k': 0.5}))
+            exact = factor * 100 * np.exp(-0.5 * _TIMES)
+            expected.append(np.sum((exact - _DATA) ** 2 / (2 * sigma ** 2)))
+        assert got[1] - got[0] == pytest.approx(expected[1] - expected[0], rel=1e-9)
+
+    def test_import_leaves_the_exponent_of_a_number_alone(self, tmp_path, monkeypatch):
+        """The placeholder is named ``e1``, and the formula also has the numbers ``1.0e1`` and
+        ``2e1``."""
+        yaml = self._problem(tmp_path / 'petab', ('Xo', '2*Obs_A + 1.0e1*e1 - 2e1', 2, 'normal', 'e1', ''),
+                             [('2', ''), ('3', ''), ('4', '')])
+        assert _lint_errors(yaml) == []
+        import_job(yaml, tmp_path / 'back')
+        monkeypatch.setattr(Configuration, '_load_simulators', lambda self: None)
+        config = _load_text(tmp_path / 'back', 'imported.conf')
+        prediction = 100 * np.exp(-0.5 * _TIMES) + 10 * np.array([2, 3, 4]) - 20
+        assert _score(config, {'Obs_A': _HALF_DECAY}, {'k': 0.5}) == pytest.approx(
+            np.sum((prediction - _DATA) ** 2) / (2 * 2 ** 2), rel=1e-9)
+
+    @pytest.mark.parametrize('observable_names, noise_names', [
+        ('own;own', ''), ('own', 'own')], ids=['in_one_list', 'in_both_lists'])
+    def test_import_refuses_a_name_declared_twice(self, tmp_path, observable_names, noise_names):
+        yaml = self._problem(
+            tmp_path / 'petab', ('Xo', 'own*Obs_A', 'own' if noise_names else 2, 'normal',
+                                 observable_names, noise_names),
+            [('2;3' if not noise_names else '2', '3' if noise_names else '')] * 3)
+        with pytest.raises(PybnfError, match="Xo.*'own' twice"):
+            import_job(yaml, tmp_path / 'back')
+
+    def test_import_refuses_an_undeclared_name_that_another_placeholder_takes(self, tmp_path):
+        """``own`` becomes observableParameter1_Xo, which the formula also reads, undeclared."""
+        yaml = self._problem(
+            tmp_path / 'petab', ('Xo', 'own*Obs_A + observableParameter1_Xo', 2, 'normal', 'own', ''),
+            [('2', '')] * 3)
+        with pytest.raises(PybnfError, match='reads observableParameter1_Xo.*do not list.*own'):
+            import_job(yaml, tmp_path / 'back')
