@@ -1572,7 +1572,8 @@ Algorithm Options
 
   ``peak``, ``zero``, ``unit`` and ``floor`` are refused with a ``time_error``. Such an experiment is
   simulated on a dense grid of times up to its ``t_end``, so its maximum, mean and standard
-  deviation are not those of the measured points. ``init`` works.
+  deviation are not those of the measured points. ``init`` works, and the run stops with an error if
+  the observable has no value at the start of the simulation (such as 0/0).
 
   Normalization is a per-observable *prediction* transform -- a sibling of the per-observable
   :ref:`noise_model <noise_model_key>` / ``cumulative`` surface -- so under a modern

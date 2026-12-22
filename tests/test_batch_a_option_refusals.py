@@ -677,7 +677,11 @@ class TestTimeErrorCumulativeAndScaleRefusal:
         cfg = _load_conf(tmp_path, self._time_error_lines(
             'gaussian, sigma = fix_at 1', 'normalization = init',
             'experiment: meas, data: meas.exp, t_end: 4, n_steps: 400'), monkeypatch)
-        assert cfg.config['normalization']['meas'] == [('init', ['Obs_A'])]
+        assert cfg.config['normalization']['meas'] == [(('init', 'start'), ['Obs_A'])]
+        sim = Data()
+        sim.data = sim._read_file_lines(['# time Obs_A\n', '0 50\n', '0.01 40\n'], r'\s+')
+        sim.normalize(cfg.config['normalization']['meas'])
+        assert list(sim['Obs_A']) == [1, 0.8]
 
     @staticmethod
     def _time_error_lines(noise, *lines):

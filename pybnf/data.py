@@ -647,7 +647,7 @@ class Data:
                     'peak', float(np.nanmax(column)), ref_row=int(np.nanargmax(column))), column)
                 self.data[:, c] = self.data[:, c] / np.nanmax(self.data[:, c])
 
-    def normalize_to_init(self, idx=0, cols='all'):
+    def normalize_to_init(self, idx=0, cols='all', from_start=False):
         """
         Normalizes all data columns (except the independent variable) to the initial
         value in their respective columns
@@ -657,6 +657,10 @@ class Data:
         :param idx: Index of independent variable
         :type idx: int
         :param cols: List of column indices to normalize, or 'all' for all columns but independent variable
+        :param from_start: Refuse a column with no value in its first row, instead of dividing by its
+            first value. For a simulation on another grid of times than the data's, where the first
+            value is at another time than the first measured one (#820).
+        :type from_start: bool
         """
         with np.errstate(all='ignore'):  # Suppress divide by 0 warnings printed to terminal
             if cols == 'all':
@@ -673,6 +677,15 @@ class Data:
                 if base is None:
                     self._record_normalization(c, _no_op_record('init'), column)
                     continue
+                if from_start and base != 0:
+                    raise DataMismatchError(
+                        f"normalization = init: '{self.headers[c]}' has no value at the start",
+                        f"normalization = init divides '{self.headers[c]}' by its initial value, "
+                        f"but the simulation gives no value for it at the start (such as 0/0). "
+                        f"With a time_error the next simulated value is one step of the dense "
+                        f"grid later, not at the first data point, so it cannot stand in for the "
+                        f"initial value. Remove 'time_error', or normalize this observable in "
+                        f"the model.")
                 # Record N = initial value before the in-place divide overwrites its row
                 # (#453): ref_row is the divisor's source row for the gradient chain rule.
                 self._record_normalization(c, NormalizationRecord(
@@ -909,7 +922,8 @@ class Data:
     def normalize(self, method):
         """
         Normalize the data according to the specified method: 'init', 'peak', 'unit', 'zero',
-        or ('floor', rho) (ADR-0066).
+        ('floor', rho) (ADR-0066), or ('init', 'start') (:meth:`normalize_to_init` with
+        ``from_start``, #820).
         The method could also be a list of ordered pairs [('init', [columns]), ('peak', [columns])], where columns
         is a list of integers or column labels. Each method is either a bare string (argument-less)
         or a ``(name, arg)`` tuple (``('floor', 0.03)``); a chain of transforms on the same column
@@ -924,7 +938,7 @@ class Data:
             if isinstance(m, tuple):
                 m, arg = m
             if m == 'init':
-                self.normalize_to_init(cols=cols)
+                self.normalize_to_init(cols=cols, from_start=arg == 'start')
             elif m == 'peak':
                 self.normalize_to_peak(cols=cols)
             elif m == 'zero':

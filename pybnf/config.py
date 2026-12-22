@@ -2890,12 +2890,15 @@ class Configuration:
         They would use that of the grid, and the data were normalized with that of the measured
         points. Exact data of an observable that still grows at the last data point were then
         fitted best by a wrong rate. ``init`` reads the first row, the state that every experiment
-        starts from, so it is the same as without a ``time_error``.
+        starts from, so it is the same as without a ``time_error``. It falls back to a later row
+        if an observable has no value in the first one, and that row does depend on the grid, so
+        ``('init', 'start')`` takes the place of ``init`` and ends the run in that case.
         """
         if ('time_error', None) not in self.config:
             return
         refused = {}
-        for groups in (self.config.get('normalization') or {}).values():
+        settings = self.config.get('normalization') or {}
+        for groups in settings.values():
             for transform, columns in groups:
                 method = transform[0] if isinstance(transform, tuple) else transform
                 if method != 'init':
@@ -2912,6 +2915,8 @@ class Configuration:
                 f"the data would be on different scales.",
                 "Remove 'time_error', or use 'normalization = init', which reads the initial "
                 "value only.")
+        for data_key, groups in settings.items():
+            settings[data_key] = [(('init', 'start'), columns) for _init, columns in groups]
 
     def _time_error_timecourse(self, name, method, fields):
         """A uniform dense grid over ``[t_start, t_end]`` for a marginalized (``time_error``)
