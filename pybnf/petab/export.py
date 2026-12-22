@@ -88,6 +88,7 @@ oracle is petab's full ``default_validation_tasks`` via ``Problem.from_yaml`` + 
 
 import logging
 import math
+import os
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -910,7 +911,8 @@ def _read_experiments(conf, conf_path, models):
     mp?, 'equil_t_end': T?}``. ``models`` is the ordered list of the job's model files. Returns a
     list (declaration order) of dicts ``{'name', 'condition', 'unperturbed_condition',
     'model': model_file, 'datas': [Data, ...], 'data_files': [str, ...], 'type', 'scan_time',
-    'preequilibrate': cond?, 'measurement_params': table?, 'equil_t_end': T?}`` (``T`` the fixed
+    'preequilibrate': cond?, 'measurement_params': table?, 'measurement_params_file': path?,
+    'equil_t_end': T?}`` (``T`` the fixed
     equilibration duration, :func:`_equil_t_end`; a measured ``perturbations: none`` condition
     reads as ``'condition': None`` with its name in ``'unperturbed_condition'``, #906) -- the
     ``data:`` files (``data_files``, as written in the conf, for
@@ -1000,6 +1002,8 @@ def _read_experiments(conf, conf_path, models):
                             'type': exp_type,
                             'scan_time': scan_time, 'preequilibrate': preequilibrate,
                             'measurement_params': measurement_params,
+                            'measurement_params_file':
+                                os.path.abspath(conf_path.parent / mp_file) if mp_file else None,
                             'equil_t_end': _equil_t_end(name, fields, preequilibrate)})
     return experiments
 
@@ -1960,7 +1964,9 @@ def _noise_columns_of(exp, model, noise, per_obs_noise, measurement_models):
 
 def _check_export_measurement_params(experiments, registry, noise, per_obs_noise, measurement_models):
     """Cross-check each experiment's ``measurement_params:`` sidecar against noise and
-    measurement-model placeholders in both directions before exporting (#958)."""
+    measurement-model placeholders in both directions before exporting (#958). A dose-response
+    with a sidecar is refused: the fit reads its values, but the export writes the values of a
+    time course only, and left the dose rows without them."""
     measurement_models = measurement_models or {}
 
     def _placeholders_in_expr(expr):
@@ -1992,10 +1998,13 @@ def _check_export_measurement_params(experiments, registry, noise, per_obs_noise
 
     columns_of = [_scored_and_measured(exp) for exp in experiments]
     # Experiments can share a file, so a column that only another one scores is not a mistake.
-    scored_cols = set().union(*(scored for scored, _measured in columns_of))
+    scored_with = defaultdict(set)
+    for exp, (scored, _measured) in zip(experiments, columns_of):
+        scored_with[exp['measurement_params_file']] |= scored
     for exp, (_scored, non_nan_cols) in zip(experiments, columns_of):
         exp_name = exp['name']
         table = exp.get('measurement_params') or {}
+        scored_cols = scored_with[exp['measurement_params_file']]
         # Forward: every (column, placeholder) in the sidecar must be read.
         for col in sorted(table):
             by_ph = table[col]
@@ -2004,8 +2013,8 @@ def _check_export_measurement_params(experiments, registry, noise, per_obs_noise
                 raise PybnfError(
                     f"Unused measurement_params column '{col}' in experiment '{exp_name}'",
                     f"Experiment '{exp_name}': measurement_params specifies placeholder(s) "
-                    f"({phs}) for column '{col}', but no experiment has data for an "
-                    f"observable of that name (scored columns: "
+                    f"({phs}) for column '{col}', but no experiment that names this file has "
+                    f"data for an observable of that name (scored columns: "
                     f"{', '.join(sorted(scored_cols)) or '(none)'}).")
             expected = _expected_placeholders(col)
             for ph in sorted(by_ph):
@@ -2033,6 +2042,11 @@ def _check_export_measurement_params(experiments, registry, noise, per_obs_noise
                         f"this experiment does not bind '{ph}' for '{col}' in a "
                         f"'measurement_params:' file (bound placeholders for '{col}': "
                         f"{', '.join(sorted(bound)) or '(none)'}).")
+        if table and exp['type'] == 'parameter_scan':
+            raise NotImplementedError(
+                f"Experiment '{exp_name}' is a dose-response with a 'measurement_params:' file. "
+                f"PyBNF's PEtab export writes the values of such a file for a time course only, "
+                f"so they would be missing from the exported measurements table.")
 
 
 def _classify_column(col, model, model_file, measurement_models, inline_functions):

@@ -158,7 +158,8 @@ Required Keys
       replicate files. Every placeholder in the file must be read by the ``noise_model`` or
       ``observable:`` formula of its column, and every placeholder such a formula names must be
       in the file of each experiment that measures the column; a mismatch is refused at load.
-      Experiments may share a file, so it may name a column that only another experiment measures.
+      Experiments may share a file, so it may name a column that only another of the experiments
+      that name it measures. An experiment with no ``.exp`` data cannot name one.
     * **The simulation outputs at exactly the data's points.** The independent-variable
       column of the data supplies the simulation's output grid; PyBNF synthesizes the
       ``simulate`` action from the data, so the scoring grid always lines up with the

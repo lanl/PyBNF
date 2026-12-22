@@ -1252,9 +1252,60 @@ class TestMeasurementParamsCrossCheck:
     @pytest.mark.petab
     def test_a_column_that_no_experiment_measures_is_refused(self, tmp_path, monkeypatch):
         lines = self._two_experiments(tmp_path, ['Obs_B', 'Obs_b'])
-        with pytest.raises(PybnfError, match="'Obs_b'.*no experiment has data.*Obs_A, Obs_B"):
+        with pytest.raises(PybnfError, match="'Obs_b'.*no experiment that names this file has data.*Obs_A, Obs_B"):
             _load_conf(tmp_path, lines, monkeypatch)
-        with pytest.raises(PybnfError, match="'Obs_b'.*no experiment has data.*Obs_A, Obs_B"):
+        with pytest.raises(PybnfError, match="'Obs_b'.*no experiment that names this file has data.*Obs_A, Obs_B"):
+            export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+
+    @pytest.mark.petab
+    def test_a_value_that_only_an_experiment_with_another_file_could_read_is_refused(
+            self, tmp_path, monkeypatch):
+        """``second`` does not measure Obs_B, and ``meas`` reads the values of Obs_B from a file of
+        its own, so those in the file of ``second`` have no effect."""
+        lines = self._two_experiments(tmp_path, ['Obs_B'])
+        (tmp_path / 'own.tsv').write_text((tmp_path / 'mp.tsv').read_text())
+        for named, refused in (('own.tsv', True), (tmp_path / 'mp.tsv', False)):
+            lines[4] = f'experiment: meas, data: meas.exp, measurement_params: {named}'
+            if refused:
+                match = "'second'.*'Obs_B'.*no experiment that names this file"
+                with pytest.raises(PybnfError, match=match):
+                    _load_conf(tmp_path, lines, monkeypatch)
+                with pytest.raises(PybnfError, match=match):
+                    export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+            else:                       # the same file, by its absolute path
+                _load_conf(tmp_path, lines, monkeypatch)
+                export_job(tmp_path / 'job.conf', tmp_path / 'pet')
+
+    def test_a_file_for_an_experiment_without_data_is_refused(self, tmp_path, monkeypatch):
+        """Nothing read the file, not even to see whether it exists."""
+        _write_decay_files(tmp_path)
+        (tmp_path / 'limit.con').write_text('Obs_A < 50 at time=2 weight 1\n')
+        lines = ['edition = 2', 'model: decay.bngl', 'objective = sos',
+                 'experiment: meas, data: limit.con, t_end: 3, n_steps: 3',
+                 'uniform_var = k 0.05 3.0', 'job_type = de', 'population_size = 6',
+                 'max_iterations = 5']
+        _load_conf(tmp_path, lines, monkeypatch)
+        lines[3] += ', measurement_params: mp.tsv'
+        with pytest.raises(PybnfError, match="'meas' has a measurement_params file but no .exp"):
+            _load_conf(tmp_path, lines, monkeypatch)
+
+    @pytest.mark.petab
+    def test_export_of_a_dose_response_with_values_is_refused(self, tmp_path, monkeypatch):
+        """The fit reads the values. The export left the noiseParameters column empty."""
+        _write_decay_files(tmp_path, exp_text='# A0\tObs_A\n1\t2\n2\t3\n4\t5\n')
+        _write_mp(tmp_path, [f'Obs_A\t{dose}\tnoiseParameter1_Obs_A\t{sigma}'
+                             for dose, sigma in ((1, 2), (2, 5), (4, 4))])
+        cfg = _load_conf(tmp_path, [
+            'edition = 2', 'model: decay.bngl',
+            'noise_model = normal, sigma = formula noiseParameter1_Obs_A',
+            'experiment: meas, data: meas.exp, type: parameter_scan, t_end: 1, '
+            'measurement_params: mp.tsv', 'uniform_var = k 0.05 3.0', 'job_type = de',
+            'population_size = 6', 'max_iterations = 5'], monkeypatch)
+        sim = Data()
+        sim.data = sim._read_file_lines(['# A0 Obs_A\n', '1 1\n', '2 2\n', '4 4\n'], r'\s+')
+        assert cfg.obj.evaluate(sim, cfg.exp_data['decay']['meas']) == pytest.approx(
+            0.5 * (1 / 2 ** 2 + 1 / 5 ** 2 + 1 / 4 ** 2) + np.log(2 * 5 * 4), rel=1e-12)
+        with pytest.raises(NotImplementedError, match="'meas' is a dose-response.*missing"):
             export_job(tmp_path / 'job.conf', tmp_path / 'pet')
 
     @pytest.mark.petab

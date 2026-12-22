@@ -204,9 +204,11 @@ as ``normal_var = k 0.25 0.05``, is written with its natural range as its bounds
 ``inf``, or ``0`` to ``inf`` for a prior on positive values (gamma, exponential, chi-square,
 Rayleigh, log-normal and log-laplace). Bounds at the edge of that range leave the prior
 unchanged. Anything PEtab v2 cannot express raises ``NotImplementedError`` naming the
-boundary; nothing is dropped quietly. Two worth knowing before you export, because both
-concern a job that otherwise looks perfectly exportable:
+boundary; nothing is dropped quietly. Three worth knowing before you export, because each
+concerns a job that otherwise looks perfectly exportable:
 
+- a dose-response with a ``measurement_params:`` file. The export writes the values of such a
+  file for a time course only, so the job is refused rather than exported without them.
 - a ``U``-tagged ``uniform_var``/``loguniform_var``, whose box constrains only the initial
   draw. PEtab's bounds are hard, so the job is refused rather than silently constrained.
 - a ``time_error`` clause, which integrates each observation over a prior on its true

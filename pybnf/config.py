@@ -2034,6 +2034,13 @@ class Configuration:
                         f"Experiment '{name}' uses pre-equilibration (preequilibrate:) but has "
                         "no .exp measurement data. Pre-equilibration measures a time course over "
                         "the data grid after equilibrating; give it an .exp file (ADR-0052).")
+                if fields.get('measurement_params'):
+                    raise PybnfError(
+                        f"Experiment '{name}' has a measurement_params file but no .exp data",
+                        f"Experiment '{name}' has a measurement_params file but no .exp "
+                        f"measurement data. The file gives values for the data points of an .exp "
+                        f"file, so none of them would be used (#958). Remove "
+                        f"'measurement_params:', or add the .exp file it belongs to.")
                 action = self._constraint_only_action(name, method, fields)
                 model.add_action(action)
                 logger.debug(f"Experiment '{name}' (constraint-only time_course) on model "
@@ -3950,7 +3957,7 @@ class Configuration:
           must be on a scored column and referenced by that column's
           :class:`~pybnf.noise.PerMeasurementFormulaSigma` or
           :class:`~pybnf.measurement.PerMeasurementModel`. The column may be one that only
-          another experiment scores, because experiments can share a file.
+          another experiment scores, if that experiment names the same file.
         * Reverse: every placeholder referenced by a column's noise source or measurement model
           must be bound in ``measurement_params`` for every experiment that scores that column
           (with at least one non-NaN measurement).
@@ -3970,23 +3977,32 @@ class Configuration:
                 expected |= pm_models[col].placeholders()
             return expected
 
-        scored_anywhere = {c for m, model_data in self.exp_data.items()
-                           for d in model_data.values() for c in self._scored_columns_of(m, d)}
+        file_of = {}
+        for name, key in getattr(self, '_experiment_data_keys', {}).items():
+            named = self.config.get(('experiment', name), {}).get('measurement_params')
+            if named:
+                file_of[key] = os.path.abspath(self._absolute(named))
+        scored_with = {}                    # file -> the columns that its experiments score
+        for (m, exp_name), mp_file in file_of.items():
+            if exp_name in self.exp_data.get(m, {}):
+                scored_with.setdefault(mp_file, set()).update(
+                    self._scored_columns_of(m, self.exp_data[m][exp_name]))
         for m, model_data in self.exp_data.items():
             for exp_name, d in model_data.items():
                 table = getattr(d, 'measurement_params', None) or {}
                 scored_cols = self._scored_columns_of(m, d)
+                readable = scored_with.get(file_of.get((m, exp_name)), scored_cols)
                 # Forward: every (column, placeholder) in measurement_params must be read.
                 for col in sorted(table):
                     by_ph = table[col]
-                    if col not in scored_anywhere:
+                    if col not in readable:
                         phs = ', '.join(sorted(by_ph))
                         raise PybnfError(
                             f"Unused measurement_params column '{col}' in experiment '{exp_name}'",
                             f"Experiment '{exp_name}': measurement_params specifies placeholder(s) "
-                            f"({phs}) for column '{col}', but no experiment has data for an "
-                            f"observable of that name (scored columns: "
-                            f"{', '.join(sorted(scored_anywhere)) or '(none)'}).")
+                            f"({phs}) for column '{col}', but no experiment that names this "
+                            f"file has data for an observable of that name (scored columns: "
+                            f"{', '.join(sorted(readable)) or '(none)'}).")
                     expected = _expected_placeholders(col)
                     for ph in sorted(by_ph):
                         if ph not in expected:
