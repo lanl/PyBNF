@@ -6,6 +6,8 @@ import pytest
 
 from pybnf import _bngsim_caps
 
+from . import _bng2
+
 
 _ROOT_DIR = Path(__file__).resolve().parent.parent
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -24,9 +26,121 @@ def pytest_sessionstart(session):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    del session, exitstatus
+    del exitstatus
     if _created_bngl_link and _BNGL_LINK.is_symlink():
         _BNGL_LINK.unlink()
+    # A session that skipped tests for want of BNG2.pl is not a pass (#1128). Set on the
+    # controller only: under xdist a worker's exit status is not the run's.
+    if (_bng2_skipped and not hasattr(session.config, 'workerinput')
+            and session.exitstatus == pytest.ExitCode.OK):
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+# ---------------------------------------------------------------------------------------------
+# BNG2.pl (#1128)
+# ---------------------------------------------------------------------------------------------
+# Most of the suite loads a BNGL model, and loading one runs BNG2.pl. Without BioNetGen, each of
+# several hundred tests used to fail on its own with the same error. Where BNG2.pl is not set up,
+# a test phase (setup, call or teardown) that meets one of PyBNF's errors for a BNG2.pl it cannot
+# find or run is reported as skipped, whether it then failed or passed: a pass that met the
+# error did not test what it is about. The session ends with one note saying how to set BioNetGen
+# up, and a non-zero exit status, so that such a run is never taken for a pass. A test that makes
+# the error on purpose is marked makes_bng2_error and left alone. Where BNG2.pl is set up, as in
+# every CI job, nothing here is installed, and no result changes.
+
+_BNG2_PROBLEM = _bng2.setup_problem()
+_BNG2_SKIP_REASON = 'needs BioNetGen, and %s (see the BioNetGen note at the end)' % _BNG2_PROBLEM
+_bng2_skipped = set()       # node ids, so a test with two skipped phases is counted once
+_bng2_met = {'in_this_phase': False}
+_session = {'config': None}
+
+
+def _note_bng2_error():
+    _bng2_met['in_this_phase'] = True
+
+
+if _BNG2_PROBLEM is not None:
+    _bng2.record_bng2_errors(_note_bng2_error)
+
+
+def pytest_configure(config):
+    _session['config'] = config
+
+
+def _new_phase():
+    _bng2_met['in_this_phase'] = False
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    del item
+    _new_phase()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_call(item):
+    del item
+    _new_phase()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_teardown(item, nextitem):
+    del item, nextitem
+    _new_phase()
+
+
+def pytest_report_header(config):
+    del config
+    if _BNG2_PROBLEM is not None:
+        return ('BNG2.pl: not set up (%s). Tests that need it will be skipped, and the run '
+                'will end with a non-zero exit status.' % _BNG2_PROBLEM)
+    return None
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    if _BNG2_PROBLEM is None or item.get_closest_marker('makes_bng2_error') is not None:
+        return
+    report = outcome.get_result()
+    if report.skipped:
+        return
+    met = _bng2_met['in_this_phase'] or (call.excinfo is not None and
+                                         _bng2.says_bng2_is_missing(call.excinfo.value))
+    if met:
+        # pytest's own skips give the line 1-based; item.location is 0-based.
+        report.outcome = 'skipped'
+        report.longrepr = (str(item.path), (item.location[1] or 0) + 1,
+                           'Skipped: ' + _BNG2_SKIP_REASON)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_logreport(report):
+    if not (report.skipped and isinstance(report.longrepr, tuple)
+            and report.longrepr[2].endswith(_BNG2_SKIP_REASON)):
+        return
+    _bng2_skipped.add(report.nodeid)
+    # Keep the test in --lf's list: it has not run, and should when BioNetGen is set up. Last,
+    # after the cache plugin has taken the skip as the test's having stopped failing.
+    config = _session['config']
+    lastfailed = config.pluginmanager.get_plugin('lfplugin') if config is not None else None
+    if lastfailed is not None:
+        lastfailed.lastfailed[report.nodeid] = True
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    del exitstatus, config
+    count = len(_bng2_skipped)
+    if not count:
+        return
+    terminalreporter.section('BioNetGen', sep='=', red=True, bold=True)
+    terminalreporter.line(
+        '%d test%s skipped because %s needs BioNetGen\'s BNG2.pl, and %s. Most of the suite '
+        'loads a BNGL model, which runs BNG2.pl. Install BioNetGen (%s), set BNGPATH to the '
+        'folder that holds BNG2.pl, and put that folder on PATH as well (the tests marked '
+        'bionetgen look for it there). Until then this run counts as failed.'
+        % (count, ' was' if count == 1 else 's were', 'it' if count == 1 else 'each',
+           _BNG2_PROBLEM, _bng2.INSTALL_URL), red=True)
 
 
 def _marker_skip_reasons():
