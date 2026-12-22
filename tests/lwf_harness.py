@@ -129,6 +129,52 @@ def read_table(path):
     return header, rows
 
 
+#: The line y = m*time + b as a model: a species that starts at b and grows at the rate m.
+LINE_SBML = """<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <model id="line">
+    <listOfCompartments>
+      <compartment id="c" spatialDimensions="3" size="1" constant="true"/>
+    </listOfCompartments>
+    <listOfSpecies>
+      <species id="y" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false"
+               boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+    <listOfParameters>
+      <parameter id="m" value="1" constant="true"/>
+      <parameter id="b" value="0" constant="true"/>
+    </listOfParameters>
+    <listOfInitialAssignments>
+      <initialAssignment symbol="y">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>b</ci></math>
+      </initialAssignment>
+    </listOfInitialAssignments>
+    <listOfRules>
+      <rateRule variable="y">
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><ci>m</ci></math>
+      </rateRule>
+    </listOfRules>
+  </model>
+</sbml>
+"""
+
+
+def line_bootstrap_job(folder, *extra):
+    """The lines of a small optimizer bootstrap: a line through four points, whose replicates
+    differ because each point's weight is resampled. (``objective = expression`` reads no
+    weights, so a bootstrap of one is refused, #1015.) RoadRunner is a core dependency, so the
+    job runs with and without bngsim. Writes the model and the data into ``folder``."""
+    folder = Path(folder)
+    (folder / 'line.xml').write_text(LINE_SBML)
+    (folder / 'line.exp').write_text('# time\ty\n0\t1\n1\t3\n2\t5\n3\t7\n')
+    return ['edition = 2', 'model: %s' % (folder / 'line.xml'), 'sbml_backend = roadrunner',
+            'experiment: line, data: %s' % (folder / 'line.exp'),
+            'noise_model = gaussian, sigma = fix_at 1', 'job_type = de', 'uniform_var = m -5 5',
+            'uniform_var = b -5 5', 'population_size = 5', 'max_iterations = 3', 'bootstrap = 3',
+            'backup_every = 1', 'output_dir = out', 'random_seed = 1', 'parallel_count = 2',
+            'verbosity = 0'] + list(extra)
+
+
 def run_main(monkeypatch, folder, conf, *flags, overwrite=True):
     """``pybnf -c conf [-o] -L none *flags`` through main() in ``folder``; its exit code. What
     main() changes for the session (verbosity, sim registry, root logger, ~/dask-worker-space)

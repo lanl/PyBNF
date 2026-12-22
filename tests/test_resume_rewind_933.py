@@ -17,8 +17,8 @@ import pytest
 from . import lwf_harness as L
 from .context import printing
 
-# Every test here runs objective = expression, which compiles its math with the optional petab
-# extra; the dependency-floors CI leg has no petab.
+# The sampler tests here run objective = expression, which compiles its math with the optional
+# petab extra; the dependency-floors CI leg has no petab.
 pytestmark = pytest.mark.petab
 
 _EXTRA = {'mh': ['step_size = 0.5'], 'pt': ['beta_range = 0.5 1', 'exchange_every = 3'],
@@ -186,18 +186,6 @@ def test_the_checks_at_load_change_nothing(tmp_path, monkeypatch):
 
 # An optimizer's bootstrap (#933, found in review) ---------------------------------------------
 
-_LINE = [(0, 1), (1, 3), (2, 5), (3, 7)]
-
-
-def _bootstrap_conf(folder):
-    data = folder / 'line.exp'
-    data.write_text('# x\ty\n' + ''.join('%d\t%d\n' % row for row in _LINE))
-    return ['edition = 2', 'objective = expression', 'expression = 0.5*(y - (m*x + b))^2',
-            'data = %s' % data, 'job_type = de', 'uniform_var = m -5 5', 'uniform_var = b -5 5',
-            'population_size = 5', 'max_iterations = 3', 'bootstrap = 3', 'backup_every = 1',
-            'output_dir = out', 'random_seed = 1', 'verbosity = 0']
-
-
 def _bootstrap_rows(folder):
     return (folder / 'out' / 'Results' / 'bootstrapped_parameter_sets.txt').read_text().splitlines()
 
@@ -210,7 +198,7 @@ def test_a_bootstrap_resumed_between_replicates_writes_each_replicate_once(tmp_p
     from pybnf.algorithms import base
     straight, resumed = tmp_path / 'straight', tmp_path / 'resumed'
     straight.mkdir()
-    assert _run(monkeypatch, straight, _bootstrap_conf(straight)) == 0
+    assert _run(monkeypatch, straight, L.line_bootstrap_job(straight)) == 0
     expected = _bootstrap_rows(straight)
     assert [row.split()[0] for row in expected[1:]] == ['bootstrap_run_%d' % i for i in range(3)]
 
@@ -223,9 +211,10 @@ def test_a_bootstrap_resumed_between_replicates_writes_each_replicate_once(tmp_p
     resumed.mkdir()
     with monkeypatch.context() as m:
         m.setattr(base.Algorithm, '_record_result_and_decide', interrupted)
-        assert _run(m, resumed, _bootstrap_conf(resumed)) == 1
+        assert _run(m, resumed, L.line_bootstrap_job(resumed)) == 1
     assert [row.split()[0] for row in _bootstrap_rows(resumed)[1:]] == ['bootstrap_run_0']
-    assert _run(monkeypatch, resumed, _bootstrap_conf(resumed), '-r', '0', overwrite=False) == 0
+    assert _run(monkeypatch, resumed, L.line_bootstrap_job(resumed), '-r', '0',
+                overwrite=False) == 0
     assert _bootstrap_rows(resumed) == expected
 
 
@@ -237,7 +226,7 @@ def test_an_older_bootstrap_backup_resumes_when_no_row_is_past_its_replicate(tmp
     from pybnf.algorithms import base
     straight, resumed = tmp_path / 'straight', tmp_path / 'resumed'
     straight.mkdir()
-    assert _run(monkeypatch, straight, _bootstrap_conf(straight)) == 0
+    assert _run(monkeypatch, straight, L.line_bootstrap_job(straight)) == 0
     record = base.Algorithm._record_result_and_decide
     seen = {'n': 0}
 
@@ -250,7 +239,7 @@ def test_an_older_bootstrap_backup_resumes_when_no_row_is_past_its_replicate(tmp
     resumed.mkdir()
     with monkeypatch.context() as m:
         m.setattr(base.Algorithm, '_record_result_and_decide', interrupted)
-        assert _run(m, resumed, _bootstrap_conf(resumed)) == 1
+        assert _run(m, resumed, L.line_bootstrap_job(resumed)) == 1
     backup = resumed / 'out' / 'alg_backup.bp'
     with open(backup, 'rb') as f:
         alg, pending = pickle.load(f)
@@ -258,14 +247,15 @@ def test_an_older_bootstrap_backup_resumes_when_no_row_is_past_its_replicate(tmp
     del alg._appended_file_sizes                      # as a backup saved before #933
     with open(backup, 'wb') as f:
         pickle.dump((alg, pending), f)
-    assert _run(monkeypatch, resumed, _bootstrap_conf(resumed), '-r', '0', overwrite=False) == 0
+    assert _run(monkeypatch, resumed, L.line_bootstrap_job(resumed), '-r', '0',
+                overwrite=False) == 0
     assert _bootstrap_rows(resumed) == _bootstrap_rows(straight)
 
 
 def test_an_older_bootstrap_backup_is_refused_when_a_row_is_past_its_replicate(tmp_path,
                                                                              monkeypatch):
     """Rows of the backup's own replicate or a later one were written after its checkpoint."""
-    assert _run(monkeypatch, tmp_path, _bootstrap_conf(tmp_path)) == 0
+    assert _run(monkeypatch, tmp_path, L.line_bootstrap_job(tmp_path)) == 0
     finished = tmp_path / 'out' / 'alg_finished.bp'
     with open(finished, 'rb') as f:
         alg, _ = pickle.load(f)
