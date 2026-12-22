@@ -197,6 +197,7 @@ def _misaligned(results):
     return out, len(drawn)
 
 
+@pytest.mark.petab      # objective = expression compiles its math with the petab extra
 def test_records_follow_points_across_groups_with_two_reps_per_beta(
         tmp_path, monkeypatch, stand_in_records):
     """reps_per_beta = 2: two max-beta chains, and exchanges between chains of different
@@ -215,6 +216,7 @@ def test_records_follow_points_across_groups_with_two_reps_per_beta(
     assert n > 100 and wrong == {'constraint_samples.txt': 0, 'log_likelihood.txt': 0}
 
 
+@pytest.mark.petab
 def test_records_follow_points_in_a_pt_run_interrupted_and_resumed(
         tmp_path, monkeypatch, stand_in_records):
     from pybnf.algorithms import base

@@ -77,6 +77,7 @@ def _run_pt(tmp_path, monkeypatch, max_iterations):
     return tmp_path / 'out' / 'Results', alg
 
 
+@pytest.mark.petab      # objective = expression compiles its math with the petab extra
 def test_each_record_beside_a_pt_sample_is_of_that_sample(tmp_path, monkeypatch,
                                                          records_the_point):
     results, alg = _run_pt(tmp_path, monkeypatch, 300)
