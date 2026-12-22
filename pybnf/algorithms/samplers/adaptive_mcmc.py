@@ -529,7 +529,11 @@ class Adaptive_MCMC(BayesianAlgorithm):
         Such a file starts with a row of zeros no simulation produced and, when
         burn_in + adaptive is a multiple of sample_every (the default and every shipped conf),
         has the rest one row behind the parameter rows written with them. A resumed run would
-        write correct rows after those, leaving a file that is neither."""
+        write correct rows after those, leaving a file that is neither.
+
+        The checks every sampler makes (#933) come first, so a backup older than #933 is
+        refused with the reason that applies to all its files."""
+        super().check_appended_files()
         if self._predates_859():
             runs_dir = Path(self.config.config['output_dir']) / 'Results' / 'A_MCMC' / 'Runs'
             written = sorted(p.name for p in runs_dir.glob('traj_*_chain_*.txt')
@@ -546,7 +550,6 @@ class Adaptive_MCMC(BayesianAlgorithm):
                     % _name_list(written),
                     hint='Start the run again to get trajectory files whose rows match '
                          'params_<chain>.txt.')
-        super().check_appended_files()
 
     def _record_iteration(self, index):
         """Record chain ``index``'s current point for the iteration that just ended, and
