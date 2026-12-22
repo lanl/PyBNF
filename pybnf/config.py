@@ -1,7 +1,7 @@
 """Classes and methods for configuring the fitting run"""
 
 
-from .data import Data, DuplicateColumnError
+from .data import Data, DuplicateColumnError, sd_companions
 from . import objective  # noqa: F401 -- imported for its side effect: running the module fires the @register_objfunc decorators, populating OBJFUNC_REGISTRY before _load_obj_func dispatches.
 from . import algorithms  # noqa: F401 -- imported for its side effect: running the leaves fires the @register_fit_type decorators, populating FIT_TYPE_REGISTRY (incl. each method's config schema) before _build_config dispatches. No cycle: nothing in algorithms/ imports config.
 from .registry import OBJFUNC_REGISTRY, FIT_TYPE_REGISTRY
@@ -398,6 +398,7 @@ class Configuration:
         # Cross-check measurement_params sidecars against noise and measurement-model placeholders
         # in both directions (#958) before scoring or orphan checks.
         self._check_measurement_params()
+        self._refuse_time_error_noise()
         if self.config['fit_type'] != 'check':
             self._check_variable_correspondence()
         logger.debug('Loaded variables')
@@ -3289,7 +3290,12 @@ class Configuration:
         :class:`~pybnf.objective.ColumnSummationObjective`) score a whole column's shape at once
         and have no per-point seam, so a row-varying observable scale has no meaning there --
         raise rather than silently drop it.
+
+        Two settings replace or skip that step, and scored the column without its per-row
+        factor (#820): ``time_error``, which integrates over the simulated column, and
+        ``cumulative``, which the per-row model takes the place of.
         """
+        from .measurement.time_error import MarginalizedTimeObjective
         from .objective import SummationObjective
         if not isinstance(self.obj, SummationObjective):
             raise NotImplementedError(
@@ -3297,6 +3303,26 @@ class Configuration:
                 f"model, ADR-0045) is bound per data point in the objective's prediction step, "
                 f"which the column-joint objective '{type(self.obj).__name__}' (kl / wasserstein) "
                 f"does not have. Use a per-point objective (chi_sq, sos, laplace, ...).")
+        names = ', '.join(sorted(per_measurement))
+        if isinstance(self.obj, MarginalizedTimeObjective):
+            raise PybnfError(
+                'a per-measurement observable formula is not supported with time_error',
+                f"The measurement formula of {names} reads a per-measurement value "
+                f"(observableParameter...), which belongs to one data point. time_error integrates "
+                f"each data point over the whole simulated column and would leave that value out "
+                f"of the score (#820).",
+                hint="Remove 'time_error', or use a formula with the same parameters for every "
+                     "data point.")
+        cumulative = sorted(col for col in per_measurement if self.obj._is_cumulative(col))
+        if cumulative:
+            raise PybnfError(
+                "a per-measurement observable formula is not supported with 'cumulative'",
+                f"{', '.join(cumulative)} has a measurement formula that reads a per-measurement "
+                f"value (observableParameter...) and is also declared 'cumulative'. The formula "
+                f"is evaluated at one simulated row, so the counts would not be differenced "
+                f"(#820).",
+                hint="Remove 'cumulative', or use a formula with the same parameters for every "
+                     "data point.")
         self.obj._per_measurement_models = per_measurement
 
     def _load_prediction_noise(self):
@@ -3844,45 +3870,45 @@ class Configuration:
         counts are drawn from its own noise model, ``cumulative`` flag included
         (``Adaptive_MCMC._noise_draw_spec``), which checks that the simulation has the column.
         """
-        per_obs_noise = sorted(
-            k[1] for k in self.config
-            if isinstance(k, tuple) and k[0] == 'noise_model' and k[1] is not None)
-        per_obs_cum = sorted(
-            k[1] for k in self.config
-            if isinstance(k, tuple) and k[0] == 'cumulative' and k[1] is not None)
-        if not per_obs_noise and not per_obs_cum:
+        # The parser stores 'cumulative' beside the noise_model key of the same line.
+        named = sorted({k[1] for k in self.config
+                        if isinstance(k, tuple) and k[0] in ('noise_model', 'cumulative')
+                        and k[1] is not None})
+        if not named:
             return
-        available = {
-            c for model_data in self.exp_data.values()
-            for d in model_data.values()
-            for c in set(d.cols) - self._noise_columns_of(d)
-            if c != d.indvar
-        }
+        scored = {c for model_data in self.exp_data.values() for d in model_data.values()
+                  for c in self._scored_columns_of(d)}
         drawn = set(self.config.get('output_noise_trajectory') or ())
-        avail_str = ', '.join(sorted(available)) if available else '(none)'
-        for obs in per_obs_noise:
-            if obs not in available | drawn:
+        for obs in named:
+            if obs not in scored | drawn:
                 raise PybnfError(
                     f"Per-observable noise_model '{obs}' matches no data column",
-                    f"Per-observable 'noise_model {obs} = ...' names observable '{obs}', which "
-                    f"does not match any scored column in the experimental data (available "
-                    f"columns: {avail_str}). Check for a typo or case mismatch (#818).")
-        for obs in per_obs_cum:
-            if obs not in available | drawn:
-                raise PybnfError(
-                    f"Per-observable cumulative flag on '{obs}' matches no data column",
-                    f"The 'cumulative' flag for observable '{obs}' does not match any scored "
-                    f"column in the experimental data (available columns: {avail_str}). Check "
-                    f"for a typo or case mismatch (#818).")
+                    f"'noise_model {obs} = ...' names observable '{obs}', which does not match any "
+                    f"scored column in the experimental data (available columns: "
+                    f"{', '.join(sorted(scored)) or '(none)'}). Check for a typo or case mismatch "
+                    f"(#818). If '{obs}' is right and this fit has no data for it, the line has "
+                    f"no effect: remove it.")
+
+    def _refuse_time_error_noise(self):
+        """Refuse a noise scale or family that the marginal-time likelihood cannot integrate
+        (#820). Each of these loaded, and then failed at every evaluation of the fit."""
+        from .measurement.time_error import MarginalizedTimeObjective
+        if not isinstance(self.obj, MarginalizedTimeObjective):
+            return
+        for model_data in self.exp_data.values():
+            for d in model_data.values():
+                for column in sorted(self._scored_columns_of(d)):
+                    self.obj.refuse_unsupported_noise(column)
 
     def _check_measurement_params(self):
         """Cross-check ``measurement_params:`` tables against noise and measurement-model
         placeholders in both directions (#958).
 
         * Forward: every ``(column, placeholder)`` in an experiment's ``measurement_params``
-          must be on a scored column of that experiment and referenced by that column's
+          must be on a scored column and referenced by that column's
           :class:`~pybnf.noise.PerMeasurementFormulaSigma` or
-          :class:`~pybnf.measurement.PerMeasurementModel`.
+          :class:`~pybnf.measurement.PerMeasurementModel`. The column may be one that only
+          another experiment scores, because experiments can share a file.
         * Reverse: every placeholder referenced by a column's noise source or measurement model
           must be bound in ``measurement_params`` for every experiment that scores that column
           (with at least one non-NaN measurement).
@@ -3902,25 +3928,23 @@ class Configuration:
                 expected |= pm_models[col].placeholders()
             return expected
 
-        for _model_name, model_data in self.exp_data.items():
+        scored_anywhere = {c for model_data in self.exp_data.values() for d in model_data.values()
+                           for c in self._scored_columns_of(d)}
+        for model_data in self.exp_data.values():
             for exp_name, d in model_data.items():
                 table = getattr(d, 'measurement_params', None) or {}
-                noise_cols = self._noise_columns_of(d)
-                scored_cols = {
-                    c for c in d.cols
-                    if c != d.indvar and c not in noise_cols
-                }
+                scored_cols = self._scored_columns_of(d)
                 # Forward: every (column, placeholder) in measurement_params must be read.
                 for col in sorted(table):
                     by_ph = table[col]
-                    if col not in scored_cols:
+                    if col not in scored_anywhere:
                         phs = ', '.join(sorted(by_ph))
                         raise PybnfError(
                             f"Unused measurement_params column '{col}' in experiment '{exp_name}'",
                             f"Experiment '{exp_name}': measurement_params specifies placeholder(s) "
-                            f"({phs}) for column '{col}', but '{col}' is not a scored observable "
-                            f"column of this experiment (scored columns: "
-                            f"{', '.join(sorted(scored_cols)) or '(none)'}).")
+                            f"({phs}) for column '{col}', but no experiment has data for an "
+                            f"observable of that name (scored columns: "
+                            f"{', '.join(sorted(scored_anywhere)) or '(none)'}).")
                     expected = _expected_placeholders(col)
                     for ph in sorted(by_ph):
                         if ph not in expected:
@@ -4081,16 +4105,22 @@ class Configuration:
         self._require_additive_scale(analytic_scale)
         self.obj._analytic_scale = analytic_scale
 
+    def _scored_columns_of(self, data):
+        """The columns of ``data`` that hold readings of an observable: all but the independent
+        variable and the noise columns."""
+        return set(data.cols) - self._noise_columns_of(data) - {data.indvar}
+
     def _noise_columns_of(self, data):
         """The columns of ``data`` that a noise model reads as a per-point scale, not as an
-        observable: every ``<obs>_SD``, and any column a ``noise_model`` source reads from the
-        data, such as ``<obs>_err`` under ``sigma = read_exp_file _err``.
+        observable: the ``<obs>_SD`` of every other column (:func:`~pybnf.data.sd_companions`),
+        and any column a ``noise_model`` source reads from the data, such as ``<obs>_err`` under
+        ``sigma = read_exp_file _err``.
 
         Whole-fit and per-file normalization leave these out. Normalization transforms the
         simulation output, which has no such column, so including one failed every evaluation,
         and the error named a missing simulated column, not the cause (#1030).
         """
-        noise = {c for c in data.cols if c.endswith('_SD')}
+        noise = sd_companions(data.cols, data.indvar)
         spec_for = getattr(getattr(self, 'obj', None), '_spec_for', None)
         if spec_for is None:
             return noise
@@ -5719,7 +5749,7 @@ class Configuration:
                             raise PybnfError(f"Invalid normalization column {c} for file {ef}",
                                              f"Specified normalization for column {c} in file {ef}, but that file does "
                                              "not contain that column name." + seedoc)
-                        if c[-3:] == '_SD':
+                        if c[-3:] == '_SD' and c in self._noise_columns_of(self.exp_data[m][suff]):
                             logger.info(f'Removing {c} from the normalization list')
                             print1(f"Warning: You specified a normalization for {c}, but I can't normalize a "
                                    "standard deviation separately, because it's not an output of the simulation. "

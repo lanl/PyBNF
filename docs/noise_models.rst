@@ -238,7 +238,12 @@ time as a latent variable with a known distribution ``p(τ | t_k)`` and
 ``uniform``); ``sigma_t`` sources its scale exactly as a noise scale is sourced
 (``fix_at <w>`` to hold it, ``fit <param>`` to estimate it — one extra search
 dimension for the whole fit, not one per observation). It is **edition-2 only**
-and reuses whichever noise family the line names as the integrand.
+and reuses the noise family the line names as the integrand.
+
+These do not work with a ``time_error`` and are refused when the configuration loads: a count
+family (``neg_bin``), a noise scale that is not ``fix_at``, ``fit`` or ``read_exp_file``, a
+``cumulative`` observable, ``normalization = scale``, and an ``observable:`` formula that reads a
+per-measurement ``observableParameter`` value.
 
 Because a marginalized datum matches no single simulated row, the experiment is
 simulated on a **dense grid** over the support rather than only at the reported

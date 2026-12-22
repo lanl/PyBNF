@@ -97,7 +97,7 @@ import numpy as np
 
 from .. import edition
 from .._bngl_parameters import read_bngl_file, split_lines
-from ..data import Data, observed_mean
+from ..data import Data, observed_mean, sd_companions
 from ..objective import _NOISE_FAMILIES, _OBJECTIVE_DESUGAR
 from ..parameter_record import free_parameter_from_record
 from ..parse import ploop
@@ -1881,10 +1881,11 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
     column_models = {}
     for exp in experiments:
         mf = exp['model']
+        noise_cols = _sd_companions_of(exp)
         for data in exp['datas']:
             indvar = data.indvar if data.indvar is not None else _independent_variable(data)
             for col in sorted(data.cols, key=data.cols.get):
-                if col == indvar or col.endswith('_SD'):
+                if col == indvar or col in noise_cols:
                     continue
                 if col not in column_models:
                     columns.append(col)
@@ -1899,7 +1900,8 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
                 f"Per-observable noise_model '{col}' matches no data column",
                 f"Per-observable 'noise_model {col} = ...' names observable '{col}', which "
                 f"does not match any scored column in the experimental data (available "
-                f"columns: {avail}). Check for a typo or case mismatch (#818).")
+                f"columns: {avail}). Check for a typo or case mismatch (#818). If '{col}' is "
+                f"right and this job has no data for it, the line has no effect: remove it.")
 
     observable_rows = []
     column_to_observable_id = {}
@@ -1938,6 +1940,14 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
     return observable_rows, column_to_observable_id, column_means
 
 
+def _sd_companions_of(exp):
+    """The ``<obs>_SD`` noise columns of one experiment, judged as the fit judges them: on the
+    columns of all its replicates together."""
+    data0 = exp['datas'][0]
+    return sd_companions({col for data in exp['datas'] for col in data.cols},
+                         data0.indvar if data0.indvar is not None else _independent_variable(data0))
+
+
 def _check_export_measurement_params(experiments, noise, per_obs_noise, measurement_models):
     """Cross-check each experiment's ``measurement_params:`` sidecar against noise and
     measurement-model placeholders in both directions before exporting (#958)."""
@@ -1957,31 +1967,29 @@ def _check_export_measurement_params(experiments, noise, per_obs_noise, measurem
             expected |= _placeholders_in_expr(measurement_models[col])
         return expected
 
-    def _noise_columns_in(data):
-        noise_cols = {c for c in data.cols if c.endswith('_SD')}
-        for c in data.cols:
-            _dist, verb, arg = per_obs_noise.get(c, noise)
+    def _scored_and_measured(exp):
+        """The observable columns of one experiment, and those of them with a reading."""
+        noise_cols = _sd_companions_of(exp)
+        columns = {col for data in exp['datas'] for col in data.cols}
+        for col in columns:
+            _dist, verb, arg = per_obs_noise.get(col, noise)
             if verb == 'read_exp_file' and arg:
-                cand = f'{c}{arg}'
-                if cand in data.cols:
-                    noise_cols.add(cand)
-        return noise_cols
-
-    for exp in experiments:
-        exp_name = exp['name']
-        table = exp.get('measurement_params') or {}
-        scored_cols = set()
-        non_nan_cols = set()
+                noise_cols.add(f'{col}{arg}')
+        scored, measured = set(), set()
         for data in exp['datas']:
             indvar = data.indvar if data.indvar is not None else _independent_variable(data)
-            noise_cols = _noise_columns_in(data)
-            for col in data.cols:
-                if col == indvar or col in noise_cols:
-                    continue
-                scored_cols.add(col)
-                vals = np.asarray(data[col], dtype=float)
-                if vals.size > 0 and not np.all(np.isnan(vals)):
-                    non_nan_cols.add(col)
+            for col in set(data.cols) - noise_cols - {indvar}:
+                scored.add(col)
+                if not np.all(np.isnan(np.asarray(data[col], dtype=float))):
+                    measured.add(col)
+        return scored, measured
+
+    columns_of = [_scored_and_measured(exp) for exp in experiments]
+    # Experiments can share a file, so a column that only another one scores is not a mistake.
+    scored_cols = set().union(*(scored for scored, _measured in columns_of))
+    for exp, (_scored, non_nan_cols) in zip(experiments, columns_of):
+        exp_name = exp['name']
+        table = exp.get('measurement_params') or {}
         # Forward: every (column, placeholder) in the sidecar must be read.
         for col in sorted(table):
             by_ph = table[col]
@@ -1990,8 +1998,8 @@ def _check_export_measurement_params(experiments, noise, per_obs_noise, measurem
                 raise PybnfError(
                     f"Unused measurement_params column '{col}' in experiment '{exp_name}'",
                     f"Experiment '{exp_name}': measurement_params specifies placeholder(s) "
-                    f"({phs}) for column '{col}', but '{col}' is not a scored observable "
-                    f"column of this experiment (scored columns: "
+                    f"({phs}) for column '{col}', but no experiment has data for an "
+                    f"observable of that name (scored columns: "
                     f"{', '.join(sorted(scored_cols)) or '(none)'}).")
             expected = _expected_placeholders(col)
             for ph in sorted(by_ph):

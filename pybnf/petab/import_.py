@@ -453,6 +453,11 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     # carries no per-measurement sidecar).
     param_bindings = measurement_param_bindings(
         tc_rows, observable_id_to_column, row_varying_noise, row_varying_obs_params)
+    # PEtab allows a placeholder that no formula of its observable uses, and libpetab only warns
+    # of it. Its values have no effect, and the fitter refuses a sidecar value nothing reads
+    # (#958), so they are left out.
+    unused_placeholders = _unused_placeholders(observable_rows)
+    param_bindings = _without_placeholders(param_bindings, unused_placeholders)
     # The column-mean check (#894) compares a sigma with each IMPORTED experiment's own mean --
     # the one the imported fit will use: every time-course (experimentId, modelId) group with
     # its replicates, and each dose-response scan (plain + pre-equilibrated) as ONE experiment
@@ -470,15 +475,20 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     objective_directives, sd_readers = _objective_directives(
         observable_rows, observable_id_to_column, noise_param_ids, column_means,
         obs_params, noise_subs, row_varying_noise, fixed_params, prediction_entities)
+    # The other expressions of the job that can read an estimated parameter.
+    other_uses = ([formula for _id, formula in measurement_models]
+                  + [str(token) for token in _binding_tokens(param_bindings)]
+                  + [str(row.target_value) for row in condition_rows])
     # PEtab allows an observable no row measures; the fitter refuses a noise_model line that
     # names no data column (#818), so such an observable's line is left out.
     objective_directives = _measured_directives(
         objective_directives,
         {col for group in datas.values() for d in group for col in d.cols}
         | {col for scan in dose_responses + preequil_scans for d in scan['datas'] for col in d.cols},
-        noise_ids=free_names - namespace,
-        elsewhere=[formula for _id, formula in measurement_models]
-        + [str(token) for token in _binding_tokens(param_bindings)])
+        noise_ids=free_names - namespace, elsewhere=other_uses)
+    _refuse_parameters_of_unused_placeholders(
+        measurement_rows, unused_placeholders, noise_ids=free_names - namespace,
+        used=objective_directives + other_uses)
     # The pivot rebuilds an _SD companion for EVERY column of an experiment in which some row
     # carries a numeric noiseParameters. Keep it only for the observables whose recovered sigma
     # reads it (sd_readers): the fitter refuses a data column nothing reads. This matters for a
@@ -1636,6 +1646,57 @@ def _measured_directives(lines, measured_columns, noise_ids, elsewhere):
                 "Set 'estimate' to false for it in the parameters table, or remove it and the "
                 "observable that uses it.")
     return kept
+
+
+def _unused_placeholders(observable_rows):
+    """The per-measurement placeholders that an observable declares and none of its formulas uses,
+    by the positional name (``observableParameter${n}_<id>``, ``noiseParameter${n}_<id>``) that
+    the binding table gives them. PEtab v2 lets a declared placeholder have any name."""
+    unused = set()
+    for row in observable_rows:
+        read = set(re.findall(r'\w+', f'{row.observable_formula} {row.noise_formula}'))
+        for kind, declared in (('observableParameter', row.observable_placeholders),
+                               ('noiseParameter', row.noise_placeholders)):
+            names = [name.strip() for name in (declared or '').split(';') if name.strip()]
+            for n, name in enumerate(names, start=1):
+                position = f'{kind}{n}_{row.observable_id}'
+                if not {name, position} & read:
+                    unused.add(position)
+    return unused
+
+
+def _without_placeholders(param_bindings, unused):
+    """The per-measurement binding tables without the values of the ``unused`` placeholders."""
+    kept = {}
+    for key, columns in param_bindings.items():
+        for column, bindings in columns.items():
+            used = {name: tokens for name, tokens in bindings.items() if name not in unused}
+            if used:
+                kept.setdefault(key, {})[column] = used
+    return kept
+
+
+def _refuse_parameters_of_unused_placeholders(measurement_rows, unused, noise_ids, used):
+    """Refuse an estimated parameter (one of ``noise_ids``) that only the ``unused`` placeholders
+    take. The fit would search it although it has no effect. ``used`` holds the expressions of
+    the job that can read a parameter."""
+    read = set(re.findall(r'\w+', ' '.join(used)))
+    for row in measurement_rows:
+        noise = row.noise_param_tokens or (row.noise_parameter_id,)
+        for kind, tokens in (('observableParameter', row.observable_parameters),
+                             ('noiseParameter', noise)):
+            for n, token in enumerate(tokens or (), start=1):
+                position = f'{kind}{n}_{row.observable_id}'
+                if position in unused and token in noise_ids - read:
+                    raise PybnfError(
+                        f"Estimated parameter '{token}' fills only a placeholder that no formula "
+                        f"uses",
+                        f"The PEtab problem estimates {token}, which the measurements table gives "
+                        f"only to placeholder {n} of the {kind}s of '{row.observable_id}', and no "
+                        f"formula of '{row.observable_id}' uses that placeholder. The data cannot "
+                        f"inform {token}, so the fit would search a parameter that has no effect.",
+                        "Set 'estimate' to false for it in the parameters table, or use the "
+                        "placeholder in the formula.")
 
 
 def _binding_tokens(param_bindings):

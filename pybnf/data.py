@@ -57,6 +57,18 @@ class OutputSensitivities:
         return tensor[:, col, :]
 
 
+def sd_companions(columns, indvar):
+    """The columns that are the ``<obs>_SD`` noise companion of another of ``columns``.
+
+    A name that ends in ``_SD`` is a companion only next to the column it belongs to. Alone, it
+    is an observable whose own name ends that way, and the fit scores it. The independent
+    variable has no companion.
+    """
+    columns = set(columns)
+    return {c for c in columns
+            if c.endswith('_SD') and c[:-3] in columns and c[:-3] != indvar}
+
+
 def observed_mean(values):
     """The mean of a data column's *observed* values -- the column's scale, which
     ``ave_norm_sos`` and the ``column_mean`` sigma source normalize by.

@@ -268,7 +268,7 @@ def _build_time_error_source(verb, arg):
 
 # The σ sources whose value does NOT depend on the (per-τ) prediction, so σ is one scalar over
 # the whole integration window (ADR-0112 phase-1 scope). A prediction-dependent σ would make the
-# integrand's scale vary with τ -- deferred, and refused at build.
+# integrand's scale vary with τ -- deferred, and refused when the configuration loads.
 _TAU_INDEPENDENT_SIGMA = ('FreeParameterSigma', 'ConstantSigma', 'DataColumnSigma')
 
 
@@ -610,15 +610,38 @@ class MarginalizedTimeObjective(SummationObjective):
             names.add(st)
         return names
 
+    def refuse_unsupported_noise(self, col_name):
+        """Refuse a noise model of ``col_name`` that the time integral cannot evaluate.
+
+        The scale must be one number per datum, read from a source in ``_TAU_INDEPENDENT_SIGMA``.
+        A count family's likelihood is written for one prediction, not for the whole column.
+        """
+        noise_model, sources = self._spec_for(col_name)
+        if noise_model.scores_counts:
+            raise PybnfError(
+                f"time_error is not supported with the count noise model of '{col_name}'",
+                f"'{col_name}' is scored with a count noise model (such as neg_bin), whose "
+                f"likelihood time_error cannot integrate over the sampling time (#820).",
+                hint="Remove 'time_error', or use a continuous noise model such as gaussian, "
+                     "lognormal, laplace or student_t.")
+        for name, source in sources.items():
+            if type(source).__name__ not in _TAU_INDEPENDENT_SIGMA:
+                raise PybnfError(
+                    f"time_error does not support the noise scale '{name}' of '{col_name}'",
+                    f"With time_error, the noise scale '{name}' of '{col_name}' must be a fixed "
+                    f"value, a fitted parameter or a data column. A column_mean, relative, formula "
+                    f"or prediction_formula scale is not supported (#820).",
+                    hint=f"Set '{name}' with fix_at, fit or read_exp_file, or remove 'time_error'.")
+
     def _resolve_noise_scalar(self, sources, noise_model, exp_data, exp_row, col_name):
         """``(primary σ, {secondary: value})`` for one datum from its noise sources + the PSet,
         reusing each :class:`SigmaSource`'s own ``value`` (ADR-0112: share, do not reimplement).
 
         A τ-independent source (``fix_at`` / ``fit`` / ``read_exp_file``) yields one scalar over
         the whole window; the base ``evaluate_multiple`` already set ``self._pset_values`` for a
-        ``FreeParameterSigma``, and a ``DataColumnSigma`` reads the datum's own ``_SD`` cell. A
-        prediction-dependent source is refused at build, so it never reaches here; the guard
-        below is the defensive backstop.
+        ``FreeParameterSigma``, and a ``DataColumnSigma`` reads the datum's own ``_SD`` cell. Any
+        other source is refused when the configuration loads (:meth:`refuse_unsupported_noise`),
+        so it never reaches here; the guard below is the defensive backstop.
         """
         names = noise_model.noise_params
         resolved = {}
@@ -690,6 +713,12 @@ def build_time_error_objective(base_obj, time_prior, sigma_t_source, support=Non
             "time_error marginalization: MarginalizedTimeObjective does not profile a scale "
             "factor inside the time integral. Remove 'scale' (or declare a free scale parameter "
             "in an 'observable: ..., formula: c * ...' measurement model), or remove 'time_error'.")
+    if getattr(base_obj, '_per_measurement_models', None):
+        raise PybnfError(
+            'a per-measurement observable formula is not supported with time_error',
+            f"The measurement formula of {', '.join(sorted(base_obj._per_measurement_models))} "
+            f"reads a per-measurement value, which MarginalizedTimeObjective would leave out: it "
+            f"integrates each data point over the simulated column.")
     obj = MarginalizedTimeObjective(
         ind_var_rounding=base_obj.rounding,
         overrides=getattr(base_obj, 'overrides', None),
@@ -700,10 +729,10 @@ def build_time_error_objective(base_obj, time_prior, sigma_t_source, support=Non
         sigma_t_source=sigma_t_source,
         support=support)
     # Carry over the observation-layer / structural attributes config sets on any objective
-    # (ADR-0036 measurement layer, ADR-0045 per-measurement models). _cumulative_cols and
-    # _analytic_scale are refused above rather than copied, because MarginalizedTimeObjective
-    # does not go through SummationObjective._prediction (#820).
-    for attr in ('measurement', '_per_measurement_models', 'constraints'):
+    # (ADR-0036 measurement layer). _cumulative_cols, _analytic_scale and _per_measurement_models
+    # are refused above rather than copied, because MarginalizedTimeObjective does not go through
+    # SummationObjective._prediction, which applies them (#820).
+    for attr in ('measurement', 'constraints'):
         if hasattr(base_obj, attr):
             setattr(obj, attr, getattr(base_obj, attr))
     return obj

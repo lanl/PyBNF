@@ -158,6 +158,7 @@ Required Keys
       replicate files. Every placeholder in the file must be read by the ``noise_model`` or
       ``observable:`` formula of its column, and every placeholder such a formula names must be
       in the file of each experiment that measures the column; a mismatch is refused at load.
+      Experiments may share a file, so it may name a column that only another experiment measures.
     * **The simulation outputs at exactly the data's points.** The independent-variable
       column of the data supplies the simulation's output grid; PyBNF synthesizes the
       ``simulate`` action from the data, so the scoring grid always lines up with the
@@ -702,7 +703,8 @@ Required Keys
   ``objfunc = neg_bin_dynamic`` -- keep working unchanged; the explicit ``cumulative``
   flag is the family-independent replacement (issue #418). A cumulative observable
   cannot be exported to PEtab (PEtab has no cumulative-count operator), and cannot be combined
-  with a ``time_error``, which scores the simulated column as it is.
+  with a ``time_error``, which scores the simulated column as it is, or with an ``observable:``
+  formula that reads a per-measurement ``observableParameter`` value.
 
   Examples:
 

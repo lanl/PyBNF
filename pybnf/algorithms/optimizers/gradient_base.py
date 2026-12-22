@@ -227,7 +227,6 @@ _FALLBACK_HINT = (
 )
 
 
-
 def scored_suffixes(model, exp_data, constraints):
     """All output suffixes of ``model`` that contribute to the objective or constraints.
 
@@ -258,6 +257,12 @@ def scored_suffixes(model, exp_data, constraints):
     return scored
 
 
+#: Why the backend refuses an ODE action that starts from an advanced state without dx/dtheta.
+_FROM_A_BARE_STATE = (
+    'starts from a state with no forward sensitivities (a non-ODE simulate, or a '
+    'resetConcentrations("label") back to the seed state after a run, comes before it)')
+
+
 def _unsupported_scored_output(model, exp_data, constraints=None):
     """``(output, what)`` for the first scored output of a bngsim ``.net`` or SBML model that the
     gradient backend cannot differentiate, else ``None``.
@@ -268,12 +273,18 @@ def _unsupported_scored_output(model, exp_data, constraints=None):
       state the action starts from; every action that writes a scored output is judged, not only
       the last one;
     * a continuation ``parameter_scan(reset_conc=>0)`` or ``bifurcate`` that starts from the
-      seed (``net_model._scan_continuation``, #1059). Whether a scan starts from a carried state
-      depends on the preceding ``simulate`` / ``saveConcentrations`` / ``resetConcentrations``
-      actions (tracked per condition the same way ``_execute_actions`` does); a scan from a
-      carried state routes to ``_scan_carried_state`` and is differentiated, so it is allowed.
+      seed (``net_model._scan_continuation``, #1059);
+    * any ODE scan, and any ODE ``simulate``, that starts from an advanced state with no forward
+      sensitivities to carry. A non-ODE ``simulate`` leaves such a state, and so does restoring
+      a labelled ``saveConcentrations`` of the seed once a run has advanced the model: bngsim
+      still holds it for a carried-over state and has no matrix for it.
 
-    An unscored action needs no sensitivities and runs (#475). A scored output is one the
+    The state an action starts from depends on the ``simulate`` / ``saveConcentrations`` /
+    ``resetConcentrations`` actions before it, and is tracked per condition the way
+    ``_execute_actions`` tracks it. A scan from a state an ODE run left routes to
+    ``_scan_carried_state`` and is differentiated, so it is allowed.
+
+    An unscored scan needs no sensitivities and runs (#475). A scored output is one the
     objective or a constraint reads (:func:`scored_suffixes`): one read by a constraint alone was
     refused only at the first evaluation, after a refine's whole search.
     """
@@ -299,9 +310,10 @@ def _unsupported_scored_output(model, exp_data, constraints=None):
     conditions = list(simulation_conditions(model))
     for condition in conditions:
         ctx_suffix = condition.suffix if condition is not None else ''
-        carried_state = False
-        carried_baseline = False
-        labelled_carried = {}
+        # What the next action starts from: the seed, a state an ODE run left with its forward
+        # sensitivities ('carried'), or an advanced state that has none ('bare').
+        state = baseline = 'seed'
+        labelled = {}
         for action in actions:
             if isinstance(action, str):
                 line = _collapse_action_line_continuations(action).strip()
@@ -310,16 +322,18 @@ def _unsupported_scored_output(model, exp_data, constraints=None):
                 if _is_reset_concentrations(line):
                     label = _snapshot_label(line)
                     if label is None:
-                        carried_state = carried_baseline
-                    elif label in labelled_carried:
-                        carried_state = labelled_carried[label]
+                        state = baseline
+                    elif label in labelled:
+                        # Only an unlabelled reset clears bngsim's own carried-over flag.
+                        state = ('bare' if labelled[label] == 'seed' and state != 'seed'
+                                 else labelled[label])
                     continue
                 if _is_save_concentrations(line):
                     label = _snapshot_label(line)
                     if label is None:
-                        carried_baseline = carried_state
+                        baseline = state
                     else:
-                        labelled_carried[label] = carried_state
+                        labelled[label] = state
                     continue
                 sim_params = _parse_simulate_action(line)
                 if sim_params is not None:
@@ -335,7 +349,15 @@ def _unsupported_scored_output(model, exp_data, constraints=None):
                     if method != 'ode' and key in outputs:
                         return key, 'a simulate run with method %r, which has no forward sensitivities' % (
                             method,)
-                    carried_state = True
+                    if method == 'ode' and state == 'bare':
+                        # The backend asks every ODE simulate for sensitivities, scored or not,
+                        # because a later action may continue from it.
+                        if key in outputs:
+                            return key, 'a simulate that ' + _FROM_A_BARE_STATE
+                        return sorted(outputs)[0], (
+                            "a list of actions whose simulate with suffix '%s' %s"
+                            % (key, _FROM_A_BARE_STATE))
+                    state = 'carried' if method == 'ode' else 'bare'
                     continue
                 ps_params = _parse_parameter_scan_action(line)
                 bf_params = _parse_bifurcate_action(line) if ps_params is None else None
@@ -363,7 +385,9 @@ def _unsupported_scored_output(model, exp_data, constraints=None):
                 else:
                     where = "Model %s: parameter_scan" % getattr(model, 'name', '?')
                     reset_conc = action_flag(params.get('reset_conc', 1), 'reset_conc', where)
-                if not carried_state and not reset_conc:
+                if state == 'bare':
+                    return key, 'a %s that %s' % (kind, _FROM_A_BARE_STATE)
+                if state == 'seed' and not reset_conc:
                     what = ('a continuation bifurcate starting from the seed' if is_bifurcate
                             else 'a continuation parameter_scan (reset_conc=>0) starting from the seed')
                     return key, (
@@ -380,6 +404,7 @@ def _unsupported_scored_output(model, exp_data, constraints=None):
                     return key, 'a %s run with method %r, which has no forward sensitivities' % (
                         kind, method)
     return None
+
 
 class GradientOptimizer(ConcurrentMultiStartOptimizer):
     """The gradient-based leg of the concurrent multi-start base (#386/#500).
