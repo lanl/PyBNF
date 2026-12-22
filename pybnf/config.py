@@ -3943,6 +3943,10 @@ class Configuration:
                 settings.setdefault(key[1], []).append(key[0])
         if not settings:
             return
+        for data in self._all_exp_data():
+            # A line for a column that another column's noise is read from has its own refusal,
+            # which says so.
+            self._noise_columns_of(data)
         refuse_unmatched_noise_names(settings, {
             column for data in self._all_exp_data() for column in self._scored_columns(data)})
 

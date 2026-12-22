@@ -345,7 +345,7 @@ def test_a_species_dose_axis_refuses_on_the_gradient_path_only(tmp_path):
 # --------------------------------------------------------------------------- #
 # End to end, through the config surface the corpus uses
 # --------------------------------------------------------------------------- #
-_EXP = "# time\tA\n0\t1.5\n0.5\t1.0\n1\t0.5\n"
+_EXP = "# time\tA_obs\n0\t1.5\n0.5\t1.0\n1\t0.5\n"
 
 _CONF = """\
 edition = 2
