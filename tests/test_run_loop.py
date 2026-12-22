@@ -1289,6 +1289,9 @@ def _bare_backup_algo(tmp_path, *, refine=False, delete_old_files=0, backup_ic=1
         variables)
     algo.res_dir = res_dir
     algo.refine = refine
+    # Set by Algorithm.__init__; backup() records the files a bootstrap replicate appends to
+    # (#933).
+    algo.bootstrap_number = None
     algo.output_counter = 0
     algo.objective = _PicklableObjective()
     algo.trajectory = Trajectory(100)
