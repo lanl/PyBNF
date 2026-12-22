@@ -331,6 +331,10 @@ class NormalizationRecord:
 class Data:
     """Top level class for managing data"""
 
+    #: Names of the columns that hold the noise of the data points. None until the configuration,
+    #: which knows the noise model and the model's outputs, sets it for its experimental data.
+    noise_columns = None
+
     def __init__(self, file_name=None, arr=None, named_arr=None):
         """
         Initializes a Data instance.  Must specify either a file name or an array
@@ -436,11 +440,15 @@ class Data:
         self.weights = np.ones(data.shape)
 
     def _valid_indices(self):
-        """Finds indices in Data.data that are valid for bootstrap sampling"""
+        """The ``(row, column)`` indices of the data points, from which a bootstrap replicate draws:
+        every finite value that is neither the independent variable nor a noise column."""
+        noise = self.noise_columns
+        if noise is None:
+            noise = sd_companions(self.cols, self.indvar)
         valid_indices = []
         for i in range(self.data.shape[0]):
             for j in range(1, self.data.shape[1]):
-                if re.search('_SD$', self.headers[j]):
+                if self.headers[j] in noise:
                     continue
                 if np.isfinite(self.data[i, j]):
                     valid_indices.append((i, j))

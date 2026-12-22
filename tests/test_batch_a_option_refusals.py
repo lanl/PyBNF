@@ -1446,6 +1446,36 @@ class TestObservableNamedLikeTheNoiseOfAnother:
                          'normalization = init')
         assert cfg.config['normalization']['meas'] == [('init', ['Obs_A'])]
 
+    @pytest.mark.parametrize('model, header, lines, points', [
+        (MODEL, None, ['objective = sos'], {'Obs_A': 3, 'Obs_A_SD': 3}),
+        (FUNCTION % '', None, ['objective = sos'], {'Obs_A': 3, 'Obs_A_SD': 3}),
+        (_DECAY_BNGL.replace('Obs_A', 'Spread_SD'), 'Spread_SD\tother', ['objective = sos'],
+         {'Spread_SD': 3, 'other': 3}),
+        (_DECAY_BNGL, None, ['objective = sos'], {'Obs_A': 3}),
+        (_DECAY_BNGL, 'Obs_A\tObs_A_err', ['noise_model = gaussian, sigma = read_exp_file _err'],
+         {'Obs_A': 3})], ids=['observable', 'function', 'lone_name', 'noise', 'custom_noise'])
+    def test_bootstrap_draws_from_the_observables(self, tmp_path, monkeypatch, model, header,
+                                                  lines, points):
+        """A replicate draws as many points as were measured, from those points. The data of an
+        observable named Obs_A_SD were never drawn, so no replicate used them. The values of a
+        noise column with another suffix were drawn, so a replicate had 0 to 6 of 3 points."""
+        cfg = self._load(tmp_path, monkeypatch, model, *lines)
+        if header:
+            exp = self.EXP.replace('Obs_A\tObs_A_SD', header)
+            (tmp_path / 'meas.exp').write_text(exp)
+            cfg = _load_conf(tmp_path, [*TestObservableThatEndsInSD.LINES, *lines], monkeypatch)
+        data = cfg.exp_data['decay']['meas']
+        drawn = dict.fromkeys(data.cols, 0)
+        for seed in range(200):
+            data.gen_bootstrap_weights(np.random.default_rng(seed))
+            assert data.weights.sum() == sum(points.values())
+            for column, index in data.cols.items():
+                drawn[column] += data.weights[:, index].sum()
+        # 200 replicates draw each point 200 times on average, with a standard deviation below 15.
+        assert {c for c, n in drawn.items() if n} == set(points)
+        for column, n_points in points.items():
+            assert drawn[column] == pytest.approx(200 * n_points, abs=100)
+
     @pytest.mark.bngsim
     @pytest.mark.parametrize('second', ['A_SD', 'B'])
     def test_a_species_of_an_sbml_model(self, tmp_path, monkeypatch, second):

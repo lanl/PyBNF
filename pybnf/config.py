@@ -399,6 +399,7 @@ class Configuration:
         # Cross-check measurement_params sidecars against noise and measurement-model placeholders
         # in both directions (#958) before scoring or orphan checks.
         self._check_measurement_params()
+        self._set_noise_columns()
         self._refuse_time_error_noise()
         if self.config['fit_type'] != 'check':
             self._check_variable_correspondence()
@@ -4239,6 +4240,13 @@ class Configuration:
                                  f"column with a different suffix.")
                     noise.add(read)
         return noise
+
+    def _set_noise_columns(self):
+        """Tell each experimental data set which of its columns are noise, so that a bootstrap
+        replicate draws from the measured values only (:meth:`~pybnf.data.Data._valid_indices`)."""
+        for model_name, by_experiment in self.exp_data.items():
+            for data in by_experiment.values():
+                data.noise_columns = frozenset(self._noise_columns_of(model_name, data))
 
     def _refuse_normalized_measurement_columns(self):
         """Refuse normalization of a column that the measurement layer computes (#1030).
