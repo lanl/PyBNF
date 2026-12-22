@@ -223,3 +223,51 @@ def test_a_bootstrap_resumed_between_replicates_writes_each_replicate_once(tmp_p
     assert [row.split()[0] for row in _bootstrap_rows(resumed)[1:]] == ['bootstrap_run_0']
     assert _run(monkeypatch, resumed, _bootstrap_conf(resumed), '-r', '0', overwrite=False) == 0
     assert _bootstrap_rows(resumed) == expected
+
+
+def test_an_older_bootstrap_backup_resumes_when_no_row_is_past_its_replicate(tmp_path,
+                                                                            monkeypatch):
+    """A backup saved before #933 records no lengths, but a replicate's checkpoint always comes
+    after the rows of the replicates before it. Saved partway through replicate 2, with rows 0
+    and 1 written, it resumes to the uninterrupted run's file (found in review)."""
+    from pybnf.algorithms import base
+    straight, resumed = tmp_path / 'straight', tmp_path / 'resumed'
+    straight.mkdir()
+    assert _run(monkeypatch, straight, _bootstrap_conf(straight)) == 0
+    record = base.Algorithm._record_result_and_decide
+    seen = {'n': 0}
+
+    def interrupted(self, res):
+        if self.bootstrap_number == 2:
+            seen['n'] += 1
+            if seen['n'] == 8:
+                raise KeyboardInterrupt
+        return record(self, res)
+    resumed.mkdir()
+    with monkeypatch.context() as m:
+        m.setattr(base.Algorithm, '_record_result_and_decide', interrupted)
+        assert _run(m, resumed, _bootstrap_conf(resumed)) == 1
+    backup = resumed / 'out' / 'alg_backup.bp'
+    with open(backup, 'rb') as f:
+        alg, pending = pickle.load(f)
+    assert alg.bootstrap_number == 2
+    del alg._appended_file_sizes                      # as a backup saved before #933
+    with open(backup, 'wb') as f:
+        pickle.dump((alg, pending), f)
+    assert _run(monkeypatch, resumed, _bootstrap_conf(resumed), '-r', '0', overwrite=False) == 0
+    assert _bootstrap_rows(resumed) == _bootstrap_rows(straight)
+
+
+def test_an_older_bootstrap_backup_is_refused_when_a_row_is_past_its_replicate(tmp_path,
+                                                                             monkeypatch):
+    """Rows of the backup's own replicate or a later one were written after its checkpoint."""
+    assert _run(monkeypatch, tmp_path, _bootstrap_conf(tmp_path)) == 0
+    finished = tmp_path / 'out' / 'alg_finished.bp'
+    with open(finished, 'rb') as f:
+        alg, _ = pickle.load(f)
+    del alg._appended_file_sizes
+    alg.bootstrap_number = 1                           # rows 1 and 2 are past it
+    with pytest.raises(printing.PybnfError) as info:
+        alg.check_appended_files()
+    assert 'older PyBNF' in info.value.message
+    assert 'bootstrapped_parameter_sets.txt' in info.value.message

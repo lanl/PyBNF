@@ -922,10 +922,10 @@ class Adaptive_MCMC(BayesianAlgorithm):
         return super()._appended_files() + sorted(str(p) for p in runs_dir.glob('*')
                                                   if p.is_file())
 
-    def _holds_data(self, path):
+    def _may_hold_rows_after_checkpoint(self, path):
         """A params_<chain>.txt opens with a line of parameter names, not marked by ``#``."""
         if not Path(path).name.startswith('params_'):
-            return super()._holds_data(path)
+            return super()._may_hold_rows_after_checkpoint(path)
         with open(path) as f:
             return any(line.strip() for line in list(f)[1:])
 

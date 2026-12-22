@@ -331,6 +331,16 @@ _ScoredReplicate = namedtuple('_ScoredReplicate',
                               ['log_likelihood', 'n', 'noise', 'linear', 'at_bound'])
 
 
+def _replicate_number(row):
+    """j, for a row of bootstrapped_parameter_sets.txt named bootstrap_run_j; infinity for a row
+    named otherwise, which no replicate's checkpoint can account for."""
+    name = row.split()[0] if row.split() else ''
+    prefix = 'bootstrap_run_'
+    if name.startswith(prefix) and name[len(prefix):].isdigit():
+        return int(name[len(prefix):])
+    return float('inf')
+
+
 def _name_list(names):
     """'a', 'a and b', or 'a, b and c'."""
     names = list(names)
@@ -1580,11 +1590,19 @@ class Algorithm(ABC):
         return {path: os.path.getsize(path) for path in self._appended_files()
                 if os.path.isfile(path)}
 
-    def _holds_data(self, path):
-        """Whether ``path``, one of :meth:`_appended_files`, holds a row of results rather than
-        only its header. A header line starts with ``#``."""
+    def _may_hold_rows_after_checkpoint(self, path):
+        """For a backup saved before checkpoints recorded file lengths: whether ``path``, one of
+        :meth:`_appended_files`, may hold rows written after the checkpoint, which a resume
+        would write again. In general that is any row of results, as opposed to a header line,
+        which starts with ``#``. For bootstrapped_parameter_sets.txt the checkpoint's place is
+        known without a length: every backup of a replicate comes after the rows of the
+        replicates before it, so only a row of this replicate or a later one counts."""
         with open(path) as f:
-            return any(line.strip() and not line.startswith('#') for line in f)
+            rows = [line for line in f if line.strip() and not line.startswith('#')]
+        if (self.bootstrap_number is not None
+                and Path(path).name == 'bootstrapped_parameter_sets.txt'):
+            return any(_replicate_number(row) >= self.bootstrap_number for row in rows)
+        return bool(rows)
 
     def check_appended_files(self):
         """Refuse a resume whose appended files cannot be cut back to its checkpoint, changing
@@ -1594,11 +1612,12 @@ class Algorithm(ABC):
         A file shorter than at the checkpoint, or gone, has been changed since, and resuming
         would add to a record that no longer matches the run's state. A backup saved before
         checkpoints recorded these lengths cannot be cut back, so it is refused if any of the
-        files holds data."""
+        files may hold rows written after the checkpoint."""
         files = self._appended_files()
         recorded = vars(self).get('_appended_file_sizes')
         if recorded is None:
-            written = [p for p in files if os.path.isfile(p) and self._holds_data(p)]
+            written = [p for p in files
+                       if os.path.isfile(p) and self._may_hold_rows_after_checkpoint(p)]
             if written:
                 names = [Path(p).name for p in written]
                 raise PybnfError(
