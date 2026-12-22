@@ -316,6 +316,12 @@ class HMCSampler(BayesianAlgorithm):
         print0('HMC sampling complete: %i chains x %i draws written to %s'
                % (self.num_parallel, self.num_samples, self.samples_file))
 
+    def _sample_name(self, pset, chain_index):
+        """hmc draws a whole chain at once and does not advance ``iteration``; each draw is
+        named ``iter<draw>run<chain>`` when it is made, which is already the row's chain and
+        place in it."""
+        return pset.name
+
     def _run_one_chain(self, jax, jnp, blackjax, logdensity_fn, init_z, chain_index):
         """Window-adapt then sample one NUTS chain; return ``(positions, logdensities,
         n_divergent)`` in the unconstrained space ``z`` (ADR-0059 item 5).

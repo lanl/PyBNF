@@ -407,6 +407,34 @@ def _read_diagnostics_meta(results_dir):
         return {}
 
 
+def _check_chains_were_sampled(chains, results_dir, samples):
+    """Refuse a samples file whose rows name a chain the run recorded no draws from.
+
+    Each row's ``run<N>`` is the chain that recorded it (``BayesianAlgorithm._sample_name``),
+    and ``diagnostics_meta.json`` lists the chains that record draws: under ``pt``, the
+    replicas at the largest beta. Before #858 a row carried the name of the proposal that
+    created its state, and a replica exchange moves states between replicas, so a ``pt``
+    samples file written then labels some draws of a max-beta replica with the hot replica
+    that proposed them. Read as chains, those labels split one chain into several, all cut to
+    the shortest, which kept about a tenth of the draws and reported an R-hat of
+    non-convergence on a well-mixed target. Without the sidecar (a run that wrote no
+    diagnostics) there is nothing to check against."""
+    replicas = _read_diagnostics_meta(results_dir).get('pybnf_diagnostics_replicas')
+    if replicas is None:
+        return
+    strays = sorted(set(chains) - set(replicas))
+    if strays:
+        raise ValueError(
+            "%s has draws labelled with chain%s %s, but the run recorded draws only from chain%s "
+            "%s (diagnostics_meta.json). A pt run's samples.txt written before PyBNF named each "
+            "row after the chain that records it (#858) labels a state a replica exchange "
+            "moved in with the replica that proposed it, and read as chains those labels "
+            "would split one chain into several. Run the sampler again to get a samples.txt "
+            "this can read."
+            % (samples, '' if len(strays) == 1 else 's', ', '.join(map(str, strays)),
+               '' if len(replicas) == 1 else 's', ', '.join(map(str, replicas))))
+
+
 def from_pybnf(source, *, config=None, variables=None):
     """Build an :class:`arviz.InferenceData` from a finished PyBNF MCMC run.
 
@@ -450,6 +478,7 @@ def from_pybnf(source, *, config=None, variables=None):
         loglik_path = Path(results_dir) / 'log_likelihood.txt'
         obs_ids, loglik_rows = _parse_loglik(loglik_path) if loglik_path.is_file() else (None, None)
         param_names, chains = _parse_samples(samples, loglik_rows)
+        _check_chains_were_sampled(chains, results_dir, samples)
         have_lp = True
         created_from = str(samples)
     var_map = _resolve_variables(results_dir, config, variables)
