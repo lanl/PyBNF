@@ -2950,11 +2950,11 @@ For Adaptive MCMC
   column whose action's ``print_functions`` cannot be read -- the run refuses these at its first
   simulation instead.
 
-  A run resumed with ``-r`` from a backup made before experiments under a ``condition:`` and
-  edition-1 mutants were recorded records them from then on: each chain's files for them begin
-  with the first move it accepts after the resume, so they are shorter than the other
-  experiments' files and do not line up with them row for row. The resumed run says so, naming
-  those experiments.
+  A backup made before experiments under a ``condition:`` and edition-1 mutants were recorded
+  is also too old to record how long each output file was at its checkpoint. A run resumed
+  from it with ``-r`` is refused once those files hold any rows, which they do from the run's
+  first checkpoint, because the resumed run would write some of them a second time. Start such
+  a run again.
 
   Default: None (multiple values can be defined separated by a comma)
   

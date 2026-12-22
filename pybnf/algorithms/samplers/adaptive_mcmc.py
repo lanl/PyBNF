@@ -19,14 +19,10 @@ from types import SimpleNamespace
 
 from typing import Any
 
-import logging
 import numpy as np
 import re
 import shutil
 from pathlib import Path
-
-# The samplers' module logger name (samplers/base.py), so these records keep that channel.
-logger = logging.getLogger('pybnf.algorithms')
 
 
 class AdaptiveMCMCConfig(MCMCFamilyConfig):

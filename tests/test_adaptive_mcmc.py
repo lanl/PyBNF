@@ -2362,8 +2362,9 @@ def test_a_backup_made_before_990_is_refused_once_its_trajectories_hold_rows(tmp
     file holds rows, it is refused, changing nothing: those rows may include some written after
     the checkpoint, which the resumed run would write again (#933). (This used to resume with a
     note that experiments recorded for the first time would have shorter files.) With no rows
-    yet, it resumes, resolves its suffixes from the configuration, and says nothing about
-    trajectories. Driven through ``pybnf._load_resumed_algorithm``, as ``-r`` does."""
+    yet, it resumes and resolves its suffixes from the configuration. Driven through
+    ``pybnf._load_resumed_algorithm``, as ``-r`` does. The note's own case, an experiment the
+    old backup did not record, is in test_resume_rewind_933_review3.py."""
     import pickle
     from types import SimpleNamespace
     from pybnf.pybnf import _load_resumed_algorithm
@@ -2393,7 +2394,6 @@ def test_a_backup_made_before_990_is_refused_once_its_trajectories_hold_rows(tmp
         return
     resumed, _pending, _config = _load_resumed_algorithm(backup, SimpleNamespace(resume=0))
     assert resumed.trajectory_suffixes == {'parabola': ['par1']}
-    assert 'trajector' not in capsys.readouterr().out
 
 
 def _two_models_sharing_a_suffix(tmp_path, monkeypatch, wanted, print_functions=True):
