@@ -16,7 +16,6 @@ numpy.
 import importlib.util
 import json
 import pickle
-import re
 
 import numpy as np
 import pytest

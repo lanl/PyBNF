@@ -891,8 +891,7 @@ def _prime(am, suffixes, columns, noise=(), model='m'):
     am.output_noise_columns = list(noise)
     am.output_noise_specs = None           # resolved for these columns on first use
     am.trajectory_suffixes = {model: list(suffixes)}
-    for name in ('output_run_current', 'output_run_all', 'output_run_noise_current',
-                 'output_run_noise_all'):
+    for name in ('output_run_current', 'output_run_noise_current'):
         setattr(am, name, {})
 
 

@@ -1051,8 +1051,9 @@ class Adaptive_MCMC(BayesianAlgorithm):
                 # convergence stop fires on one chain's iteration count while the others are
                 # still behind it.
                 print1("Warning: the combined trajectory output is missing %d per-chain "
-                       "file%s the run never wrote: %s. A trajectory is written only from "
-                       "iteration %d (burn_in + adaptive), so a run that stopped before then "
+                       "file%s the run never wrote: %s. A trajectory is written only after "
+                       "iteration %d (burn_in + adaptive), every sample_every iterations, so "
+                       "a run that stopped before its first such iteration "
                        "has none, and a name no simulation produced a column for has none "
                        "either."
                        % (len(missing), '' if len(missing) == 1 else 's',
