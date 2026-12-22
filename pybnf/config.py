@@ -317,7 +317,6 @@ class Configuration:
         self._check_edition()
 
         self._data_map = dict()  # Internal structure to help get both regular and mutant data to the right place
-        self._model_files = {}    # model name -> the file it was loaded from
         self._entities_read = {}  # model file -> its named entities (see _model_entities)
         self.models = self._load_models()
         logger.debug('Loaded models')
@@ -1045,6 +1044,7 @@ class Configuration:
         Loads models specified in configuration file in a dictionary keyed on
         Model.name
         """
+        self._model_files = {}      # model name -> the file it was loaded from
 
         allowed_sbml_backends = ('roadrunner', 'bngsim')
         if self.config['sbml_backend'] not in allowed_sbml_backends:
