@@ -26,6 +26,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from ._bng2 import says_bng2_is_missing
 from .context import algorithms, config, parse, printing, pset
 from pybnf import bngsim_model
 from pybnf.algorithms import base as algorithm_base
@@ -266,6 +267,7 @@ def test_scale_is_refused_for_the_job_types_the_profiling_switches_are(tmp_path,
               'population_size = 4', 'max_iterations = 20', 'verbosity = 0', 'burn_in = 2',
               'sample_every = 1', 'adaptive = 5']
     refused = {}
+    other = {}      # any other refusal, by switch and job type, shown when an assert fails
     for switch, lines in _SWITCHES.items():
         refused[switch] = set()
         for job_type in sorted(FIT_TYPE_REGISTRY):
@@ -275,11 +277,18 @@ def test_scale_is_refused_for_the_job_types_the_profiling_switches_are(tmp_path,
             try:
                 _configuration(common + ['job_type = %s' % job_type] + ladder + lines)
             except printing.PybnfError as error:
+                # Not a refusal of the configuration: every load fails this way without
+                # BioNetGen, and catching it here hid that behind an empty set (#1128).
+                if says_bng2_is_missing(error):
+                    raise
                 if _SAMPLER_REFUSAL.search(error.log_message):
                     refused[switch].add(job_type)
-    assert refused['noise_profiling'], refused
-    assert refused['scale'] == refused['noise_profiling'] == refused['linear_profiling'], refused
+                else:
+                    other[(switch, job_type)] = error.log_message
+    assert refused['noise_profiling'], (refused, other)
+    assert refused['scale'] == refused['noise_profiling'] == refused['linear_profiling'], \
+        (refused, other)
     # Every sampler must reach the refusal under comparison; an earlier refusal of its own
     # (a key it does not read, say) would silently shrink the sets.
     samplers = {c for c, e in FIT_TYPE_REGISTRY.items() if e.family == 'sampler'}
-    assert refused['noise_profiling'] == samplers, refused
+    assert refused['noise_profiling'] == samplers, (refused, other)

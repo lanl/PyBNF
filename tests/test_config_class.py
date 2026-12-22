@@ -417,6 +417,7 @@ class TestConfig(object):
                                   'normalization': {'bngl_files/p1_5.exp': [('init', [2])],
                                                     'bngl_files/thing.exp': [('peak', ['Ag_total'])]}})
 
+    @pytest.mark.makes_bng2_error
     @raises(printing.PybnfError)
     def test_incorrect_bng_command(self):
         c = config.Configuration({'models': {'bngl_files/Tricky.bngl'},

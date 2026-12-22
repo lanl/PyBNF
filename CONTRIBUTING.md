@@ -71,11 +71,28 @@ From the repository root, install PyBNF and its test dependencies with:
 uv sync --extra tests
 ```
 
+Most of the test suite also needs BioNetGen, because loading a configuration that
+names a BNGL model runs its `BNG2.pl`. Install BioNetGen (see the
+[installation instructions](https://lanl.github.io/PyBNF/installation.html#bionetgen)),
+set the `BNGPATH` environment variable to the folder that holds `BNG2.pl`, and put
+that folder on `PATH` as well, where the tests marked `bionetgen` look for it:
+
+```sh
+export BNGPATH=/path/to/BioNetGen
+export PATH="$BNGPATH:$PATH"
+```
+
 Run the test suite with:
 
 ```sh
 uv run pytest
 ```
+
+Without `BNG2.pl`, the tests that need it are skipped, the run ends with one note
+saying how to set it up, and pytest exits with a failure status. A test meets that
+need when it meets PyBNF's error for a missing `BNG2.pl`. A test whose subject is that
+error, and which makes it on purpose, is marked `@pytest.mark.makes_bng2_error` so that
+it still runs and reports its own result.
 
 The `bngsim` dependency is available from the package index and is resolved by
 `uv` as part of the normal sync. A manually supplied `bngsim` wheel and the
