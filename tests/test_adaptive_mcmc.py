@@ -1017,8 +1017,8 @@ class TestOutputTrajectoryCrossProductSuffixes:
         """The scored diagonal keys still receive their observable trajectory."""
         am = self._diagonal_am(tmp_path)
         am.got_result(self._cross_product_result(am))
-        np.testing.assert_array_equal(am.output_run_current['WT' + self.OBS][0], [[1, 2, 3]])
-        np.testing.assert_array_equal(am.output_run_current['KOko' + self.OBS][0], [[4, 5, 6]])
+        np.testing.assert_array_equal(am.output_run_current['WT' + self.OBS][0], [1, 2, 3])
+        np.testing.assert_array_equal(am.output_run_current['KOko' + self.OBS][0], [4, 5, 6])
 
     def test_off_diagonal_keys_are_not_created(self, tmp_path):
         """The write must not fabricate buffers for unscored cross-product suffixes."""
@@ -1033,8 +1033,8 @@ class TestOutputTrajectoryCrossProductSuffixes:
         am = self._diagonal_am(tmp_path, noise=True)
         am.got_result(self._cross_product_result(am))
         assert am.accept is True
-        np.testing.assert_array_equal(am.output_run_noise_current['WT' + self.OBS][0], [[1, 2, 3]])
-        np.testing.assert_array_equal(am.output_run_noise_current['KOko' + self.OBS][0], [[4, 5, 6]])
+        np.testing.assert_array_equal(am.output_run_noise_current['WT' + self.OBS][0], [1, 2, 3])
+        np.testing.assert_array_equal(am.output_run_noise_current['KOko' + self.OBS][0], [4, 5, 6])
         assert 'WTn78g' + self.OBS not in am.output_run_noise_current
 
 
@@ -1288,13 +1288,14 @@ class TestARecordedSampleIsWrittenWhateverItsValues:
         assert am.output_run_recorded == set()
         assert self._rows(am, 'traj_WTTYPO_chain_0.txt') == []
 
-    def test_the_noise_writer_follows_the_same_rule(self, tmp_path):
-        """``output_run_noise_all`` is only copied under a neg_bin objective, so the rule
-        is exercised on the writer directly."""
+    def test_the_noise_writer_follows_the_same_rule(self, tmp_path, monkeypatch):
+        """The noise draw needs a neg_bin objective, so the rule is exercised on the writer
+        directly, with the draw replaced by the prediction itself."""
         am = self._am(tmp_path)
         am.output_noise_columns = [self.OBS]
-        am.output_run_noise_current = {'WTOBS': np.zeros((am.num_parallel, 1, 3))}
-        am.output_run_noise_all = {'WTOBS': np.zeros((am.num_parallel, 1, 3))}
+        am.output_run_noise_current = {'WTOBS': np.zeros((am.num_parallel, 3))}
+        monkeypatch.setattr(am, 'generateBinomialNoise',
+                            lambda timeseries, pset, rng, column: np.array(timeseries))
         am.write_out_trajactorys_noise(0)
         assert self._rows(am, 'traj_noise_WTOBS_chain_0.txt') == []   # never recorded
         am.output_run_noise_recorded.add(('WTOBS', 0))
@@ -1607,13 +1608,13 @@ def test_a_noise_column_whose_name_is_inside_another_key_is_drawn_with_its_own_m
     am.current_pset[0].name = 'iter0run0'
     am.ln_current_P[0] = 0.0
     for key in ('epicases', 'epicases2'):      # as a recorded result allocates them (#990)
-        am.output_run_noise_current[key] = np.zeros((1, 1, 13))
-        am.output_run_noise_all[key] = np.zeros((1, 1, 13))
-    am.iteration[0] = am.valid_range
-    am._record_iteration(0)
-    row = am.factor[0]
-    assert set(am.output_run_noise_all['epicases'][0][row]) == {1.0}
-    assert set(am.output_run_noise_all['epicases2'][0][row]) == {2.0}
+        am.output_run_noise_current[key] = np.zeros((1, 13))
+        am.output_run_noise_recorded.add((key, 0))
+    am.write_out_trajactorys_noise(0)
+    runs = tmp_path / 'out' / 'Results' / 'A_MCMC' / 'Runs'
+    for key, value in (('epicases', 1.0), ('epicases2', 2.0)):
+        rows = np.atleast_2d(np.loadtxt(runs / ('traj_noise_%s_chain_0.txt' % key)))
+        assert rows.shape == (1, 13) and set(rows[0]) == {value}
 
 
 @pytest.mark.bngsim
@@ -1665,14 +1666,15 @@ def test_a_run_resumed_from_a_backup_made_before_986_still_draws_its_noise(tmp_p
     prediction = np.linspace(0.5, 40.0, n)
     am.got_result(result('iter1run0', prediction, 0.0))   # a better score: accepted, recorded
     assert am.accept is True
-    np.testing.assert_array_equal(am.output_run_noise_current[key][0][0], prediction)
+    np.testing.assert_array_equal(am.output_run_noise_current[key][0], prediction)
 
-    am.iteration[0] = am.valid_range
     oracle_rng = copy.deepcopy(am.chain_rngs[0])
-    am._record_iteration(0)
+    am.write_out_trajactorys_noise(0)
     expected = [stats.nbinom.rvs(n=20.0, p=20.0 / (20.0 + x), size=1, random_state=oracle_rng)[0]
                 for x in prediction]
-    np.testing.assert_array_equal(am.output_run_noise_all[key][0][am.factor[0]], expected)
+    written = np.loadtxt(Path(cfg.config['output_dir']) / 'Results' / 'A_MCMC' / 'Runs'
+                         / ('traj_noise_%s_chain_0.txt' % key))
+    np.testing.assert_array_equal(written, expected)
 
 
 _E1_SIR = """begin model
@@ -1849,7 +1851,7 @@ def test_a_chain_whose_first_simulation_failed_goes_on(tmp_path, wanted):
     am.got_result(_parabola_result('iter1run0', [1.0, 2.0, 3.0]))
     assert am.accept is True
     if wanted:
-        np.testing.assert_array_equal(am.output_run_current['par1y'][0], [[1.0, 2.0, 3.0]])
+        np.testing.assert_array_equal(am.output_run_current['par1y'][0], [1.0, 2.0, 3.0])
         assert am.output_run_recorded == {('par1y', 0)}
 
 
@@ -1863,7 +1865,7 @@ def test_a_result_scored_on_the_master_is_recorded(tmp_path):
     res = _parabola_result('iter0run0', [4.0, 5.0, 6.0], master=True)
     assert not hasattr(res, 'out')
     am.got_result(res)
-    np.testing.assert_array_equal(am.output_run_current['par1y'][0], [[4.0, 5.0, 6.0]])
+    np.testing.assert_array_equal(am.output_run_current['par1y'][0], [4.0, 5.0, 6.0])
 
 
 def test_an_experiment_whose_output_changes_length_is_refused(tmp_path):
@@ -1891,7 +1893,7 @@ def test_the_scored_series_is_recorded_as_it_was_scored_not_normalized_again(tmp
     assert am.config.config['normalization'] == {'par1': [('init', ['x', 'y'])]}
     am.start_run()
     am.got_result(_parabola_result('iter0run0', [2.0, 4.0, 8.0]))
-    np.testing.assert_array_equal(am.output_run_current['par1y'][0], [[2.0, 4.0, 8.0]])
+    np.testing.assert_array_equal(am.output_run_current['par1y'][0], [2.0, 4.0, 8.0])
 
 
 @pytest.mark.parametrize('key', ['output_trajectory', 'output_noise_trajectory'])
@@ -2100,10 +2102,76 @@ end model
 
 
 def _trajectories(runs, name):
-    """The rows of one per-chain trajectory file, without the never-simulated all-zero row
-    the first write puts at the top (lanl/PyBNF#859, a separate issue)."""
+    """The rows of one per-chain trajectory file, none of them all zero: the first write used
+    to put a never-simulated row of zeros at the top (lanl/PyBNF#859)."""
     rows = np.loadtxt(runs / name, ndmin=2)
-    return rows[~(rows == 0).all(axis=1)]
+    assert not (rows == 0).all(axis=1).any(), name
+    return rows
+
+
+_DECAY_K = """begin model
+begin parameters
+  k__FREE 0.5
+  A0 10
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() A0
+end seed species
+begin observables
+  Molecules Aobs A()
+end observables
+begin reaction rules
+  A() -> 0 k__FREE
+end reaction rules
+end model
+generate_network({overwrite=>1})
+simulate({method=>"ode",t_end=>10,n_steps=>10,suffix=>"decay"})
+"""
+
+
+@pytest.mark.bngsim
+@pytest.mark.parametrize('sample_every, max_iterations', [(1, 30), (3, 45), (4, 47)])
+def test_each_trajectory_row_is_the_trajectory_of_the_parameter_row_beside_it(
+        tmp_path, monkeypatch, sample_every, max_iterations):
+    """Row j of a chain's trajectory file is the simulation of row j of its post-adaptive
+    parameter rows, and the combined files pair the same way (lanl/PyBNF#859). The first row
+    used to be zeros no simulation produced and, when burn_in + adaptive is a multiple of
+    sample_every (15 against 1 and 3 here; the default and every shipped conf), every later row
+    one row and sample_every - 1 iterations behind. With 4 the counts agreed, so only the zero
+    row and the lag showed.
+
+    Oracle, in closed form: A(t) = 10 exp(-k t) for the chain's k, from the parameter row."""
+    from . import lwf_harness as L
+    from . import recovery_harness as R
+    R.require_bng2pl()
+    times = np.arange(11.0)
+    (tmp_path / 'decay.bngl').write_text(_DECAY_K)
+    (tmp_path / 'decay.exp').write_text('# time Aobs Aobs_SD\n' + ''.join(
+        '%d %.6f 1.0\n' % (t, 10 * np.exp(-0.5 * t)) for t in times))
+    burn_in, adaptive = 5, 10
+    (tmp_path / 'am.conf').write_text('\n'.join([
+        'output_dir = out', 'model = decay.bngl : decay.exp', 'bngl_backend = bngsim',
+        'fit_type = am', 'objfunc = chi_sq', 'loguniform_var = k__FREE 0.05 5',
+        'population_size = 2', 'parallel_count = 2', 'burn_in = %d' % burn_in,
+        'adaptive = %d' % adaptive, 'max_iterations = %d' % max_iterations,
+        'sample_every = %d' % sample_every, 'step_size = 0.2', 'output_hist_every = 1000',
+        'output_trajectory = Aobs', 'random_seed = 7']) + '\n')
+    assert L.run_main(monkeypatch, tmp_path, tmp_path / 'am.conf') == 0
+    runs = tmp_path / 'out' / 'Results' / 'A_MCMC' / 'Runs'
+    expected_rows = len([n for n in range(burn_in + adaptive + 1, max_iterations + 1)
+                         if n % sample_every == 0])
+    for chain in (0, 1):
+        k = np.loadtxt(runs / ('params_%d.txt' % chain), skiprows=1)[adaptive:]
+        traj = _trajectories(runs, 'traj_decayAobs_chain_%d.txt' % chain)
+        assert len(k) == len(traj) == expected_rows
+        np.testing.assert_allclose(traj, 10 * np.exp(-np.outer(k, times)), rtol=1e-4)
+    k = np.loadtxt(runs / 'combined_params.txt', skiprows=1)
+    traj = _trajectories(runs, 'combined_traj_decayAobs.txt')
+    assert len(k) == len(traj) == 2 * expected_rows
+    np.testing.assert_allclose(traj, 10 * np.exp(-np.outer(k, times)), rtol=1e-4)
 
 
 @pytest.mark.bngsim
@@ -2351,7 +2419,7 @@ def test_a_penalized_first_result_records_nothing_and_checks_nothing(tmp_path, m
     assert am.accept is True
     assert am.output_run_current == {} and not am._trajectory_names_checked
     am.got_result(_parabola_result('iter1run0', [1.0, 2.0], master=master))
-    np.testing.assert_array_equal(am.output_run_current['par1y'][0], [[1.0, 2.0]])
+    np.testing.assert_array_equal(am.output_run_current['par1y'][0], [1.0, 2.0])
 
 
 @pytest.mark.parametrize('rows', [7, 0])
@@ -2394,6 +2462,75 @@ def test_a_backup_made_before_990_is_refused_once_its_trajectories_hold_rows(tmp
         return
     resumed, _pending, _config = _load_resumed_algorithm(backup, SimpleNamespace(resume=0))
     assert resumed.trajectory_suffixes == {'parabola': ['par1']}
+
+
+def _as_a_backup_made_before_859(am):
+    """Give ``am`` the state a backup made before #859 holds: the always-zero window index
+    ``factor``, ``arr_length``, one-row windows for the score, parameter and trajectory buffers,
+    and the trajectory buffers copied out of the current ones (#764)."""
+    n = am.num_parallel
+    am.factor = [0] * n
+    am.arr_length = 1
+    am.scores = am.scores.reshape(n, 1)
+    am.parameter_index = am.parameter_index.reshape(n, 1, -1)
+    am.output_run_current = {k: v.reshape(n, 1, -1) for k, v in am.output_run_current.items()}
+    am.output_run_all = {k: np.zeros_like(v) for k, v in am.output_run_current.items()}
+    am.output_run_noise_all = {}
+
+
+@pytest.mark.parametrize('rows', [3, 0])
+def test_a_backup_made_before_859_is_refused_once_its_trajectories_hold_rows(tmp_path, rows):
+    """Such a backup's trajectory files open with a row of zeros and, when burn_in + adaptive is
+    a multiple of sample_every, have every later row one behind its parameter row (#859).
+    Resumed while a chain's file holds rows, it is refused, naming the files and changing
+    nothing. With no rows yet it resumes, its buffers are given their present shape, and the
+    first rows it writes are the trajectory of the point beside them. Driven through
+    ``pybnf._load_resumed_algorithm``, as ``-r`` does."""
+    import pickle
+    from types import SimpleNamespace
+    from pybnf.pybnf import _load_resumed_algorithm
+    am = algorithms.Adaptive_MCMC(_make_config(tmp_path, 2, UNIFORM_VARS, output_trajectory=['y'],
+                                               burn_in=1, adaptive=10, sample_every=1))
+    am.start_run()
+    for chain in (0, 1):
+        am.got_result(_parabola_result('iter0run%d' % chain, [1.0, 2.0, 3.0]))
+    am.got_result(_parabola_result('iter1run0', [4.0, 5.0, 6.0], score=0.0))
+    assert am.accept is True
+    am.got_result(_parabola_result('iter1run1', [7.0, 8.0, 9.0], score=1e9))
+    assert am.accept is False                      # chain 1 stays on [1, 2, 3]
+    runs = tmp_path / 'Results' / 'A_MCMC' / 'Runs'
+    for chain in (0, 1):
+        np.savetxt(runs / ('traj_par1y_chain_%d.txt' % chain), np.zeros((rows, 3)))
+    _as_a_backup_made_before_859(am)
+    am._appended_file_sizes = am._appended_file_sizes_now()   # made after #933, as a checkpoint
+    backup = tmp_path / 'alg_backup.bp'
+    with open(backup, 'wb') as f:
+        pickle.dump((am, []), f)
+    before = {p.name: p.read_bytes() for p in runs.iterdir()}
+    if rows:
+        with pytest.raises(PybnfError) as info:
+            _load_resumed_algorithm(backup, SimpleNamespace(resume=0))
+        assert info.value.log_message == (
+            'Backup predates the fix of the am trajectory rows (#859), and '
+            'traj_par1y_chain_0.txt already holds rows')
+        assert 'wrote traj_par1y_chain_0.txt and traj_par1y_chain_1.txt with a first row of ' \
+            'zeros' in info.value.message
+        assert {p.name: p.read_bytes() for p in runs.iterdir()} == before
+        return
+    resumed, _pending, _config = _load_resumed_algorithm(backup, SimpleNamespace(resume=0))
+    assert not {'factor', 'arr_length', 'output_run_all', 'output_run_noise_all'} & set(vars(resumed))
+    assert resumed.scores.shape == (2,)
+    assert resumed.parameter_index.shape == (2, len(resumed.variables))
+    assert resumed.output_run_current['par1y'].shape == (2, 3)
+    for chain in (0, 1):
+        resumed.write_out_trajactorys(chain)
+        resumed.write_out_params(chain)
+    for chain, expected in ((0, [4.0, 5.0, 6.0]), (1, [1.0, 2.0, 3.0])):
+        np.testing.assert_array_equal(
+            np.loadtxt(runs / ('traj_par1y_chain_%d.txt' % chain)), expected)
+        point = [p.value for p in resumed.current_pset[chain]]
+        np.testing.assert_allclose(
+            np.loadtxt(runs / ('params_%d.txt' % chain), skiprows=1, ndmin=2)[-1], point)
 
 
 def _two_models_sharing_a_suffix(tmp_path, monkeypatch, wanted, print_functions=True):

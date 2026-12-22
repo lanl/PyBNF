@@ -2940,6 +2940,16 @@ For Adaptive MCMC
   written as the cumulative series, not the increments the objective scores. A sample whose
   scoring failed is not written.
 
+  Rows start after ``burn_in + adaptive`` and come every ``sample_every`` iterations, written
+  together with the chain's rows of ``params_<n>.txt`` after its first ``adaptive`` rows, the
+  rows ``combined_params.txt`` keeps: row *j* of a trajectory file is the simulation of the
+  point in that *j*-th row, and ``combined_traj_<experiment suffix><column>.txt`` pairs with
+  ``combined_params.txt`` row for row. Before this was fixed, each file opened with a row of
+  zeros that no simulation produced, and when ``burn_in + adaptive`` was a multiple of
+  ``sample_every`` every later row sat one row, and ``sample_every - 1`` iterations, behind the
+  parameter row written with it (#859). A run resumed from a backup made before the fix is
+  refused once its trajectory files hold rows; start it again.
+
   Refused when the configuration loads: a column normalized with ``scale``, because that factor
   is profiled against the data inside the objective and is not part of the simulated series; a
   name that no model observable, function or species, and no measurement formula, defines (the

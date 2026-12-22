@@ -6,6 +6,7 @@ execution seam from Algorithm.
 """
 
 
+from ..base import _name_list
 from ..core import FailedSimulation
 from .base import BayesianAlgorithm, MCMCFamilyConfig
 from ...pset import PSet, OutOfBoundsException, BNGLModel
@@ -232,22 +233,22 @@ class Adaptive_MCMC(BayesianAlgorithm):
         self.adaptive = self.config.config['adaptive']
         # The iteration number that the adaptive starts at
         self.valid_range = self.burn_in + self.adaptive
-        # The length of the ouput arrays and the number of iterations before they are written out
-        self.arr_length = 1
         # set recorders
         self.acceptances = 0
         self.acceptance_rates = 0
         self.attempts = 0
         self.boundary_rejections = 0   # how many of those attempts left the box (#709)
-        self.factor = [0] * self.num_parallel
         self.staged = []
         self.alpha = [0] * self.num_parallel
         # start lists
         self.current_param_set = [0] * self.num_parallel
         self.current_param_set_diff = [0] * self.num_parallel
-        self.scores = np.zeros((self.num_parallel, self.arr_length))
-        # set arrays for features and graphs
-        self.parameter_index = np.zeros((self.num_parallel, self.arr_length, len(self.variables)))
+        # Each chain's -ln posterior and point at the end of its last iteration, written out
+        # at the barrier. One row per chain: the class once read as though these were rolling
+        # windows of `arr_length` rows, flushed when full, but `arr_length` was the constant 1
+        # and the index into the window was never advanced (#764).
+        self.scores = np.zeros(self.num_parallel)
+        self.parameter_index = np.zeros((self.num_parallel, len(self.variables)))
         self.mu = np.zeros((self.num_parallel, 1, len(self.variables))) 
         # warm start features
         
@@ -266,11 +267,11 @@ class Adaptive_MCMC(BayesianAlgorithm):
         # One buffer per (experiment, column), keyed by the experiment's output suffix followed
         # by the column, and allocated when a result first supplies it, at the length that
         # result has (#990). Sizing them in advance from `time_length` keyed them by action
-        # suffix, which an experiment under a condition or a mutant does not have.
+        # suffix, which an experiment under a condition or a mutant does not have. Each holds,
+        # per chain, the trajectory of the chain's current point, which is what the barrier
+        # writes beside that point's parameter row (#859).
         self.output_run_current = {}
-        self.output_run_all = {}
         self.output_run_noise_current = {}
-        self.output_run_noise_all = {}
 
         # Which (buffer key, chain) slots a real result column has ever supplied. The write
         # step used to infer this from the values, treating an all-zero row as "nothing was
@@ -311,7 +312,7 @@ class Adaptive_MCMC(BayesianAlgorithm):
                     self.diff[i] = np.loadtxt(adaptive_dir / 'diff.txt')
                     
         else:
-            self.mle_best = np.zeros((self.arr_length, len(self.variables)))
+            self.mle_best = np.zeros(len(self.variables))
             self.diff = [self.step_size] * self.num_parallel
             self.diff_best = self.step_size
             self.diffMatrix = np.zeros((self.num_parallel, len(self.variables), len(self.variables)))  
@@ -450,27 +451,24 @@ class Adaptive_MCMC(BayesianAlgorithm):
                 for column in self.output_columns:
                     if column in data.cols:
                         self._record_column(
-                            self.output_run_current, self.output_run_all,
-                            self.output_run_recorded, suffix, column, data, index,
-                            differenced='_Cum' in column)
+                            self.output_run_current, self.output_run_recorded,
+                            suffix, column, data, index, differenced='_Cum' in column)
                 for column in self.output_noise_columns:
                     if column in data.cols:
                         self._record_column(
-                            self.output_run_noise_current, self.output_run_noise_all,
-                            self.output_run_noise_recorded, suffix, column, data, index,
+                            self.output_run_noise_current, self.output_run_noise_recorded,
+                            suffix, column, data, index,
                             differenced=_noise_spec(self, column)[2])
 
-    def _record_column(self, current, everything, recorded, suffix, column, data, index,
-                       differenced):
-        """Copy ``column`` of one experiment's output into chain ``index``'s slot of its buffer,
+    def _record_column(self, current, recorded, suffix, column, data, index, differenced):
+        """Copy ``column`` of one experiment's output into chain ``index``'s row of its buffer,
         allocating the buffer at that output's length the first time it is supplied."""
         values = np.asarray(data.data[:, data.cols[column]], dtype=float)
         if differenced:
             values = np.concatenate((values[:1], np.diff(values)))
         key = suffix + column
         if key not in current:
-            current[key] = np.zeros((self.num_parallel, 1, len(values)))
-            everything[key] = np.zeros((self.num_parallel, self.arr_length, len(values)))
+            current[key] = np.zeros((self.num_parallel, len(values)))
         elif current[key].shape[-1] != len(values):
             raise PybnfError(
                 "Experiment %s's simulation gave %d rows of %s, where an earlier one gave %d"
@@ -500,43 +498,76 @@ class Adaptive_MCMC(BayesianAlgorithm):
         others' and not line up with them. That case no longer arises: such a backup is also
         older than #933, so if any chain's files already hold rows, the resume is refused
         (:meth:`check_appended_files`), and if none do, every experiment's files start
-        together."""
+        together.
+
+        A backup made before #859 kept each buffer as a one-row window per chain, with a
+        trajectory buffer copied out of the current one (#764); its buffers are given the shape
+        this class uses. A trajectory file such a run had already written is refused before
+        this is reached (:meth:`check_appended_files`)."""
         super().prepare_resume()
+        state = vars(self)
+        if self._predates_859():
+            self.scores = np.asarray(self.scores, dtype=float).reshape(self.num_parallel)
+            self.parameter_index = np.asarray(self.parameter_index, dtype=float).reshape(
+                self.num_parallel, len(self.variables))
+            for buffers in (self.output_run_current, self.output_run_noise_current):
+                for key in buffers:
+                    buffers[key] = buffers[key].reshape(self.num_parallel, -1)
+            for name in ('factor', 'arr_length', 'output_run_all', 'output_run_noise_all'):
+                state.pop(name, None)
         if self.output_columns or self.output_noise_columns:
             self._trajectory_suffixes()
+
+    def _predates_859(self):
+        """Whether this was loaded from a backup made before #859: such a backup still carries
+        the always-zero window index ``factor`` that #764 removed."""
+        return 'factor' in vars(self)
+
+    def check_appended_files(self):
+        """Also refuse a backup made before #859 if any chain's trajectory file holds rows.
+
+        Such a file starts with a row of zeros no simulation produced and, when
+        burn_in + adaptive is a multiple of sample_every (the default and every shipped conf),
+        has the rest one row behind the parameter rows written with them. A resumed run would
+        write correct rows after those, leaving a file that is neither."""
+        if self._predates_859():
+            runs_dir = Path(self.config.config['output_dir']) / 'Results' / 'A_MCMC' / 'Runs'
+            written = sorted(p.name for p in runs_dir.glob('traj_*_chain_*.txt')
+                             if p.is_file() and p.stat().st_size > 0)
+            if written:
+                raise PybnfError(
+                    'Backup predates the fix of the am trajectory rows (#859), and %s already '
+                    'holds rows' % written[0],
+                    'This run was saved by an older PyBNF, which wrote %s with a first row of '
+                    'zeros that no simulation produced and, when burn_in + adaptive is a '
+                    'multiple of sample_every, each later row one row behind the parameter row '
+                    'it was written with. Resuming would append correct rows after those, so '
+                    'the files would be wrong in a way neither version wrote.'
+                    % _name_list(written),
+                    hint='Start the run again to get trajectory files whose rows match '
+                         'params_<chain>.txt.')
+        super().check_appended_files()
 
     def _record_iteration(self, index):
         """Record chain ``index``'s current point for the iteration that just ended, and
         advance the chain by one.
 
         This is everything that follows the accept/reject decision and is the same
-        whichever way it went: the current point goes into the adaptive history, the
-        trajectory and score buffers, the diagnostic history and -- on a sampling
-        iteration -- the samples file. It is its own method because an iteration can end
+        whichever way it went: the current point goes into the adaptive history and score
+        buffers, the diagnostic history and -- on a sampling iteration -- the samples file.
+        Its trajectory is already in ``output_run_current``, put there when the point was
+        accepted, and the barrier writes it beside the point's parameter row (#859). It is its own method because an iteration can end
         without a result to decide on: a proposal that leaves the box is rejected before
         it is simulated (:meth:`_reject_at_boundary`, #709), and that iteration is
         recorded exactly as any other rejection is, as the current point once more.
         """
         # After the burn in period start to record the accepted params for the adaptive feature.
         if self.iteration[index] >= self.burn_in:
-            self.parameter_index[index][self.factor[index]] = self.current_param_set[index]
+            self.parameter_index[index] = self.current_param_set[index]
             self.parameter_index_recorded[index] = True                                # (#758)
-        
-        # record the trajactorys for the graphs
-        if self.iteration[index] >= self.valid_range and self.iteration[index] % self.config.config['sample_every'] == 0:
-            # Draw each noise column's counts around the recorded prediction. _noise_draw_spec
-            # refused, at load, a column whose noise model is not a negative binomial (#986).
-            if self.config.config['output_noise_trajectory']:
-                for l in self.output_noise_columns:
-                    for i in self._keys_of(l, self.output_run_noise_current):
-                        self.output_run_noise_all[i][index][self.factor[index]] =  self.generateBinomialNoise(self.output_run_noise_current[i][index][0], self.current_pset[index], self.chain_rngs[index], l)
-            if self.config.config['output_trajectory']:
-                for l in self.output_columns:
-                    for i in self._keys_of(l, self.output_run_current):
-                        self.output_run_all[i][index][self.factor[index]] = self.output_run_current[i][index][0]
 
         # Record that this individual is complete
-        self.scores[index][self.factor[index]] = self.ln_current_P[index]
+        self.scores[index] = self.ln_current_P[index]
 
         # Track chain history for convergence diagnostics (R-hat, ESS)
         if self.current_pset[index] is not None:
@@ -547,7 +578,7 @@ class Adaptive_MCMC(BayesianAlgorithm):
 
         # Standard BayesianAlgorithm sampling. Note the window: the samples file, and
         # so the histograms and credible intervals built from it, starts after burn_in,
-        # while the trajectory block above and combine_chains_params start at
+        # while the trajectory files and combine_chains_params start after
         # valid_range (burn_in + adaptive). That is deliberate, not an oversight of
         # #771 -- during the adaptive window the chain runs a fixed-step Metropolis
         # kernel against the same posterior, so those draws are valid, just taken
@@ -596,24 +627,23 @@ class Adaptive_MCMC(BayesianAlgorithm):
         while np.all(self.wait_for_sync):
             self.acceptance_rates = self.acceptances / self.attempts
             #self.wait_for_sync = [False] * self.num_parallel
-            # Increase or reset the factor number and see if it's time to write things out
+            # Write out the iteration each chain has just finished: its score always; its
+            # point through the adaptive window, the history the proposal covariance is seeded
+            # from; and after the window, every sample_every-th point together with the
+            # trajectories of that same point, so row j of a chain's trajectory file belongs
+            # to row j of its post-adaptive parameter rows (#859). The trajectories used to be
+            # copied out one iteration later than the point and written from the window's
+            # edge, which put a never-simulated row of zeros at the top of each file and the
+            # rest one row, and sample_every - 1 iterations, behind the parameter rows.
             for i in range(self.num_parallel):
-                if self.iteration[i] % self.arr_length == 0 :
-                    self.write_out_scores(i)
-                if self.iteration[i] >= (self.burn_in -1) and self.iteration[i] <= (self.burn_in + self.adaptive):
-                    if self.iteration[i] % self.arr_length == 0:
-                        self.write_out_params(i)
-                if self.iteration[i] > (self.burn_in + self.adaptive) and self.iteration[i] % self.config.config['sample_every'] == 0:
-                    if self.iteration[i] % self.arr_length == 0:
-                        self.write_out_params(i)
-                if self.config.config['output_trajectory']:
-                    if self.iteration[i] >= self.valid_range and self.iteration[i] % self.config.config['sample_every'] == 0:
-                        if self.iteration[i] % self.arr_length == 0:
-                            self.write_out_trajactorys(i)
-                if self.config.config['output_noise_trajectory']:
-                    if self.iteration[i] >= self.valid_range and self.iteration[i] % self.config.config['sample_every'] == 0:
-                        if self.iteration[i] % self.arr_length == 0:
-                            self.write_out_trajactorys_noise(i)
+                n = self.iteration[i]
+                self.write_out_scores(i)
+                if self.burn_in - 1 <= n <= self.valid_range:
+                    self.write_out_params(i)
+                elif n > self.valid_range and n % self.sample_every == 0:
+                    self.write_out_params(i)
+                    self.write_out_trajactorys(i)
+                    self.write_out_trajactorys_noise(i)
 
             # Convergence diagnostics (R-hat, ESS) on their own stride (PERF-1)
             if self.iteration[index] % self.diagnostics_every == 0:
@@ -896,11 +926,9 @@ class Adaptive_MCMC(BayesianAlgorithm):
             return any(line.strip() for line in list(f)[1:])
 
     def write_out_scores(self, idx):
-        # Write out the scores. Need more practical method
-        self.write_out_score = self.scores[idx]
         runs_dir = Path(self.config.config['output_dir']) / 'Results' / 'A_MCMC' / 'Runs'
         with open(runs_dir / f'scores_{idx}.txt', 'a') as f:
-            np.savetxt(f, self.write_out_score)
+            np.savetxt(f, self.scores[idx:idx + 1])
 
     def write_out_params(self, idx):
         # Write out the accepted-parameter history that seeds the adaptive covariance.
@@ -909,8 +937,8 @@ class Adaptive_MCMC(BayesianAlgorithm):
         # Written when the slot has been recorded, not when some parameter is non-zero
         # (#758): a vector of all zeros is a legal point of a box whose lower bound is
         # zero, which the reflecting fold can return exactly.
-        self.write_out_p = (self.parameter_index[idx] if self.parameter_index_recorded[idx]
-                            else self.parameter_index[idx][:0])
+        self.write_out_p = (self.parameter_index[idx:idx + 1] if self.parameter_index_recorded[idx]
+                            else self.parameter_index[idx:idx])
         # Emit the column-name header exactly once, when the seed file is first created.
         # Keying this on file creation rather than `iteration == burn_in - 1` keeps the
         # header present even when burn_in == 1 makes that iteration unreachable: iteration
@@ -930,29 +958,37 @@ class Adaptive_MCMC(BayesianAlgorithm):
                 np.savetxt(f, self.write_out_p)
 
     def write_out_trajactorys(self, idx):
-        # write out trajectories need more practical method
-        #
-        # A slot is written when a result column has supplied it, not when its values are
-        # non-zero. Reading an all-zero row as "nothing recorded here" also dropped a
-        # recorded trajectory of an observable that sits at zero across the window -- an
-        # absent species under a knockout, a _Cum counter over a quiet window -- so the
-        # file silently carried fewer rows than the run sampled, with nothing marking the
-        # gap, and a band or mean computed from it was over the samples where the
-        # observable happened to be switched on (#758). `write_out_scores` never filtered.
+        """Append the trajectories of chain ``idx``'s current point, one row per recorded
+        (experiment, column).
+
+        A row is written when a result column has supplied it, not when its values are
+        non-zero. Reading an all-zero row as "nothing recorded here" also dropped a
+        recorded trajectory of an observable that sits at zero across the window -- an
+        absent species under a knockout, a _Cum counter over a quiet window -- so the
+        file silently carried fewer rows than the run sampled, with nothing marking the
+        gap, and a band or mean computed from it was over the samples where the
+        observable happened to be switched on (#758). `write_out_scores` never filtered."""
         runs_dir = Path(self.config.config['output_dir']) / 'Results' / 'A_MCMC' / 'Runs'
         for l in self.output_columns:
             for i in self._keys_of(l, self.output_run_current):
                 if (i, idx) in self.output_run_recorded:
                     with open(runs_dir / f'traj_{i}_chain_{idx}.txt', 'a') as f:
-                        np.savetxt(f, self.output_run_all[i][idx])
+                        np.savetxt(f, self.output_run_current[i][idx:idx + 1])
+
     def write_out_trajactorys_noise(self, idx):
-        # Basically this IO on every iter is to expensice timewise
+        """Append counts drawn around chain ``idx``'s current predictions, one row per recorded
+        (experiment, column). Each column's counts come from the noise model that scores it;
+        ``_noise_draw_spec`` refused, at load, a column whose noise model is not a negative
+        binomial (#986)."""
         runs_dir = Path(self.config.config['output_dir']) / 'Results' / 'A_MCMC' / 'Runs'
         for l in self.output_noise_columns:
             for i in self._keys_of(l, self.output_run_noise_current):
                 if (i, idx) in self.output_run_noise_recorded:   # (#758, as above)
+                    counts = self.generateBinomialNoise(
+                        self.output_run_noise_current[i][idx], self.current_pset[idx],
+                        self.chain_rngs[idx], l)
                     with open(runs_dir / f'traj_noise_{i}_chain_{idx}.txt', 'a') as f:
-                        np.savetxt(f, self.output_run_noise_all[i][idx])
+                        np.savetxt(f, counts[None, :])
     def combine_chains_params(self):
         #combine the chains for the final output file
         # if self.num_parallel != 1:
