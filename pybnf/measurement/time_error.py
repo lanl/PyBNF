@@ -673,6 +673,8 @@ def build_time_error_objective(base_obj, time_prior, sigma_t_source, support=Non
     per-point likelihood; the time half rides on top of its ``noise`` / ``sigma_source`` /
     ``overrides`` without disturbing them.
     """
+    if isinstance(sigma_t_source, FixedTimeError) and sigma_t_source.is_zero:
+        return base_obj
     if getattr(base_obj, '_cumulative_cols', None):
         cols = ', '.join(sorted(base_obj._cumulative_cols))
         raise PybnfError(
@@ -688,8 +690,6 @@ def build_time_error_objective(base_obj, time_prior, sigma_t_source, support=Non
             "time_error marginalization: MarginalizedTimeObjective does not profile a scale "
             "factor inside the time integral. Remove 'scale' (or declare a free scale parameter "
             "in an 'observable: ..., formula: c * ...' measurement model), or remove 'time_error'.")
-    if isinstance(sigma_t_source, FixedTimeError) and sigma_t_source.is_zero:
-        return base_obj
     obj = MarginalizedTimeObjective(
         ind_var_rounding=base_obj.rounding,
         overrides=getattr(base_obj, 'overrides', None),

@@ -7,8 +7,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from pybnf._bngsim_caps import BNGSIM_HAS_OUTPUT_SENS
 from pybnf.algorithms.optimizers.gntr import GNTRAlgorithm
 from pybnf.algorithms.optimizers.gradient_base import _unsupported_scored_output
+from pybnf.algorithms.samplers.adaptive_mcmc import Adaptive_MCMC
 from pybnf.config import Configuration
 from pybnf.data import Data
 from pybnf.measurement.time_error import (
@@ -19,7 +21,9 @@ from pybnf.measurement.time_error import (
 from pybnf.objective import ChiSquareObjective
 from pybnf.parse import load_config
 from pybnf.petab.export import export_job
+from pybnf.petab.import_ import import_job
 from pybnf.printing import PybnfError
+from pybnf.pset import PSet
 
 
 _DECAY_BNGL = """\
@@ -65,6 +69,9 @@ begin actions
   simulate({method=>"ode",t_end=>2,n_steps=>4,suffix=>"meas"})
 end actions
 """
+
+_TWO_OBSERVABLES = _DECAY_BNGL.replace(
+    '  Molecules Obs_A A()\n', '  Molecules Obs_A A()\n  Molecules Obs_B A()\n')
 
 _DECAY_EXP = "# time\tObs_A\tObs_A_SD\n0\t100\t1\n1\t60.65\t1\n2\t36.79\t1\n"
 
@@ -306,6 +313,64 @@ class TestContinuationScanPreflightRefusal:
             GNTRAlgorithm.check_models([model], cfg)
 
 
+_SCAN = ('parameter_scan({method=>"ode",parameter=>"A0",par_min=>1,par_max=>4,n_scan_pts=>4,'
+         't_end=>12,n_steps=>1,%ssuffix=>"tc"})')
+_CONTINUED = _SCAN % 'reset_conc=>0,'
+_EQUILIBRATE = 'simulate({method=>"ode",t_end=>5,n_steps=>5,suffix=>"eq"})'
+
+#: name -> (the actions, whether the scored scan continues from the seed)
+_ACTION_LISTS = {
+    'continued': ([_CONTINUED], True),
+    'reset_each_point': ([_SCAN % ''], False),
+    'arithmetic_flag': ([_SCAN % 'reset_conc=>1-1,'], True),
+    'carried': ([_EQUILIBRATE, _CONTINUED], False),
+    'carried_then_reset': ([_EQUILIBRATE, 'resetConcentrations()', _CONTINUED], True),
+    'carried_and_saved': ([_EQUILIBRATE, 'saveConcentrations()', 'resetConcentrations()',
+                           _CONTINUED], False),
+    'seed_saved': (['saveConcentrations()', _EQUILIBRATE, 'resetConcentrations()', _CONTINUED],
+                   True),
+    'carried_label': ([_EQUILIBRATE, 'saveConcentrations("c")', 'resetConcentrations()',
+                       'resetConcentrations("c")', _CONTINUED], False),
+    'seed_label': (['saveConcentrations("f")', _EQUILIBRATE, 'resetConcentrations("f")',
+                    _CONTINUED], True),
+    'after_set_concentration': (['setConcentration("A()","2")', _CONTINUED], True),
+    'after_reset_parameters': ([_EQUILIBRATE, 'resetParameters()', _CONTINUED], False),
+}
+
+
+@pytest.mark.bngsim
+@pytest.mark.skipif(not BNGSIM_HAS_OUTPUT_SENS, reason='needs bngsim output sensitivities')
+@pytest.mark.parametrize('case', sorted(_ACTION_LISTS))
+def test_the_check_before_the_search_agrees_with_what_the_backend_runs(tmp_path, case):
+    """#1059: the oracle is the backend, which decides as it runs the actions of a real model."""
+    from . import recovery_harness as H
+    H.require_bng2pl()
+    actions, from_seed = _ACTION_LISTS[case]
+    (tmp_path / 'ab.bngl').write_text(
+        _DECAY_BNGL.replace('  k 0.5\n', '  k 0.5\n  A0 100\n').replace('A() 100', 'A() A0')
+        + 'begin actions\n  generate_network({overwrite=>1})\n'
+        + ''.join(f'  {action}\n' for action in actions) + 'end actions\n')
+    (tmp_path / 'tc.exp').write_text(
+        '# A0\tObs_A\n' + ''.join(f'{a}\t{a * np.exp(-6.0)}\n' for a in (1, 2, 3, 4)))
+    conf = _load_conf(tmp_path, [
+        'edition = 2', 'bngl_backend = bngsim', 'model = ab.bngl : tc.exp', 'job_type = de',
+        'objective = sos', 'uniform_var = k 0.05 3', 'population_size = 4', 'max_iterations = 2',
+        'random_seed = 2', f'output_dir = {tmp_path / "out"}'])
+    built = H.build(conf, 'de').model_list[0]
+    refused = _unsupported_scored_output(built, conf.exp_data, conf.constraints) is not None
+
+    model = built.copy_with_param_set(PSet([conf.variables[0].set_value(0.5)]))
+    model._scored_suffixes = {'tc'}
+    model.enable_output_sensitivities(params=['k'])
+    try:
+        model.execute(str(tmp_path), 'run', 60)
+        backend_refused = False
+    except PybnfError as error:
+        assert 'a scored continuation parameter_scan' in error.message
+        backend_refused = True
+    assert refused == backend_refused == from_seed
+
+
 # =============================================================================
 # #1015: bootstrap refused for objective = expression and objective = callable
 # =============================================================================
@@ -379,6 +444,56 @@ class TestBootstrapExpressionCallableRefusal:
 # =============================================================================
 # #822: bootstrap refused for column-joint objectives (kl, wasserstein)
 # =============================================================================
+
+_PROP = 'Obs_A < 50 at time=2 weight 1\n'
+
+
+class TestBootstrapWithNothingToResample:
+    """The siblings of #1015 and #822: every other fit whose score reads no resampled point."""
+
+    BASE = ['job_type = de', 'population_size = 6', 'max_iterations = 5']
+    CASES = {
+        'score': ['edition = 2', 'model: decay.bngl', 'objective = score',
+                  'experiment: meas, data: meas.exp', 'uniform_var = k 0.05 3.0', *BASE],
+        'analytical_target': ['edition = 2', 'objective = gaussian, mean = 0 0, variance = 1 1',
+                              'uniform_var = g1 -5 5', 'uniform_var = g2 -5 5', *BASE],
+        'constraints_only': ['edition = 2', 'model: decay.bngl', 'objective = sos',
+                             'experiment: meas, data: meas.prop, t_end: 2, n_steps: 4',
+                             'uniform_var = k 0.05 3.0', *BASE],
+        'legacy_direct_pass': ['model = decay.bngl : meas.exp', 'objfunc = direct_pass',
+                               'uniform_var = k__FREE 0.05 3.0', 'fit_type = de', *BASE[1:]],
+        'legacy_constraints_only': ['model = decay.bngl : meas.prop', 'objfunc = sos',
+                                    'uniform_var = k__FREE 0.05 3.0', 'fit_type = de', *BASE[1:]],
+    }
+
+    @pytest.mark.parametrize('case', sorted(CASES))
+    def test_refused_at_load_and_loads_without_bootstrap(self, tmp_path, monkeypatch, case):
+        _write_decay_files(tmp_path, legacy=case.startswith('legacy'))
+        (tmp_path / 'meas.prop').write_text(_PROP)
+        lines = self.CASES[case] + [f'output_dir = {tmp_path / "out"}']
+        with pytest.raises(PybnfError, match='bootstrap = 2 is not supported .*same data'):
+            _load_conf(tmp_path, lines + ['bootstrap = 2'], monkeypatch)
+        assert _load_conf(tmp_path, lines, monkeypatch).config['bootstrap'] == 0
+
+    def test_data_beside_constraints_still_bootstraps(self, tmp_path, monkeypatch):
+        _write_decay_files(tmp_path)
+        (tmp_path / 'meas.prop').write_text(_PROP)
+        cfg = _load_conf(tmp_path, [
+            'edition = 2', 'model: decay.bngl', 'objective = sos', 'uniform_var = k 0.05 3.0',
+            'experiment: meas, data: meas.exp, meas.prop', 'bootstrap = 2', *self.BASE,
+            f'output_dir = {tmp_path / "out"}'], monkeypatch)
+        assert cfg.config['bootstrap'] == 2 and len(cfg.constraints) == 1
+
+    def test_a_sampler_is_refused_when_it_starts_so_a_finished_run_still_loads(self, tmp_path):
+        """``inference_data.from_pybnf`` reads a finished sampler run by loading its .conf."""
+        cfg = _load_conf(tmp_path, [
+            'edition = 2', 'objective = gaussian, mean = 0 0, variance = 1 1',
+            'uniform_var = g1 -5 5', 'uniform_var = g2 -5 5', 'job_type = dream',
+            'population_size = 4', 'max_iterations = 50', 'burn_in = 5', 'sample_every = 1',
+            'bootstrap = 2', f'output_dir = {tmp_path / "out"}'])
+        with pytest.raises(PybnfError, match='bootstrap'):
+            cfg.check_fresh_run()
+
 
 class TestBootstrapColumnJointRefusal:
     @pytest.mark.parametrize('profile', ['kl', 'wasserstein'])
@@ -478,6 +593,30 @@ class TestTimeErrorCumulativeAndScaleRefusal:
         ]
         with pytest.raises(PybnfError, match='scale.*time_error|time_error.*scale'):
             _load_conf(tmp_path, lines, monkeypatch)
+
+    @pytest.mark.parametrize('transform', ['cumulative', 'scale'])
+    def test_zero_sigma_t_is_the_ordinary_likelihood_and_still_transforms(
+            self, tmp_path, monkeypatch, transform):
+        """``sigma_t = fix_at 0`` keeps the ordinary per-point objective, which applies both
+        transforms. The expected scores are computed here with numpy."""
+        _write_decay_files(tmp_path)
+        cfg = _load_conf(tmp_path, [
+            'edition = 2', 'model: decay.bngl',
+            'noise_model = gaussian, sigma = fix_at 0.5, time_error = truncated_normal, '
+            'sigma_t = fix_at 0',
+            'noise_model Obs_A = gaussian, sigma = fix_at 0.5, cumulative'
+            if transform == 'cumulative' else 'normalization Obs_A = scale',
+            'experiment: meas, data: meas.exp, t_end: 2, n_steps: 2', 'uniform_var = k 0.05 3.0',
+            'job_type = de', 'population_size = 6', 'max_iterations = 5',
+            f'output_dir = {tmp_path / "out"}'], monkeypatch)
+        s, y = np.array([10.0, 30.0, 45.0]), np.array([100.0, 60.65, 36.79])
+        sim = Data()
+        sim.data = sim._read_file_lines(
+            ['# time Obs_A\n'] + [f'{t} {v}\n' for t, v in enumerate(s)], r'\s+')
+        predicted = (np.diff(s, prepend=0.0) if transform == 'cumulative'
+                     else s * np.sum(s * y) / np.sum(s * s))
+        got = cfg.obj.evaluate_multiple({'decay': {'meas': sim}}, cfg.exp_data, [])
+        assert got == pytest.approx(np.sum((predicted - y) ** 2) / (2 * 0.5 ** 2), rel=1e-10)
 
     def test_build_time_error_objective_refuses_preattached_cumulative_or_scale(self):
         base_cum = ChiSquareObjective()
@@ -651,6 +790,58 @@ class TestUnmatchedPerObservableNameRefusal:
         ]
         cfg = _load_conf(tmp_path, lines, monkeypatch)
         assert 'Obs_A' in cfg.obj.overrides
+
+    def test_a_drawn_column_without_data_keeps_its_own_noise_model(self, tmp_path, monkeypatch):
+        """``output_noise_trajectory`` draws an unscored column from its own noise_model line, so
+        that line is not a typo. A name that is neither scored nor drawn still is."""
+        _write_decay_files(tmp_path)
+        (tmp_path / 'decay.bngl').write_text(_TWO_OBSERVABLES)
+        lines = ['edition = 2', 'model: decay.bngl', 'objective = chi_sq',
+                 'noise_model Obs_B = neg_bin, dispersion = fix_at 5, location = mean, cumulative',
+                 'experiment: meas, data: meas.exp', 'uniform_var = k 0.05 3.0', 'job_type = am',
+                 'population_size = 3', 'adaptive = 5', 'max_iterations = 50', 'burn_in = 5',
+                 'sample_every = 1', f'output_dir = {tmp_path / "out"}']
+        cfg = _load_conf(tmp_path, lines + ['output_noise_trajectory = Obs_B'], monkeypatch)
+        family, source, cumulative = Adaptive_MCMC._noise_draw_spec(
+            SimpleNamespace(objective=cfg.obj), 'Obs_B')
+        assert (type(family).__name__, source.const, cumulative) == ('NegBinomial', 5.0, True)
+        with pytest.raises(PybnfError, match="'Obs_B'.*Obs_A"):
+            _load_conf(tmp_path, lines, monkeypatch)
+
+    @pytest.mark.petab
+    def test_petab_import_of_an_observable_no_row_measures(self, tmp_path, monkeypatch):
+        """PEtab allows such an observable (its own linter passes the problem). The imported
+        configuration must load, and must not search a parameter with no effect."""
+        from petab.v2 import Problem
+        from petab.v2.lint import lint_problem
+        exp = '# time\tObs_A\tObs_B\n0\t100\t100\n1\t60.65\t60\n2\t36.79\t37\n'
+        for name, sigma, extra in (('fixed', 'fix_at 2', []),
+                                   ('fitted', 'fit sB', ['uniform_var = sB 0.1 10'])):
+            work = tmp_path / name
+            work.mkdir()
+            _write_decay_files(work, exp_text=exp)
+            (work / 'decay.bngl').write_text(_TWO_OBSERVABLES)
+            (work / 'job.conf').write_text('\n'.join([
+                'edition = 2', 'model: decay.bngl', 'objective = sos',
+                'noise_model Obs_A = gaussian, sigma = fix_at 1',
+                f'noise_model Obs_B = gaussian, sigma = {sigma}',
+                'experiment: meas, data: meas.exp', 'uniform_var = k 0.05 3.0', *extra,
+                'job_type = de', 'population_size = 6', 'max_iterations = 5']) + '\n')
+            export_job(work / 'job.conf', work / 'pet')
+            table, = (work / 'pet').glob('measurement*.tsv')
+            table.write_text(''.join(line for line in table.read_text().splitlines(True)
+                                     if 'Obs_B' not in line))
+            yaml, = (work / 'pet').glob('*.yaml')
+            assert list(lint_problem(Problem.from_yaml(yaml))) == []
+            if name == 'fitted':
+                with pytest.raises(PybnfError, match="estimates sB.*'Obs_B'"):
+                    import_job(yaml, work / 'back')
+                continue
+            import_job(yaml, work / 'back')
+            text = (work / 'back' / 'imported.conf').read_text()
+            assert 'noise_model Obs_A' in text and 'noise_model Obs_B' not in text
+            cfg = _load_conf(work / 'back', text.splitlines(), monkeypatch)
+            assert set(cfg.obj.overrides) == {'Obs_A'}
 
     def test_petab_export_refuses_unmatched_noise_model_name(self, tmp_path):
         _write_decay_files(tmp_path)

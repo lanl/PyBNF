@@ -61,6 +61,8 @@ Bootstrapping is a method of uncertainty quantification in which fitting is repe
 
 Bootstrapping is for the optimizers. A configuration that sets ``bootstrap`` with a sampler (``mh``, ``pt``, ``am``, ``dream``, ``p_dream`` or ``hmc``) is refused when the run starts: a sampler's posterior samples already describe the parameter uncertainty, and no sampler restarted cleanly for a replicate.
 
+A fit whose score cannot be resampled is refused when the configuration loads, because every replicate would refit the same data and the spread between them would only measure the optimizer. These are ``objective = expression``, ``callable`` or ``score``, an analytical target, the column-joint ``kl`` and ``wasserstein``, the legacy ``direct_pass``, and a fit that has constraints but no experimental data.
+
 After the initial fitting run completes, PyBNF will repeat the fitting run the specified number of times. For each of these bootstrap replicates, a different random sample of the experimental data is used. For an exp file with *n* data points, the random sample consists of *n* points sampled *with replacement*, such that some points are used multiple times and others are unused. 
 
 Note that the random sampling is performed at the level of exp files. For example, if you have data1.exp with 20 data points and data2.exp with 5 data points, each random sample will contain 20 points from data1.exp and 5 points from data2.exp. However, if data1.exp contains 10 points for observable A and 10 points for observable B, the random sample might contain an unequal number of A points and B points. Also note that property files are not sampled in bootstrapping; all bootstrap replicates enforce all constraints. 

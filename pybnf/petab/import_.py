@@ -470,6 +470,15 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     objective_directives, sd_readers = _objective_directives(
         observable_rows, observable_id_to_column, noise_param_ids, column_means,
         obs_params, noise_subs, row_varying_noise, fixed_params, prediction_entities)
+    # PEtab allows an observable no row measures; the fitter refuses a noise_model line that
+    # names no data column (#818), so such an observable's line is left out.
+    objective_directives = _measured_directives(
+        objective_directives,
+        {col for group in datas.values() for d in group for col in d.cols}
+        | {col for scan in dose_responses + preequil_scans for d in scan['datas'] for col in d.cols},
+        noise_ids=free_names - namespace,
+        elsewhere=[formula for _id, formula in measurement_models]
+        + [str(token) for token in _binding_tokens(param_bindings)])
     # The pivot rebuilds an _SD companion for EVERY column of an experiment in which some row
     # carries a numeric noiseParameters. Keep it only for the observables whose recovered sigma
     # reads it (sd_readers): the fitter refuses a data column nothing reads. This matters for a
@@ -1591,6 +1600,51 @@ def _per_observable_directives(per_obs, observable_id_to_column, is_column_mean=
             raise PybnfError(
                 f"Observable '{row.observable_id}': unexpected sigma source kind {kind!r}.")
     return lines
+
+
+_OVERRIDE_LINE = re.compile(r'noise_model (\w+) = ')
+
+
+def _measured_directives(lines, measured_columns, noise_ids, elsewhere):
+    """``lines`` without the ``noise_model <column>`` overrides of the columns no measurement
+    fills (#818). Such a line scores nothing, and the fitter refuses it as a mistyped name.
+
+    An estimated parameter (one of ``noise_ids``, those no model declares) that only a left-out
+    line named would have no effect on the fit, yet be searched and counted in the information
+    criteria. The import refuses it by name; ``elsewhere`` holds the other expressions of the
+    job that can read one.
+    """
+    def is_kept(line):
+        override = _OVERRIDE_LINE.match(line)
+        return override is None or override.group(1) in measured_columns
+
+    kept = [line for line in lines if is_kept(line)]
+    used = set(re.findall(r'\w+', ' '.join(kept + list(elsewhere))))
+    for line in lines:
+        if is_kept(line):
+            continue
+        column = _OVERRIDE_LINE.match(line).group(1)
+        unread = sorted((set(re.findall(r'\w+', line.split(' = ', 1)[1])) & noise_ids) - used)
+        if unread:
+            raise PybnfError(
+                f"Estimated parameter '{unread[0]}' is the noise of an observable with no "
+                f"measurement",
+                f"The PEtab problem estimates {', '.join(unread)}, used only in the noise of "
+                f"'{column}', and no row of the measurements table measures '{column}'. The "
+                f"data cannot inform {', '.join(unread)}, so the fit would search a parameter "
+                f"that has no effect.",
+                "Set 'estimate' to false for it in the parameters table, or remove it and the "
+                "observable that uses it.")
+    return kept
+
+
+def _binding_tokens(param_bindings):
+    """Every token of the per-measurement binding tables, however deep the table nests it."""
+    if isinstance(param_bindings, dict):
+        for value in param_bindings.values():
+            yield from _binding_tokens(value)
+    elif param_bindings is not None:
+        yield param_bindings
 
 
 def _approx(a, b):

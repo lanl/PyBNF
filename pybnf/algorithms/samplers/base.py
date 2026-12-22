@@ -336,7 +336,9 @@ class BayesianAlgorithm(Algorithm):
 
         check_run_budget makes a run that cannot record a draw impossible to start, and
         check_convergence keeps an R-hat stop from coming first, but a run can still stop
-        early for another reason: the wall-time budget (wall_time_fit) or min_objective.
+        early for another reason: the wall-time budget (wall_time_fit), or min_objective in a
+        program that starts the sampler without ``Configuration.check_fresh_run``, which refuses
+        that key for a sampler (#1072).
         Finishing such a run with "Fitting complete" and no draw is the end state #921 is
         about, so ``pybnf.main`` ends it with this error instead, after the run's files and its
         method_chain.json are written. A samples.txt that is missing altogether counts as no

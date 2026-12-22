@@ -155,7 +155,9 @@ Required Keys
       sidecar. Replicate-aware sidecars use the columns ``replicate``, ``column``, ``time``,
       ``placeholder``, and ``token`` (``replicate`` is 1-based); the original four-column
       format without ``replicate`` remains valid and shares each time binding across all
-      replicate files.
+      replicate files. Every placeholder in the file must be read by the ``noise_model`` or
+      ``observable:`` formula of its column, and every placeholder such a formula names must be
+      in the file of each experiment that measures the column; a mismatch is refused at load.
     * **The simulation outputs at exactly the data's points.** The independent-variable
       column of the data supplies the simulation's output grid; PyBNF synthesizes the
       ``simulate`` action from the data, so the scoring grid always lines up with the
@@ -634,7 +636,11 @@ Required Keys
   **override for a single observable** (with an observable name), so different
   observables in one fit can use different noise models. The whole-fit line (or the
   legacy ``objfunc``) is the default for every observable not named by a per-observable
-  ``noise_model``. Each key names the distribution family and, for each of the family's
+  ``noise_model``. The observable must be a column of the experimental data (or be listed in
+  ``output_noise_trajectory``), spelled exactly as it is there, and the objective must be a
+  per-point likelihood: the legacy ``objfunc`` values ``sos``, ``sod``, ``norm_sos``,
+  ``ave_norm_sos``, ``kl`` and ``direct_pass`` cannot use the line, so it is refused with them.
+  Each key names the distribution family and, for each of the family's
   noise parameters, where its value comes from::
 
     noise_model [<observable>] = <family>, <parameter> = <source>[, <parameter> = <source> ...][, location = mean|median][, cumulative]
@@ -695,7 +701,8 @@ Required Keys
   convention -- a data column whose name contains ``_Cum``, recognized only by
   ``objfunc = neg_bin_dynamic`` -- keep working unchanged; the explicit ``cumulative``
   flag is the family-independent replacement (issue #418). A cumulative observable
-  cannot be exported to PEtab (PEtab has no cumulative-count operator).
+  cannot be exported to PEtab (PEtab has no cumulative-count operator), and cannot be combined
+  with a ``time_error``, which scores the simulated column as it is.
 
   Examples:
 
@@ -1414,7 +1421,7 @@ Algorithm Options
 **bootstrap**
   If assigned a positive value, estimate confidence intervals through a :ref:`bootstrapping <bootstrap>` procedure.  The assigned integer is the number of bootstrap replicates to perform.
 
-  Refused for the samplers (``mh``, ``pt``, ``am``, ``dream``, ``p_dream``, ``hmc``), whose posterior samples already describe the parameter uncertainty.
+  Refused for the samplers (``mh``, ``pt``, ``am``, ``dream``, ``p_dream``, ``hmc``), whose posterior samples already describe the parameter uncertainty. Also refused when the configuration loads for a fit whose score cannot be resampled, because every replicate would refit the same data: ``objective = expression``, ``callable`` or ``score``, an analytical target, ``profile_objective = kl`` or ``wasserstein`` (and the legacy ``objfunc = kl`` and ``direct_pass``), and a fit to constraints alone.
   
   Default: 0 (no bootstrapping)
   
@@ -1558,7 +1565,7 @@ Algorithm Options
    - ``zero`` - normalize such that each column has a mean of 0 and a standard deviation of 1
    - ``unit`` - Scales data so that the range of values is between (min-init)/(max-init) and 1 (if the maximum value is 0 (i.e. max == init), then the data is scaled by the minimum value after subtracting the initial value so that the range of values is between 0 and -1).
    - ``floor <rho>`` - add a measurement-noise **floor** ``x' = x + rho*max(x)`` (``rho`` a small fraction, default ``0.03``), so a log / relative objective stays finite where a series legitimately touches zero. Applied **identically to the simulated and the experimental** column.
-   - ``scale`` - profile out each series' **optimal multiplicative scale** at scoring time (analytic / hierarchical scaling), so an overall model-vs-data scale difference on arbitrary-unit data is not penalized -- with no extra fitted parameter. Family-appropriate: the geometric-mean ratio for a log objective (:ref:`lognormal <objective_key>`), the least-squares optimum ``c* = sum(s d)/sum(s^2)`` otherwise. Refused when the configuration loads for a column whose noise model has no additive scale to profile in (``neg_bin``), and for every Bayesian sampler (``am``, ``dream``, ``hmc``, ``mh``, ``p_dream``, ``pt``): the optimum is a **profile**, not a marginal, so the draws would not be posterior draws (`#996 <https://github.com/lanl/PyBNF/issues/996>`_), as for ``noise_profiling`` and ``linear_profiling``. To sample the scale, make it a free parameter in the measurement layer (``observable: y, formula: c * y`` with ``c`` declared free).
+   - ``scale`` - profile out each series' **optimal multiplicative scale** at scoring time (analytic / hierarchical scaling), so an overall model-vs-data scale difference on arbitrary-unit data is not penalized -- with no extra fitted parameter. Family-appropriate: the geometric-mean ratio for a log objective (:ref:`lognormal <objective_key>`), the least-squares optimum ``c* = sum(s d)/sum(s^2)`` otherwise. Refused when the configuration loads for a column whose noise model has no additive scale to profile in (``neg_bin``), and for every Bayesian sampler (``am``, ``dream``, ``hmc``, ``mh``, ``p_dream``, ``pt``): the optimum is a **profile**, not a marginal, so the draws would not be posterior draws (`#996 <https://github.com/lanl/PyBNF/issues/996>`_), as for ``noise_profiling`` and ``linear_profiling``. To sample the scale, make it a free parameter in the measurement layer (``observable: y, formula: c * y`` with ``c`` declared free). Also refused with a ``time_error``, whose likelihood does not profile a scale.
 
   Normalization is a per-observable *prediction* transform -- a sibling of the per-observable
   :ref:`noise_model <noise_model_key>` / ``cumulative`` surface -- so under a modern

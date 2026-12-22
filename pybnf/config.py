@@ -372,10 +372,10 @@ class Configuration:
         logger.debug('Loaded observable overrides')
         self.obj = self._load_obj_func()
         logger.debug('Loaded objective function')
-        # Refuse bootstrap with expression/callable objectives (#1015), whose data are never
-        # resampled by exp_data weights, and validate per-observable noise_model / cumulative
-        # names against the loaded data columns (#818).
-        self._check_bootstrap_models()
+        # Refuse a bootstrap whose replicates would all refit the same data (#1015, #822), and
+        # validate per-observable noise_model / cumulative names against the loaded data
+        # columns (#818).
+        self._check_bootstrap_resamples()
         self._check_per_observable_names()
         self.variables = self._load_variables()
         # New-era measurement-model observation layer (ADR-0036). Runs after the objective
@@ -3718,17 +3718,6 @@ class Configuration:
                 f"'objective = ...' or 'noise_model = ...', or legacy chi_sq / lognormal / "
                 f"laplace / neg_bin), or remove the per-observable noise_model line(s).")
 
-        # Column-joint objectives (kl, wasserstein) evaluate whole columns and ignore per-point
-        # exp_data.weights, so every bootstrap replicate would refit the unresampled data (#822).
-        if (self.config.get('bootstrap') or 0) > 0 and isinstance(obj, objective.ColumnSummationObjective):
-            raise PybnfError(
-                'bootstrap is not supported for a column-joint objective',
-                f"bootstrap = {self.config['bootstrap']} resamples experimental data by assigning "
-                f"per-point weights, which the column-joint objective '{type(obj).__name__}' "
-                f"(kl / wasserstein) ignores -- every bootstrap replicate would refit the "
-                f"unchanged data. Remove 'bootstrap', or use a per-point objective "
-                f"(e.g. chi_sq, normal, laplace, sos).")
-
         # Measurement-time uncertainty (ADR-0112, #587): a ``time_error`` clause on the
         # noise_model line marginalizes the latent sampling time out of the likelihood. Parsed
         # under its own ('time_error', observable) structural key, so it is read here and swaps
@@ -3777,7 +3766,7 @@ class Configuration:
         cumulative_cols = objective._build_cumulative_cols(self.config)
         if cumulative_cols:
             from .measurement.time_error import MarginalizedTimeObjective
-            if ('time_error', None) in self.config or isinstance(obj, MarginalizedTimeObjective):
+            if isinstance(obj, MarginalizedTimeObjective):
                 raise UnknownObjectiveFunctionError(
                     'cumulative is not supported with time_error',
                     f"The cumulative->incident prediction transform "
@@ -3795,43 +3784,65 @@ class Configuration:
             obj._cumulative_cols = cumulative_cols
         return obj
 
-    def _check_bootstrap_models(self):
-        """Refuse ``bootstrap > 0`` for ``objective = expression`` and ``objective = callable`` (#1015).
+    def _check_bootstrap_resamples(self):
+        """Refuse a ``bootstrap`` that would refit the same data in every replicate.
 
-        Bootstrapping resamples points by drawing weights on ``alg.exp_data``. Neither
-        :class:`~pybnf.analytical_model.ExpressionModel` nor
-        :class:`~pybnf.analytical_model.CallableModel` puts its data in ``exp_data`` or applies
-        row weights, so every replicate would silently refit the exact same data.
+        A replicate is resampled only through the per-point weights that
+        ``pybnf._run_bootstrapping`` draws on ``exp_data``, so a fit whose score never reads
+        them gives N refits of the full data set, and a spread that is optimizer noise:
+
+        * ``objective = expression`` / ``callable`` keep their data out of ``exp_data`` (#1015);
+        * ``objective = score`` (legacy ``direct_pass``), an analytical target included, passes
+          the model's own score through and reads no data;
+        * a column-joint objective (``kl``, ``wasserstein``) scores whole columns (#822);
+        * a fit to constraints alone has no data points, and constraints are not resampled.
+
+        A sampler is left to :meth:`check_bootstrap_supported`, which refuses every bootstrap
+        when the run starts: a finished sampler run is read back by loading its configuration.
         """
         n_boot = self.config.get('bootstrap') or 0
         if n_boot <= 0:
             return
+        entry = FIT_TYPE_REGISTRY.get(self.config['fit_type'])
+        if entry is not None and entry.family == 'sampler':
+            return
         from .analytical_model import CallableModel, ExpressionModel
-        for model in self.models.values():
-            if isinstance(model, ExpressionModel):
-                raise PybnfError(
-                    'bootstrap is not supported for objective = expression',
-                    f"bootstrap = {n_boot} is not supported with 'objective = expression': "
-                    "PyBNF's bootstrap resamples per-point weights on experimental data, which "
-                    "an expression objective does not read -- every replicate would refit the "
-                    "unchanged data (#1015). Remove 'bootstrap', or fit with a simulator model "
-                    "and a per-point objective.")
-            if isinstance(model, CallableModel):
-                raise PybnfError(
-                    'bootstrap is not supported for objective = callable',
-                    f"bootstrap = {n_boot} is not supported with 'objective = callable': "
-                    "PyBNF's bootstrap resamples per-point weights on experimental data, which "
-                    "cannot be applied to a user-supplied callable -- every replicate would "
-                    "refit the unchanged data (#1015). Remove 'bootstrap', or perform resampling "
-                    "outside PyBNF.")
+        kinds = {type(model) for model in self.models.values()}
+        if any(issubclass(kind, ExpressionModel) for kind in kinds):
+            what, why = 'objective = expression', 'an expression objective does not read'
+        elif any(issubclass(kind, CallableModel) for kind in kinds):
+            what, why = 'objective = callable', 'cannot be applied to a user-supplied callable'
+        elif isinstance(self.obj, objective.DirectPassObjective):
+            what = ('an objective that passes a score through (objective = score, direct_pass or '
+                    'an analytical target)')
+            why = 'such an objective does not read'
+        elif isinstance(self.obj, objective.ColumnSummationObjective):
+            what = 'a column-joint objective (profile_objective = kl or wasserstein, objfunc = kl)'
+            why = 'an objective that scores a whole column at once does not read'
+        elif not any(self.exp_data.values()):
+            what = 'a fit with no experimental data'
+            why = ('has nothing to act on here: this fit has only constraints, which are not '
+                   'resampled')
+        else:
+            return
+        raise PybnfError(
+            f"bootstrap is not supported for {what}",
+            f"bootstrap = {n_boot} is not supported for {what}. A bootstrap replicate resamples "
+            f"the experimental data by giving each data point a weight, which {why}, so every "
+            f"replicate would refit the same data and the spread between them would not measure "
+            f"the uncertainty of the fit.",
+            "Remove 'bootstrap', or fit experimental data with a per-point objective (such as "
+            "chi_sq or sos).")
 
     def _check_per_observable_names(self):
         """Verify that every per-observable ``noise_model <obs>`` and ``cumulative`` directive
-        names a data column present in at least one experimental data file (#818).
+        names a column that at least one experimental data file has to score (#818).
 
         Without this check a mistyped observable name (even differing only in case) silently
         matches nothing and leaves the real column scored with the default noise model / raw
-        cumulative counts.
+        cumulative counts. A column named by ``output_noise_trajectory`` needs no data: its
+        counts are drawn from its own noise model, ``cumulative`` flag included
+        (``Adaptive_MCMC._noise_draw_spec``), which checks that the simulation has the column.
         """
         per_obs_noise = sorted(
             k[1] for k in self.config
@@ -3844,19 +3855,20 @@ class Configuration:
         available = {
             c for model_data in self.exp_data.values()
             for d in model_data.values()
-            for c in d.cols
-            if c != d.indvar and not c.endswith('_SD')
+            for c in set(d.cols) - self._noise_columns_of(d)
+            if c != d.indvar
         }
+        drawn = set(self.config.get('output_noise_trajectory') or ())
         avail_str = ', '.join(sorted(available)) if available else '(none)'
         for obs in per_obs_noise:
-            if obs not in available:
+            if obs not in available | drawn:
                 raise PybnfError(
                     f"Per-observable noise_model '{obs}' matches no data column",
                     f"Per-observable 'noise_model {obs} = ...' names observable '{obs}', which "
                     f"does not match any scored column in the experimental data (available "
                     f"columns: {avail_str}). Check for a typo or case mismatch (#818).")
         for obs in per_obs_cum:
-            if obs not in available:
+            if obs not in available | drawn:
                 raise PybnfError(
                     f"Per-observable cumulative flag on '{obs}' matches no data column",
                     f"The 'cumulative' flag for observable '{obs}' does not match any scored "
@@ -4050,7 +4062,7 @@ class Configuration:
         if not analytic_scale:
             return
         from .measurement.time_error import MarginalizedTimeObjective
-        if ('time_error', None) in self.config or isinstance(self.obj, MarginalizedTimeObjective):
+        if isinstance(self.obj, MarginalizedTimeObjective):
             raise UnknownObjectiveFunctionError(
                 'analytic scale is not supported with time_error',
                 "Analytic per-series scaling ('normalization ... = scale', #479) cannot be "
@@ -4930,10 +4942,10 @@ class Configuration:
         configuration loads, for the reason :meth:`check_trajectory_output_job_type` gives: a
         configuration is also loaded to read a finished run back (``inference_data.from_pybnf``
         reloads the run's archived ``.conf``). A resumed run is refused only for what would
-        make the rest of it wrong or empty (beta, the run budget), or for a run-budget setting
-        that is malformed in itself (a negative burn_in or adaptive, sample_every below 1), which
-        no resume can mend and a fresh run fixes; the checks of how it started
-        (bootstrap is refused at its own phase, starting_params, a start point beside
+        make the rest of it wrong or empty (beta, min_objective, the run budget), or for a
+        run-budget setting that is malformed in itself (a negative burn_in or adaptive,
+        sample_every below 1), which no resume can mend and a fresh run fixes; the checks of how
+        it started (bootstrap is refused at its own phase, starting_params, a start point beside
         continue_run) do not apply, because that start has happened and was allowed when it
         was made. A no-op for every job_type that is not a sampler, whose configuration may
         carry a sampler key that check_unused_keys already reports as ignored.
@@ -4942,6 +4954,8 @@ class Configuration:
           pt and am stopped with a TypeError at the first replicate, after the whole main run;
           dream and p_dream reported a prior draw as each replicate's fit and emptied the main
           run's samples.txt; hmc has no reset at all.
+        * ``min_objective`` (#1072). It stopped a sampler at its first draw near the mode, after a
+          fraction of the iterations asked for, and reported success.
         * ``beta`` / ``beta_range`` on a sampler that does not temper (#860). Only
           ``BETA_READERS`` apply beta; the others sample the beta = 1 posterior whatever it says,
           and a list of betas still reset their population_size to its length.
