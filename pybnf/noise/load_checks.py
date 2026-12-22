@@ -24,14 +24,16 @@ def row_placeholders(formula):
     return set(ROW_PLACEHOLDER.findall(formula))
 
 
-def scored_columns(columns, indvar, read_as_noise=()):
+def scored_columns(columns, indvar, read_as_noise=(), with_own_line=()):
     """The data columns of one file that can be scored as observables: every column but the
-    independent variable, the ``<observable>_SD`` companion of another column, and the columns
-    in ``read_as_noise``."""
+    independent variable, the columns in ``read_as_noise``, and the ``<observable>_SD``
+    companion of another column. A companion that is in ``with_own_line`` counts: it has a
+    ``noise_model`` line of its own, so the job says it is an observable. If the simulation does
+    not output it, ``LikelihoodObjective._check_columns`` refuses it when it is first scored."""
     columns = set(columns)
     return {c for c in columns
             if c != indvar and c not in read_as_noise
-            and not (c.endswith('_SD') and c[:-3] in columns)}
+            and (c in with_own_line or not (c.endswith('_SD') and c[:-3] in columns))}
 
 
 def measured_columns(data):
@@ -45,8 +47,7 @@ def refuse_unmatched_noise_names(settings, observables):
 
     The fit looks a column's noise model up by the column's name, so a line under any other name
     was never read: the column kept the whole-fit noise model, and a parameter only that line
-    used was searched although it could not change the score. A column of noise values
-    (``<observable>_SD``) is not scored, so a line for it is not read either.
+    used was searched although it could not change the score.
 
     :param settings: ``{name: what its line sets}``, e.g. ``{'ObsA': ['noise_model']}``.
     :param observables: every scored data column of the job (:func:`scored_columns`).
@@ -77,45 +78,48 @@ def refuse_measurement_params_mismatch(experiments, formulas_apply=True):
     Several experiments may name one file, and each then uses the values of the columns it
     measures. So a value is unread only if no experiment that names the file reads it.
 
-    :param experiments: one dict per experiment: its ``name``, its ``file`` (``None`` if it has
-        none), ``bound`` (``{column: placeholders the file gives values for}``), ``read``
+    :param experiments: one dict per experiment: its ``name``, the path of its ``file``
+        (``None`` if it has none), ``bound`` (``{column: placeholders the file gives values for}``), ``read``
         (``{scored column: placeholders its formulas name}``, for every scored column) and
         ``measured`` (the columns with at least one data point; a column left blank is not
         scored and needs no values).
     :param formulas_apply: False if the objective has no noise model, so that the advice is not
         to add a formula it would refuse.
     """
-    read_from = {}
+    by_file = {}
     for exp in experiments:
         if exp['file']:
-            read_from.setdefault(os.path.normpath(exp['file']), set()).update(
-                (c, p) for c, names in exp['read'].items() for p in names)
+            merged = by_file.setdefault(os.path.abspath(exp['file']), {})
+            for column, names in exp['read'].items():
+                merged.setdefault(column, set()).update(names)
     for exp in experiments:
         bound, read = exp['bound'], exp['read']
-        used = read_from[os.path.normpath(exp['file'])] if exp['file'] else set()
-        unread = [(c, p) for c in sorted(bound) for p in sorted(bound[c]) if (c, p) not in used]
+        by_any = by_file[os.path.abspath(exp['file'])] if exp['file'] else read
+        unread = [(c, p) for c in sorted(bound) for p in sorted(bound[c])
+                  if p not in by_any.get(c, ())]
         unbound = [(c, p) for c in sorted(read) for p in sorted(read[c])
                    if p not in bound.get(c, ()) and c in exp['measured']]
         if unread or unbound:
-            _refuse_mismatch(exp['name'], unread, unbound, bound, read, formulas_apply)
+            _refuse_mismatch(exp['name'], unread, unbound, bound, sorted(by_any), formulas_apply)
 
 
-def _refuse_mismatch(experiment, unread, unbound, bound, read, formulas_apply):
+def _refuse_mismatch(experiment, unread, unbound, bound, scored, formulas_apply):
+    """``scored`` lists the scored columns of every experiment that names the same file."""
     problems, hints = [], []
     if unread:
         problems.append(
             f"its measurement_params file gives values that nothing reads: {_pairs(unread)}")
-        not_scored = sorted({c for c, _p in unread} - set(read))
+        not_scored = sorted({c for c, _p in unread} - set(scored))
         for column in not_scored:
-            problems.append(f"{column}{_did_you_mean(column, read)} is not a scored data column "
-                            f"of this experiment (those are: {', '.join(sorted(read)) or 'none'})")
+            problems.append(f"{column}{_did_you_mean(column, scored)} is not a scored data "
+                            f"column (those are: {', '.join(scored) or 'none'})")
         if not_scored:
             hints.append("In the file's 'column' field use the data column's name, including its "
                          "letter case. For a column that an 'observable:' line renames, use the "
                          "new name.")
-        scored = [(c, p) for c, p in unread if c in read]
-        if scored and formulas_apply:
-            column, placeholder = scored[0]
+        no_formula = [(c, p) for c, p in unread if c in scored]
+        if no_formula and formulas_apply:
+            column, placeholder = no_formula[0]
             hints.append(
                 f"A per-row value is used only where a formula names it, for example "
                 f"'noise_model {column} = normal, sigma = formula {placeholder}'."

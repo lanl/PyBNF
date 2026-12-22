@@ -912,7 +912,7 @@ def _read_experiments(conf, conf_path, models):
     mp?, 'equil_t_end': T?}``. ``models`` is the ordered list of the job's model files. Returns a
     list (declaration order) of dicts ``{'name', 'condition', 'unperturbed_condition',
     'model': model_file, 'datas': [Data, ...], 'data_files': [str, ...], 'type', 'scan_time',
-    'preequilibrate': cond?, 'measurement_params': table?, 'measurement_params_file': str?,
+    'preequilibrate': cond?, 'measurement_params': table?, 'measurement_params_file': path?,
     'equil_t_end': T?}`` (``T`` the fixed
     equilibration duration, :func:`_equil_t_end`; a measured ``perturbations: none`` condition
     reads as ``'condition': None`` with its name in ``'unperturbed_condition'``, #906) -- the
@@ -1003,7 +1003,7 @@ def _read_experiments(conf, conf_path, models):
                             'type': exp_type,
                             'scan_time': scan_time, 'preequilibrate': preequilibrate,
                             'measurement_params': measurement_params,
-                            'measurement_params_file': mp_file,
+                            'measurement_params_file': conf_path.parent / mp_file if mp_file else None,
                             'equil_t_end': _equil_t_end(name, fields, preequilibrate)})
     return experiments
 

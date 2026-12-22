@@ -148,6 +148,15 @@ def test_the_independent_variable_is_not_an_observable(job):
     assert 'names time, which matches no scored data column' in message
 
 
+def test_a_line_for_an_sd_column_that_is_no_observable_is_refused_when_it_is_scored(job):
+    """Nothing reads Obs_A_SD under ``objective = sos``, so it could be an observable of the
+    model. Only the simulated outputs show that it is not, and the first score refuses it with
+    an error that ends the run."""
+    conf = job(E2 + DATA + ['objective = sos', 'noise_model Obs_A_SD = normal, sigma = fix_at 3'])
+    with pytest.raises(printing.DataMismatchError, match='noise_model line for Obs_A_SD'):
+        _score(conf)
+
+
 def test_a_line_that_names_a_data_column_sets_its_noise(job):
     """The same job as the refused one with the name right: the score depends on b, as scipy's
     Laplace density says."""
@@ -368,8 +377,7 @@ def test_a_file_for_a_column_the_experiment_does_not_measure_is_refused(job):
         job, E2 + WITH_FILE + ['noise_model = normal, sigma = formula noiseParameter1_Obs_A'],
         a__exp=ONE_COLUMN, mp__tsv=_sidecar(('Obs_A', 'noiseParameter1_Obs_A', SIGMAS),
                                             ('Obs_X', 'noiseParameter1_Obs_X', SIGMAS)))
-    assert ('Obs_X (did you mean Obs_A?) is not a scored data column of this experiment (those '
-            'are: Obs_A)') in message
+    assert 'Obs_X (did you mean Obs_A?) is not a scored data column (those are: Obs_A)' in message
 
 
 def test_an_observable_formula_that_names_a_missing_value_is_refused(job):
@@ -394,6 +402,18 @@ def test_a_shared_file_with_a_value_that_no_experiment_reads_is_refused(job):
     job(lines, mp__tsv=_sidecar(a), **files)
     message = _refusal(job, lines, mp__tsv=_sidecar(a, b), **files)
     assert "Experiment 'd'" in message and 'noiseParameter1_Obs_B for column Obs_B' in message
+
+
+def test_a_shared_file_may_be_named_by_two_paths(job, tmp_path):
+    pytest.importorskip('petab')
+    a, b = (('Obs_A', 'noiseParameter1_Obs_A', SIGMAS), ('Obs_B', 'noiseParameter1_Obs_B', SIGMAS))
+    job(E2 + ['noise_model Obs_A = normal, sigma = formula noiseParameter1_Obs_A',
+              'noise_model Obs_B = normal, sigma = formula noiseParameter1_Obs_B',
+              'objective = sos', 'experiment: d, data: a.exp, measurement_params: mp.tsv',
+              f'experiment: e2, data: ab.exp, measurement_params: {tmp_path / "mp.tsv"}'],
+        a__exp=ONE_COLUMN, mp__tsv=_sidecar(a, b),
+        ab__exp=_table(['time', 'Obs_A', 'Obs_B'], TIMES, OBS_A, OBS_B))
+    export_job(tmp_path / 'fit.conf', tmp_path / 'out')
 
 
 def test_the_advice_names_no_formula_where_the_objective_takes_none(job):

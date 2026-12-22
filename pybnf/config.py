@@ -3967,9 +3967,10 @@ class Configuration:
                             names |= source.row_placeholders()
                     read[column] = names
                 name = labels.get((base, data_key), data_key)
+                mp_file = self.config.get(('experiment', name), {}).get('measurement_params')
                 experiments.append({
                     'name': name,
-                    'file': self.config.get(('experiment', name), {}).get('measurement_params'),
+                    'file': self._absolute(mp_file) if mp_file else None,
                     'bound': getattr(data, 'measurement_params', None) or {},
                     'read': read,
                     'measured': measured_columns(data)})
@@ -4024,7 +4025,8 @@ class Configuration:
                     read = source.exp_column(column)
                     if read != column:
                         read_as_noise.add(read)
-        return scored_columns(data.cols, data.indvar, read_as_noise)
+        return scored_columns(data.cols, data.indvar, read_as_noise,
+                              with_own_line=getattr(self.obj, 'overrides', None) or ())
 
     def _noise_columns_of(self, data):
         """The columns of ``data`` that a noise model reads as a per-point scale, not as an

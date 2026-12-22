@@ -640,9 +640,10 @@ Required Keys
   **override for a single observable** (with an observable name), so different
   observables in one fit can use different noise models. The whole-fit line (or the
   legacy ``objfunc``) is the default for every observable not named by a per-observable
-  ``noise_model``. The observable name must be the name of a scored experimental data column
-  (one that does not hold noise values, as ``<observable>_SD`` does), including its letter
-  case, or the configuration is refused at load. So is a per-observable
+  ``noise_model``. The observable name must be the name of an experimental data column that the
+  fit scores, including its letter case, or the configuration is refused at load. (A line for
+  an ``<observable>_SD`` column that nothing reads as noise is refused when the fit starts
+  scoring, unless the model outputs an observable of that name.) So is a per-observable
   line in a fit whose objective has no noise model: ``score``, ``expression``, ``callable``,
   an analytical target, ``kl``, ``wasserstein``, and the legacy ``sos``, ``sod``,
   ``norm_sos`` and ``ave_norm_sos``. Each key names the distribution family and, for each of

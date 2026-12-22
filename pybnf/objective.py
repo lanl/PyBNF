@@ -2559,6 +2559,17 @@ class LikelihoodObjective(SummationObjective):
                 hint='Rename the observable, or read the noise of %s from a column with a different '
                      'suffix.' % noise_of[column])
         _refuse_unmatched_columns(exp_cols, compare_cols, available, exempt, indvar)
+        # What is left unscored is a noise column. One with a noise_model line of its own could
+        # have been an observable of the model named `<obs>_SD`, which only the simulated
+        # outputs can tell. It is not, so its line is never used (#818).
+        unused = sorted((set(self.overrides) & set(exp_cols)) - set(compare_cols))
+        if unused:
+            raise DataMismatchError(
+                'The noise_model line for %s is never used' % unused[0],
+                'A per-observable noise_model line names the data column %s, which the simulation '
+                'does not output. The column is not scored, so the line would never be used.'
+                % unused[0],
+                hint='Remove the noise_model line for %s.' % unused[0])
 
 
 @register_objfunc('chi_sq')
