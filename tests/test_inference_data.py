@@ -287,6 +287,7 @@ def _bayesian_stub(res_dir, output_flag, variables=None):
 def test_run_hook_emits_netcdf_when_enabled(two_chain_samples):
     """`output_inference_data = 1` makes the run-end hook write inference_data.nc."""
     pytest.importorskip('h5netcdf')
+    pytest.importorskip('h5py')     # h5netcdf's write needs it
     results, _ = two_chain_samples
     variables = [
         FreeParameter('a', 'uniform_var', 0, 10, value=3.0),
@@ -312,6 +313,7 @@ def test_netcdf_roundtrip(two_chain_samples, tmp_path):
     """The object writes to netCDF and reloads with posterior + sample_stats intact
     (the auto-emit path's on-disk artifact)."""
     pytest.importorskip('h5netcdf')
+    pytest.importorskip('h5py')     # h5netcdf's write needs it
     results, _ = two_chain_samples
     idata = from_pybnf(results, variables=_linear('a', 'k'))
     out = tmp_path / 'inference_data.nc'
@@ -430,6 +432,7 @@ def test_loglik_width_mismatch_omits_group(samples_with_loglik, caplog):
 def test_loglik_netcdf_roundtrip(samples_with_loglik, tmp_path):
     """The log_likelihood group survives the netCDF round-trip the auto-emit path uses."""
     pytest.importorskip('h5netcdf')
+    pytest.importorskip('h5py')     # h5netcdf's write needs it
     results, _, _ = samples_with_loglik
     idata = from_pybnf(results, variables=_linear('a', 'k'))
     out = tmp_path / 'idata.nc'
@@ -643,6 +646,7 @@ def test_am_run_hook_emits_netcdf(am_run):
     log parameter in sampling space; the reloaded object has posterior but no
     sample_stats."""
     pytest.importorskip('h5netcdf')
+    pytest.importorskip('h5py')     # h5netcdf's write needs it
     results, _, _ = am_run
     variables = [
         FreeParameter('a', 'uniform_var', 0, 10, value=3.0),

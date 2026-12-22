@@ -125,8 +125,11 @@ def test_output_inference_data_with_non_likelihood_records_no_sidecar(tmp_path):
     """The LOO/WAIC no-op gate, end to end through a real am run: output_inference_data=1
     with direct_pass (not a per-point likelihood) leaves _record_loglik False, so the run
     writes no log_likelihood.txt -- loo/waic are simply not offered where they would be
-    invalid (ADR-0056). The InferenceData (sans log_likelihood group) is still emitted."""
+    invalid (ADR-0056). The InferenceData (sans log_likelihood group) is still emitted, so
+    the test needs the arviz extra: without it the run now ends with an error (#1130)."""
     import os
+    for module in ('arviz', 'h5netcdf', 'h5py'):
+        pytest.importorskip(module)
     mean, var = [0.3, -0.7], [1.0, 1.0]
     tgt, exp = H.write_target(tmp_path, H.gaussian_spec(mean, var))
     kw = dict(burn_in=120, sample_every=2, rhat_threshold=0, output_hist_every=10 ** 9,
@@ -137,7 +140,11 @@ def test_output_inference_data_with_non_likelihood_records_no_sidecar(tmp_path):
     alg = SAMPLERS['am'](conf)
     assert alg._record_loglik is False  # direct_pass is not a per-point likelihood
     H.drive(alg)
-    assert not os.path.exists(os.path.join(conf.config['output_dir'], 'Results', 'log_likelihood.txt'))
+    from pybnf.pybnf import _write_inference_data
+    _write_inference_data(conf, alg)     # what main() does once the fit has draws (#1130)
+    results = os.path.join(conf.config['output_dir'], 'Results')
+    assert not os.path.exists(os.path.join(results, 'log_likelihood.txt'))
+    assert os.path.isfile(os.path.join(results, 'inference_data.nc'))
 
 
 def test_am_samples_a_flat_posterior_evenly_up_to_the_walls(tmp_path):

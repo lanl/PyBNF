@@ -1729,8 +1729,11 @@ def test_the_budget_is_not_carried_into_a_pickled_backup(tmp_path):
 
 _END_OF_FIT_PATH = ['_copy_best_fit_sims', '_rerun_best_fit_to_save_data', '_emit_best_fit_bngl',
                     '_compute_information_criteria', '_emit_information_criteria',
-                    '_emit_profiled_noise', '_emit_inference_data', '_finalize_backup_pickle',
-                    '_teardown_sim_dir']
+                    '_emit_profiled_noise', '_finalize_backup_pickle', '_teardown_sim_dir']
+# inference_data.nc is no longer written by run()'s tail but by the driver, once the fit is
+# recorded and has draws (#1130), so _emit_inference_data is patched to record a call that
+# must not happen.
+_NOT_IN_THE_TAIL = ['_emit_inference_data']
 
 
 def test_a_budgeted_stop_runs_the_whole_end_of_fit_path(tmp_path, monkeypatch):
@@ -1740,7 +1743,7 @@ def test_a_budgeted_stop_runs_the_whole_end_of_fit_path(tmp_path, monkeypatch):
     unscoreable. Nothing in that path is conditional on why the loop ended."""
     monkeypatch.setattr(algorithms.core, 'as_completed', _FakeAsCompleted)
     called = []
-    for name in _END_OF_FIT_PATH:
+    for name in _END_OF_FIT_PATH + _NOT_IN_THE_TAIL:
         monkeypatch.setattr(algorithms.Algorithm, name,
                             (lambda n: lambda self, *a, **k: called.append(n))(name))
     algo = _make_algorithm(tmp_path, [[_pset('iter0run0', 10.0), _pset('iter0run1', 20.0)]])

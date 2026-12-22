@@ -1917,9 +1917,10 @@ class Algorithm(ABC):
                 best_pset, replicates=self._information_criteria_replicates(), client=client))
             self._emit_profiled_noise()
             self._emit_profiled_linear()
-            self._emit_inference_data()
         self._finalize_backup_pickle()
         self._teardown_sim_dir()
+        # Results/inference_data.nc is not written here but by the driver, once the fit is
+        # recorded and known to have draws (pybnf.pybnf._write_inference_data, #1130).
 
         logger.info("Fitting complete")
 
@@ -3090,33 +3091,52 @@ class Algorithm(ABC):
     def _emit_inference_data(self):
         """Write Results/inference_data.nc when ``output_inference_data`` is set (ADR-0055).
 
-        Opt-in, and a no-op on a non-Bayesian fit (only the samplers write
-        ``samples.txt``, the bridge's source). Builds the InferenceData from the
-        saved samples via :func:`pybnf.inference_data.from_pybnf`, passing the live
-        ``self.variables`` so log parameters land in sampling space without a config
-        reload. The ``arviz`` extra is optional and imported lazily by the bridge; a
-        missing extra (or any build/write failure) is logged, never fatal -- the run
-        has already completed and written every other artifact.
+        Builds the InferenceData from the saved samples via
+        :func:`pybnf.inference_data.from_pybnf`, passing the live ``self.variables`` so log
+        parameters land in sampling space without a config reload.
+
+        Called by the driver (:func:`pybnf.pybnf._write_inference_data`), not by :meth:`run`:
+        after the fit is recorded in ``method_chain.json`` and found to have draws, and before
+        any refine, so that a run with no draw ends with that error (#921) and a failure here
+        is recorded as the reason the later phases did not run (#1130).
+
+        A run that sets the key but cannot write the file is refused when it starts
+        (:meth:`pybnf.config.Configuration.check_inference_data_output`): a job type that is
+        not a sampler, or an environment without arviz or the netCDF packages it needs. A
+        failure that still happens here raises a PybnfError naming its cause. The file is
+        written under a temporary name and moved into place only when complete, so a failed
+        write leaves no partial file that would read back as a smaller posterior.
+
+        The one silent return left is for a job type that is not a sampler, which reaches here
+        only in a run resumed with ``-r`` from before that refusal existed, or from a backup of
+        the refiner that follows a sampler, whose file was written before the refine began.
         """
         if not self.config.config.get('output_inference_data'):
             return
         from .samplers.base import BayesianAlgorithm
         if not isinstance(self, BayesianAlgorithm):
             return
+        out_path = str(Path(self.res_dir) / 'inference_data.nc')
+        partial = out_path + '.partial'
         try:
             from ..inference_data import from_pybnf
             idata = from_pybnf(self.res_dir, variables=self.variables)
-            out_path = str(Path(self.res_dir) / 'inference_data.nc')
-            idata.to_netcdf(out_path)
-            logger.info('Wrote ArviZ InferenceData %s' % out_path)
-        except ImportError:
-            logger.warning('output_inference_data is set but the optional arviz extra is not '
-                           'installed; skipping inference_data.nc. Install with: pip install pybnf[arviz]')
-            print1('Skipped inference_data.nc: the optional arviz extra is not installed '
-                   '(pip install pybnf[arviz]).')
-        except Exception:
-            logger.exception('Failed to write inference_data.nc')
-            print1('Could not write the ArviZ InferenceData artifact; see log.')
+            idata.to_netcdf(partial)
+            os.replace(partial, out_path)
+        except Exception as error:
+            logger.exception('Failed to write %s' % out_path)
+            if os.path.exists(partial):
+                os.remove(partial)
+            cause = '%s: %s' % (type(error).__name__, str(error).rstrip('. '))
+            raise PybnfError(
+                'Could not write %s: %s' % (out_path, cause),
+                "output_inference_data = 1 asked for %s, but writing it failed: %s. The "
+                "sampler's own results, its samples among them, are in %s; a refine or "
+                "bootstrap the run asked for has not run." % (out_path, cause, self.res_dir),
+                hint="Fix the cause above, then build the file from the samples with "
+                     "pybnf.inference_data.from_pybnf(%r).to_netcdf(%r)."
+                     % (self.res_dir, out_path)) from error
+        logger.info('Wrote ArviZ InferenceData %s' % out_path)
 
     def _best_fit_header(self, best_obj, best_name):
         """The comment block prefacing a best-fit BNGL, labelled by family (ADR-0048).

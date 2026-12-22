@@ -163,6 +163,8 @@ def run_fit(conf_text, output_dir):
         empty = alg.empty_result_error(resumed=False)
         if empty is not None:
             raise empty
+        # Results/inference_data.nc, when the conf asks for it, as pybnf.main writes it (#1130).
+        _pybnf._write_inference_data(conf, alg)
         _pybnf._refine_best_fit(conf, alg, cluster, debug=False)
         if conf.config['bootstrap'] > 0:
             conf.check_bootstrap_supported(resumed=False)

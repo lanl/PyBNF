@@ -267,7 +267,11 @@ def _load_resumed_algorithm(continue_file, cmdline_args):
     # add_iterations, because mh and pt restart their finished chains there, which records a
     # draw: a refusal after it came with samples.txt already changed (review 7). A backup made
     # during the refine holds the refiner, whose sampling is over, so it is not checked.
+    # A resumed run that asked for inference_data.nc is checked here too, so one that could not
+    # write it stops now rather than at its end (#1130). A refiner's sampling is over, and the
+    # sampler wrote the file when it finished, so it is not checked either.
     if not alg.refine:
+        config.check_inference_data_output(resumed=True)
         config.check_sampler_run_settings(
             resumed=True, max_iterations=alg.max_iterations + (cmdline_args.resume or 0))
     alg.add_iterations(cmdline_args.resume)
@@ -393,6 +397,35 @@ def _record_phase(alg, phase, method, status, reason=None, simulations=None,
     chain.record(phase, method, status, reason=reason, simulations=simulations,
                  best_objective=best_objective,
                  bootstrap_replicate=getattr(alg, 'bootstrap_number', None), extra=extra)
+
+
+def _write_inference_data(config, alg):
+    """Write Results/inference_data.nc for a sampler run that asked for it (#1130).
+
+    Called by every driver that runs a fit -- ``main()`` and the notebook helper
+    ``examples/notebooks/pybnf_notebook.py`` -- after the fit phase is recorded and the run is
+    known to have draws (:meth:`~pybnf.algorithms.Algorithm.empty_result_error`), and before
+    the refine. The file describes the sampler's posterior, which a refine does not change, and
+    writing it first means a run resumed during its refine already has it.
+
+    A failure ends the run. The refine and bootstrap the configuration asked for are recorded
+    in ``method_chain.json`` as not run, with the reason, and the error is raised; the caller
+    drops ``alg`` before it reaches ``_finalize``, whose ``cleanup()`` is for a run that did not
+    finish and would only add ``_end`` copies of what this one wrote.
+    """
+    try:
+        alg._emit_inference_data()
+    except PybnfError:
+        reason = 'writing Results/inference_data.nc failed'
+        if config.config['refine'] == 1:
+            _record_phase(alg, 'refine', config.config['refine_method'], method_chain.SKIPPED,
+                          reason=reason)
+        if config.config['bootstrap'] > 0:
+            _record_phase(alg, 'bootstrap', config.config['fit_type'], method_chain.SKIPPED,
+                          reason=reason,
+                          extra={'replicates_requested': config.config['bootstrap'],
+                                 'replicates_completed': 0})
+        raise
 
 
 def _phase_status(alg):
@@ -831,6 +864,11 @@ def main():
                                          'replicates_completed': 0})
                 alg = None
                 raise empty
+            try:
+                _write_inference_data(config, alg)
+            except PybnfError:
+                alg = None      # as above: the fit finished; no _end copies of its results
+                raise
         else:
             # Run model checking. No method chain: a check is one evaluation of the
             # parameters as given, not a chain of search phases, and ModelCheck holds no
