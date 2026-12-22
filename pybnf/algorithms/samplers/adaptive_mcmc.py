@@ -556,8 +556,8 @@ class Adaptive_MCMC(BayesianAlgorithm):
         whichever way it went: the current point goes into the adaptive history and score
         buffers, the diagnostic history and -- on a sampling iteration -- the samples file.
         Its trajectory is already in ``output_run_current``, put there when the point was
-        accepted, and the barrier writes it beside the point's parameter row (#859). It is its own method because an iteration can end
-        without a result to decide on: a proposal that leaves the box is rejected before
+        accepted, and the barrier writes it beside the point's parameter row (#859). It is its
+        own method because an iteration can end without a result to decide on: a proposal that leaves the box is rejected before
         it is simulated (:meth:`_reject_at_boundary`, #709), and that iteration is
         recorded exactly as any other rejection is, as the current point once more.
         """
