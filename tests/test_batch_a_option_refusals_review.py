@@ -127,6 +127,7 @@ class TestTimeErrorWithAPerRowFormula:
     }
     _EXPERIMENT = 'experiment: meas, data: x.exp, t_end: 4, n_steps: 400'
 
+    @pytest.mark.petab
     def test_per_row_factor_is_refused_or_applied(self, tmp_path, monkeypatch):
         """The job loaded, and scored the trajectory without its factor of 2.
 
@@ -145,6 +146,7 @@ class TestTimeErrorWithAPerRowFormula:
             return
         assert _score(config, {'Obs_A': _HALF_DECAY}, {'k': 0.5}) == pytest.approx(applied, rel=1e-6)
 
+    @pytest.mark.petab
     def test_control_per_row_factor_without_time_error(self, tmp_path, monkeypatch):
         config = _load(tmp_path, ['noise_model = gaussian, sigma = fix_at 2', self._FORMULA,
                                   f'{self._EXPERIMENT}, measurement_params: mp.tsv'],
@@ -153,6 +155,7 @@ class TestTimeErrorWithAPerRowFormula:
         assert _score(config, {'Obs_A': _HALF_DECAY}, {'k': 0.5}) == pytest.approx(
             expected, rel=1e-6)
 
+    @pytest.mark.petab
     def test_control_fitted_scale_in_a_formula_with_time_error(self, tmp_path, monkeypatch):
         """The way out that the new ``normalization = scale`` refusal offers does work."""
         config = _load(tmp_path, [_TIME_ERROR, 'observable: X, formula: c*Obs_A',
@@ -181,6 +184,7 @@ class TestObservableNamedLikeANoiseColumn:
 
     _OBSERVABLE = 'observable: Obs_SD, formula: 2*Obs_A'
 
+    @pytest.mark.petab
     def test_noise_model_for_an_observable_that_ends_in_sd(self, tmp_path, monkeypatch):
         """It was refused with "does not match any scored column ... (available columns: (none))"."""
         config = _load(tmp_path, ['objective = sos', self._OBSERVABLE,
@@ -191,6 +195,7 @@ class TestObservableNamedLikeANoiseColumn:
         expected = np.sum((100.0 * np.exp(-0.3 * _TIMES) - _DATA) ** 2) / (2 * 2.0 ** 2)
         assert _score(config, {'Obs_A': slow}, {'k': 0.3}) == pytest.approx(expected, rel=1e-6)
 
+    @pytest.mark.petab
     def test_measurement_params_for_an_observable_that_ends_in_sd(self, tmp_path, monkeypatch):
         """It was refused, because 'Obs_SD' was "not a scored observable column"."""
         table = 'column\ttime\tplaceholder\ttoken\n' + ''.join(
@@ -215,6 +220,7 @@ class TestObservableNamedLikeANoiseColumn:
                   monkeypatch, {'x.exp': exp})
 
 
+@pytest.mark.petab
 def test_control_an_unmeasured_series_needs_no_measurement_params(tmp_path, monkeypatch):
     """#958: experiment ``second`` has no reading of Obs_B, so its rows need no sigma token."""
     exp = '# time\tObs_A\tObs_B\n0\t100\t{}\n1\t60.65\t{}\n2\t36.79\t{}\n'

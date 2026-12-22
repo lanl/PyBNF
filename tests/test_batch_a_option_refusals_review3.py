@@ -124,6 +124,7 @@ class TestParameterThatARateRuleDrives:
         assert set(columns) == simulated
 
 
+@pytest.mark.petab
 def test_two_names_of_one_measurement_params_file(tmp_path, monkeypatch):
     """#958, not before the change: two experiments share a file, and one of them names it through
     a symbolic link. It was refused with "no experiment that names this file has data"."""

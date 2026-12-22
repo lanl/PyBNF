@@ -94,6 +94,7 @@ class TestSimulatedColumnNamedLikeTheNoiseOfAnother:
     _EXP = '# time\tObs_A\tObs_A_SD\n' + ''.join(
         f'{t:g}\t{y:g}\t{z:g}\n' for t, y, z in zip(_TIMES, _DATA, _SECOND))
 
+    @pytest.mark.petab
     @pytest.mark.parametrize('source', ['model', 'formula'])
     def test_its_noise_model_is_used(self, tmp_path, monkeypatch, source):
         """The first refusal of unmatched names refused this job with "'Obs_A_SD' ... does not
