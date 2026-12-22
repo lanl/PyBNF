@@ -8,11 +8,12 @@ its own, so this module does not import the ``core`` seam.
 """
 
 
-from ..base import Algorithm
+from ..base import Algorithm, _name_list
 from ...config_schema import PyBNFConfigModel
 from ...printing import print1, print2, PybnfError
 from ... import diagnostics
 
+import copy
 import json
 import logging
 import os
@@ -651,6 +652,43 @@ class BayesianAlgorithm(Algorithm):
         if self._loglik_ids is None:
             self._loglik_ids = ids
         self.current_pointwise_loglik[chain_index] = values
+
+    # What a chain holds about its current point, each a list indexed by chain. sample_pset
+    # writes the constraint record and the pointwise log-likelihoods beside the point's row of
+    # samples.txt, so when a chain takes another chain's point it must take all of this with
+    # it, or it writes another draw's records beside its own row (#857, #861).
+    _CURRENT_POINT = ('current_pset', 'ln_current_P', 'current_constraint_satisfied',
+                      'current_pointwise_loglik')
+
+    def _exchange_current_points(self, i, j):
+        """Swap chains i and j's current points, as a replica exchange does."""
+        for name in self._CURRENT_POINT:
+            values = getattr(self, name)
+            values[i], values[j] = values[j], values[i]
+
+    def _copy_current_point(self, source, target):
+        """Give chain ``target`` a copy of chain ``source``'s current point, as an outlier
+        reset does."""
+        for name in self._CURRENT_POINT:
+            values = getattr(self, name)
+            values[target] = copy.deepcopy(values[source])
+
+    def _appended_files(self):
+        """samples.txt and the files kept row by row beside it, and the diagnostics table: each
+        gets rows as the chains advance, and is cut back to the checkpoint on resume (#933)."""
+        results = Path(self.config.config['output_dir']) / 'Results'
+        files = [self.samples_file, getattr(self, 'constraint_samples_file', None),
+                 getattr(self, 'log_likelihood_file', None), str(results / 'diagnostics.txt')]
+        return super()._appended_files() + [str(f) for f in files if f]
+
+    def _checkpoint_note(self):
+        iterations = sorted(set(vars(self).get('iteration') or []))
+        if not iterations:
+            return ''
+        if len(iterations) == 1:
+            return '. At that checkpoint every chain was on iteration %d' % iterations[0]
+        return ('. At that checkpoint the chains were on iterations %s'
+                % _name_list(str(i) for i in iterations))
 
     def sample_pset(self, pset, ln_prob, chain_index=None):
         """

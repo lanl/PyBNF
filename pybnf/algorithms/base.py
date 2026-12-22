@@ -332,6 +332,22 @@ _ScoredReplicate = namedtuple('_ScoredReplicate',
                               ['log_likelihood', 'n', 'noise', 'linear', 'at_bound'])
 
 
+def _replicate_number(row):
+    """j, for a row of bootstrapped_parameter_sets.txt named bootstrap_run_j; infinity for a row
+    named otherwise, which no replicate's checkpoint can account for."""
+    name = row.split()[0] if row.split() else ''
+    prefix = 'bootstrap_run_'
+    if name.startswith(prefix) and name[len(prefix):].isdigit():
+        return int(name[len(prefix):])
+    return float('inf')
+
+
+def _name_list(names):
+    """'a', 'a and b', or 'a, b and c'."""
+    names = list(names)
+    return names[0] if len(names) == 1 else '%s and %s' % (', '.join(names[:-1]), names[-1])
+
+
 def _mean_by_name(maps):
     """``{name: mean}`` over every name any of ``maps`` carries, averaged over just the maps
     that carry it, in sorted name order. A name a run did not profile is absent from that
@@ -1532,6 +1548,10 @@ class Algorithm(ABC):
         # Save a backup of the PSets
         self.output_results(name='backup', no_move=True)
 
+        # How long each file the run appends to is at this checkpoint, so that a resume can cut
+        # off what the run writes after it, which the resumed run writes again (#933).
+        self._appended_file_sizes = self._appended_file_sizes_now()
+
         # Pickle the algorithm
         # Save to a temporary file first, so we can't get interrupted and left with no backup.
         picklepath = '{}/alg_backup.bp'.format(self.config.config['output_dir'])
@@ -1554,6 +1574,119 @@ class Algorithm(ABC):
         # parameter sets it belongs with.
         self._checkpoint_information_criteria()
 
+    def _appended_files(self):
+        """The files this algorithm appends a row to as it runs, as paths.
+
+        A resumed run starts again from its last checkpoint, so whatever was appended after it
+        is appended again (#933). These files are recorded at each checkpoint and cut back on
+        resume (:meth:`rewind_appended_files`). An optimizer writes its other outputs whole, so
+        here it is only a bootstrap replicate's bootstrapped_parameter_sets.txt, which gets a
+        row as each replicate is accepted. The samplers add their own."""
+        if self.bootstrap_number is None:
+            return []
+        return [str(Path(self.config.config['output_dir']) / 'Results' /
+                    'bootstrapped_parameter_sets.txt')]
+
+    def _appended_file_sizes_now(self):
+        return {path: os.path.getsize(path) for path in self._appended_files()
+                if os.path.isfile(path)}
+
+    def _may_hold_rows_after_checkpoint(self, path):
+        """For a backup saved before checkpoints recorded file lengths: whether ``path``, one of
+        :meth:`_appended_files`, may hold rows written after the checkpoint, which a resume
+        would write again. In general that is any row of results, as opposed to a header line,
+        which starts with ``#``. For bootstrapped_parameter_sets.txt the checkpoint's place is
+        known without a length: every backup of a replicate comes after the rows of the
+        replicates before it, so only a row of this replicate or a later one counts."""
+        with open(path) as f:
+            rows = [line for line in f if line.strip() and not line.startswith('#')]
+        if (self.bootstrap_number is not None
+                and Path(path).name == 'bootstrapped_parameter_sets.txt'):
+            return any(_replicate_number(row) >= self.bootstrap_number for row in rows)
+        return bool(rows)
+
+    def check_appended_files(self):
+        """Refuse a resume whose appended files cannot be cut back to its checkpoint, changing
+        nothing. Called when the backup is loaded; :meth:`rewind_appended_files` cuts them only
+        once the resumed run is about to start.
+
+        A file shorter than at the checkpoint, or gone, has been changed since, and resuming
+        would add to a record that no longer matches the run's state. A backup saved before
+        checkpoints recorded these lengths cannot be cut back, so it is refused if any of the
+        files may hold rows written after the checkpoint."""
+        files = self._appended_files()
+        recorded = vars(self).get('_appended_file_sizes')
+        if recorded is None:
+            written = [p for p in files
+                       if os.path.isfile(p) and self._may_hold_rows_after_checkpoint(p)]
+            if written:
+                names = [Path(p).name for p in written]
+                raise PybnfError(
+                    'Backup has no record of the length of %s at its checkpoint' % written[0],
+                    'This run was saved by an older PyBNF, which did not record the length of '
+                    '%s at its last checkpoint. A resumed run starts again from that checkpoint, '
+                    'so it would write a second time the rows written after it%s.'
+                    % (_name_list(names), self._checkpoint_note()),
+                    hint='Start the run again, or resume it with the PyBNF that saved it and '
+                         'then remove the duplicated rows from these files by hand.')
+            return
+        for path, size in sorted(recorded.items()):
+            if os.path.isfile(path) and os.path.getsize(path) >= size:
+                continue
+            where = ''
+            if not os.path.isabs(path):
+                where = (' The run recorded the path relative to the folder it was started in; '
+                         'PyBNF looks for it in %s.' % os.getcwd())
+            if not os.path.isfile(path):
+                raise PybnfError(
+                    '%s, written by this run up to the checkpoint being resumed, is missing'
+                    % path,
+                    '%s is missing. At the checkpoint this run resumes from, it held %d bytes, '
+                    'and a resumed run adds to it from there.%s' % (path, size, where),
+                    hint='Resume from the folder the run was started in, restore the file, or '
+                         'start the run again.')
+            raise PybnfError(
+                '%s is shorter than at the checkpoint being resumed' % path,
+                '%s is %d bytes now; at the checkpoint this run resumes from it held %d bytes. A '
+                'resumed run adds to it from that point, so the file would no longer match the '
+                'run.' % (path, os.path.getsize(path), size),
+                hint='Restore the file, or start the run again.')
+
+    def _checkpoint_note(self):
+        """For the refusal of an older backup: where the checkpoint is, to say which rows a
+        resumed run writes again. Empty here; the samplers give each chain's iteration."""
+        return ''
+
+    def rewind_appended_files(self):
+        """Cut every file the run appends to back to its length at the checkpoint being resumed.
+
+        A file that did not exist then was written after it, and is removed. The rows removed
+        are the ones the resumed run writes again, from the checkpoint on: without this, those
+        iterations were in the samples twice, and in the histograms and credible intervals
+        made from them, and a bootstrap replicate was in bootstrapped_parameter_sets.txt twice
+        (#933). Refuses first, changing nothing, what :meth:`check_appended_files` refuses."""
+        self.check_appended_files()
+        recorded = vars(self).get('_appended_file_sizes')
+        if recorded is None:
+            return
+        cut = []
+        for path in self._appended_files():
+            if not os.path.isfile(path):
+                continue
+            size = recorded.get(path)
+            if size is None:
+                os.remove(path)
+                cut.append(path)
+            elif os.path.getsize(path) > size:
+                with open(path, 'r+b') as f:
+                    f.truncate(size)
+                cut.append(path)
+        if cut:
+            logger.info('Cut back to the checkpoint being resumed: %s' % ', '.join(cut))
+            print1('Removed what the run wrote after its last checkpoint from %s; the resumed '
+                   'run continues from that checkpoint and writes it again.'
+                   % _name_list(sorted({Path(p).name for p in cut})))
+
     def get_backup_every(self):
         """
         Returns a number telling after how many individual simulation returns should we back up the algorithm.
@@ -1573,8 +1706,7 @@ class Algorithm(ABC):
         """Called once on an algorithm reloaded from a backup by ``-r``, before it runs again.
 
         A no-op here. An algorithm whose backups from an earlier PyBNF hold less than its own
-        do overrides it to fill the gap and to say what the resumed run will do differently
-        (``Adaptive_MCMC.prepare_resume``, #990)."""
+        do overrides it to fill the gap (``Adaptive_MCMC.prepare_resume``, #990)."""
 
     def _fold_group_result(self, res):
         """Accumulate one completed sub-result into its JobGroup (smoothing /

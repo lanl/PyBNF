@@ -241,11 +241,13 @@ def _resolve_continue_file(config, cmdline_args):
     return continue_file
 
 
-def _load_resumed_algorithm(continue_file, cmdline_args):
+def _load_resumed_algorithm(continue_file, cmdline_args, continue_now=True):
     """Reload a pickled algorithm (and its pending jobs) to resume a run.
 
     Returns ``(alg, pending, config)``; ``config`` is taken from the reloaded
-    algorithm.
+    algorithm. Refuses a resume that cannot give the run asked for. With
+    ``continue_now``, also makes the changes of :func:`_continue_resumed_algorithm`;
+    ``main`` passes False and makes them just before the run starts.
     """
     logger = logging.getLogger(__name__)
     logger.info('Reloading algorithm')
@@ -274,12 +276,32 @@ def _load_resumed_algorithm(continue_file, cmdline_args):
         config.check_inference_data_output(resumed=True)
         config.check_sampler_run_settings(
             resumed=True, max_iterations=alg.max_iterations + (cmdline_args.resume or 0))
-    alg.add_iterations(cmdline_args.resume)
-    alg.prepare_resume()
+    # What the run appended after its checkpoint is cut off only when the run starts
+    # (_continue_resumed_algorithm); what makes that impossible is refused now, before
+    # anything is touched (#933).
+    alg.check_appended_files()
     if isinstance(alg, algs.SimplexAlgorithm):
         # The continuing alg is already on the Simplex stage, so don't restart simplex after completion
         alg.config.config['refine'] = 0
+    if continue_now:
+        _continue_resumed_algorithm(alg, cmdline_args)
     return alg, pending, config
+
+
+def _continue_resumed_algorithm(alg, cmdline_args):
+    """The steps of a resume that change the run's files, made once nothing is left that can
+    stop it before it runs.
+
+    The run continues from its last checkpoint, so what it appended after that is cut off first,
+    or it would be written twice (#933). Then ``add_iterations``, which for mh and pt restarts a
+    finished chain and records a draw, so it comes after the cut. ``main`` calls this just
+    before the run starts, after the cluster: a resume stopped before then, by Ctrl-C or a
+    cluster that fails to start, leaves a finished run's files whole. Each algorithm names the
+    files it appends to, so a refiner's backup cuts back none of the sampler's.
+    """
+    alg.rewind_appended_files()
+    alg.add_iterations(cmdline_args.resume)
+    alg.prepare_resume()
 
 
 def _prepare_run_directories(config, cmdline_args):
@@ -775,7 +797,8 @@ def main():
             # Restart the loaded algorithm
             # _load_resumed_algorithm refuses a resume that cannot give the run asked for. alg
             # is bound only once it returns, so a refused resume runs no cleanup into the run.
-            resumed, pending, config = _load_resumed_algorithm(continue_file, cmdline_args)
+            resumed, pending, config = _load_resumed_algorithm(continue_file, cmdline_args,
+                                                               continue_now=False)
             alg = resumed
             # Made only once the resume is accepted, so a refused one leaves the run as it was.
             os.makedirs(alg.sim_dir, exist_ok=True)
@@ -835,6 +858,9 @@ def main():
                 logger.info('job_type %s runs in this process and hands no work to workers, so '
                             'no dask cluster is started' % config.config['fit_type'])
                 client = None
+            if continue_file:
+                # Only now, with nothing left that can stop the resume first (#933).
+                _continue_resumed_algorithm(alg, cmdline_args)
             # Run the algorithm!
             logger.debug('Algorithm initialization')
             alg.run(client, resume=pending, debug=debug)

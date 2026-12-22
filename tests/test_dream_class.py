@@ -264,6 +264,14 @@ class TestOutlierDetectionGrubbs:
 # --------------------------------------------------------------------------- #
 # detect_and_reset_outliers: reset a flagged chain to a healthy one
 # --------------------------------------------------------------------------- #
+def _give_each_chain_its_records(da):
+    """What DreamAlgorithm.__init__ sets beside each chain's current point (#857, #861), with
+    values that name their chain, so a test can tell whose records a chain holds."""
+    for name in ('current_constraint_satisfied', 'current_pointwise_loglik',
+                 'current_output_vec', 'current_output_obs', 'current_output_var'):
+        setattr(da, name, [[name, chain] for chain in range(da.num_parallel)])
+
+
 class TestResetOutliers:
 
     def test_outlier_chain_reset_to_good_chain(self):
@@ -284,6 +292,7 @@ class TestResetOutliers:
         da.current_pset = [_normal_pset((0., 0., 0.))] \
             + [_normal_pset((1., 1., 1.)) for _ in range(5)]
         da.ln_current_P = [-1000.0] + healthy_means
+        _give_each_chain_its_records(da)
 
         da.rng = np.random.default_rng(0)
         da.detect_and_reset_outliers()
@@ -294,6 +303,15 @@ class TestResetOutliers:
         assert da.current_pset[0]['v1__FREE'] == 1.0
         # The healthy chains are untouched.
         assert da.ln_current_P[1:] == healthy_means
+        # Chain 0 now holds the donor's records of that point, as copies, and not its own
+        # records of the point it gave up (#861).
+        donor = 1 + healthy_means.index(da.ln_current_P[0])
+        for name in ('current_constraint_satisfied', 'current_pointwise_loglik',
+                     'current_output_vec', 'current_output_obs', 'current_output_var'):
+            records = getattr(da, name)
+            assert records[0] == [name, donor], name
+            assert records[0] is not records[donor], name
+            assert records[1:] == [[name, chain] for chain in range(1, 6)], name
 
     def test_reset_records_where_the_chain_s_own_history_resumes(self):
         """The reset copies the donor's window into chain 0, which keeps the archive
@@ -312,6 +330,7 @@ class TestResetOutliers:
         da.current_pset = [_normal_pset((0., 0., 0.))] \
             + [_normal_pset((1., 1., 1.)) for _ in range(5)]
         da.ln_current_P = [-1000.0] + healthy_means
+        _give_each_chain_its_records(da)
         da.rng = np.random.default_rng(0)
 
         da.detect_and_reset_outliers()
