@@ -2,12 +2,18 @@
 
 Written against 73bee7ef, where the two cases with a ``time_error`` failed, as they do on the code
 before the change (204093a8), and the others passed. The defect they show is fixed.
+The last test came with the review of that fix.
 """
+
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from pybnf.algorithms import core
+from pybnf.algorithms.base import Algorithm
 from pybnf.data import Data
+from pybnf.objective import ObjectiveCalculator
 from pybnf.printing import PybnfError
 from pybnf.pset import PSet
 
@@ -102,3 +108,34 @@ def test_what_only_an_event_assigns_is_not_an_output(tmp_path, kind, element):
         PSet([config.variables[0].set_value(0.5)])).execute(str(tmp_path), 'run', 60)
     assert set(out['meas'].cols) == {'time', 'A'}
     assert config.config['normalization']['meas'] == [('init', ['A'])]
+
+
+@pytest.mark.parametrize('sigma_t', ['0', '0.05'])
+@pytest.mark.parametrize('scored_by', ['worker', 'scheduler'])
+def test_init_without_an_initial_value_ends_the_run(tmp_path, monkeypatch, scored_by, sigma_t):
+    """Both places that normalize and score a simulation record most errors as one failed parameter
+    set. This one has to pass through, or every parameter set fails and the run ends normally with
+    an infinite objective. The scheduler scores gradient, smoothing and model-parallel fits."""
+    time_error = f'time_error = truncated_normal, sigma_t = fix_at {sigma_t}'
+    config = _load(tmp_path, [
+        f'noise_model = gaussian, sigma = fix_at 1, {time_error}', 'normalization = init',
+        'experiment: meas, data: x.exp, t_end: 6, n_steps: 600'],
+        monkeypatch, {'x.exp': '# time\trate\n1\t1\n2\t0.8\n', 'decay.bngl': _MEAN_RATE})
+    at = np.linspace(0, 6, 601)
+    sim = Data()
+    sim.cols, sim.headers, sim.indvar = {'time': 0, 'rate': 1}, {0: 'time', 1: 'rate'}, 'time'
+    sim.data = np.column_stack([at, np.append(np.nan, np.exp(-at[1:]))])
+    simdata, settings = {'decay': {'meas': sim}}, config.config['normalization']
+    if scored_by == 'worker':
+        calculator = ObjectiveCalculator(config.obj, config.exp_data, config.constraints)
+        job = core.Job([], PSet([]), 'sim_1', str(tmp_path), None,
+                       core._ResolvedFuture(calculator), settings, {})
+        monkeypatch.setattr(job, '_run_models', lambda: simdata)
+        score = job.run_simulation
+    else:
+        fit = SimpleNamespace(config=config, objective=config.obj, exp_data=config.exp_data)
+
+        def score():
+            return Algorithm.score_result(fit, core.Result(PSet([]), simdata, 'sim_1'))
+    with pytest.raises(PybnfError, match="'rate' has no value at the start"):
+        score()
