@@ -13,6 +13,7 @@ from ...config_schema import PyBNFConfigModel
 from ...printing import print1, print2, PybnfError
 from ... import diagnostics
 
+import copy
 import json
 import logging
 import os
@@ -649,6 +650,26 @@ class BayesianAlgorithm(Algorithm):
         if self._loglik_ids is None:
             self._loglik_ids = ids
         self.current_pointwise_loglik[chain_index] = values
+
+    # What a chain holds about its current point, each a list indexed by chain. sample_pset
+    # writes the constraint record and the pointwise log-likelihoods beside the point's row of
+    # samples.txt, so when a chain takes another chain's point it must take all of this with
+    # it, or it writes another draw's records beside its own row (#857, #861).
+    _CURRENT_POINT = ('current_pset', 'ln_current_P', 'current_constraint_satisfied',
+                      'current_pointwise_loglik')
+
+    def _exchange_current_points(self, i, j):
+        """Swap chains i and j's current points, as a replica exchange does."""
+        for name in self._CURRENT_POINT:
+            values = getattr(self, name)
+            values[i], values[j] = values[j], values[i]
+
+    def _copy_current_point(self, source, target):
+        """Give chain ``target`` a copy of chain ``source``'s current point, as an outlier
+        reset does."""
+        for name in self._CURRENT_POINT:
+            values = getattr(self, name)
+            values[target] = copy.deepcopy(values[source])
 
     def sample_pset(self, pset, ln_prob, chain_index=None):
         """

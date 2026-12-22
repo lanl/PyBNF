@@ -110,6 +110,11 @@ class DreamAlgorithm(BayesianAlgorithm):
     more efficient sampling of parameter space
     """
 
+    # The Kalman proposal's caches describe a chain's current point too, so an outlier reset
+    # copies them with it (#861).
+    _CURRENT_POINT = BayesianAlgorithm._CURRENT_POINT + (
+        'current_output_vec', 'current_output_obs', 'current_output_var')
+
     def __init__(self, config):
         super().__init__(config)
         self.ncr = [(1+x)/self.config.config['crossover_number'] for x in range(self.config.config['crossover_number'])]
@@ -453,8 +458,7 @@ class DreamAlgorithm(BayesianAlgorithm):
             donor_idx = self.rng.choice(good_indices)
             logger.warning('Outlier chain %d reset to chain %d at iteration %d (method=%s)'
                            % (out_idx, donor_idx, self.iteration[out_idx], self.outlier_method))
-            self.current_pset[out_idx] = copy.deepcopy(self.current_pset[donor_idx])
-            self.ln_current_P[out_idx] = self.ln_current_P[donor_idx]
+            self._copy_current_point(donor_idx, out_idx)
             self.ln_posterior_history[out_idx][start:min_len] = self.ln_posterior_history[donor_idx][start:min_len]
             self.chain_history[out_idx][start:min_len] = self.chain_history[donor_idx][start:min_len]
             # The copy keeps the archive _update_preconditioner pools well formed, but

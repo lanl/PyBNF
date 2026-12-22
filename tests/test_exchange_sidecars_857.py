@@ -1,5 +1,5 @@
 """After a replica exchange, a pt chain writes the constraint record and pointwise
-log-likelihoods of the point it now holds (#1133).
+log-likelihoods of the point it now holds (#857).
 
 sample_pset writes a row of samples.txt from a chain's current point, and the matching rows of
 constraint_samples.txt and log_likelihood.txt from what the chain recorded when it accepted that
