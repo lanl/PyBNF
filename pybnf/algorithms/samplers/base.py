@@ -691,9 +691,10 @@ class BayesianAlgorithm(Algorithm):
     def sample_pset(self, pset, ln_prob, chain_index=None):
         """
         Adds this pset to the set of sampled psets for the final distribution.
+
         :param pset:
         :type pset: PSet
-        :param ln_prob - The probability of this PSet to record in the samples file.
+        :param ln_prob: The probability of this PSet to record in the samples file.
         :type ln_prob: float
         :param chain_index: Index of the chain recording the sample, which names its row
             (:meth:`_sample_name`) and looks up its cached constraint results.
