@@ -128,7 +128,7 @@ def test_a_noise_model_line_that_names_no_data_column_is_refused(job, name):
     message = _refusal(job, E2 + DATA + ['objective = chi_sq', 'uniform_var = b 0.1 10',
                                          f'noise_model {name} = laplace, scale = fit b'])
     assert f'names {name} (did you mean Obs_A?)' in message
-    assert 'The data columns are: Obs_A, Obs_B.' in message
+    assert 'The scored data columns are: Obs_A, Obs_B.' in message
 
 
 def test_a_cumulative_line_that_names_no_data_column_is_refused(job):
@@ -145,7 +145,7 @@ def test_the_check_applies_to_edition_1_too(job):
 def test_the_independent_variable_is_not_an_observable(job):
     message = _refusal(job, E2 + DATA + ['objective = chi_sq',
                                          'noise_model time = normal, sigma = fix_at 1'])
-    assert 'names time, which matches no experimental data column' in message
+    assert 'names time, which matches no scored data column' in message
 
 
 def test_a_line_that_names_a_data_column_sets_its_noise(job):
@@ -171,12 +171,12 @@ def test_a_renamed_column_is_matched_by_its_new_name(job):
                   'observable: Obs_A, column: measured']
     job(lines + ['noise_model Obs_A = normal, sigma = fix_at 1'], r__exp=data)
     message = _refusal(job, lines + ['noise_model measured = normal, sigma = fix_at 1'], r__exp=data)
-    assert 'names measured' in message and 'The data columns are: Obs_A.' in message
+    assert 'names measured' in message and 'The scored data columns are: Obs_A.' in message
 
 
 def test_a_job_with_no_data_says_so():
     with pytest.raises(printing.PybnfError) as info:
-        refuse_unmatched_noise_names({'Obs_A': ['noise_model']}, set(), set())
+        refuse_unmatched_noise_names({'Obs_A': ['noise_model']}, set())
     assert 'This job has no experimental data columns.' in info.value.message
 
 
@@ -299,8 +299,10 @@ def test_bootstrap_is_refused_with_an_objective_that_computes_its_own_score(job,
 def test_bootstrap_is_refused_with_constraints_and_no_data(job):
     lines = E2 + ['objective = chi_sq', 'experiment: d, data: d.con, t_end: 3, n_steps: 3']
     job(lines, d__con='Obs_A < 50 at time=2 weight 1\n')
-    message = _refusal(job, lines + ['bootstrap = 3'], d__con='Obs_A < 50 at time=2 weight 1\n')
-    assert 'no experimental data points, only constraints' in message
+    with pytest.raises(printing.PybnfError) as info:
+        job(lines + ['bootstrap = 3'], d__con='Obs_A < 50 at time=2 weight 1\n')
+    assert 'no experimental data points, only constraints' in info.value.message
+    assert info.value.log_message.endswith('in a job with no experimental data')
 
 
 def test_bootstrap_still_loads_with_a_per_point_objective(job):
@@ -366,7 +368,8 @@ def test_a_file_for_a_column_the_experiment_does_not_measure_is_refused(job):
         job, E2 + WITH_FILE + ['noise_model = normal, sigma = formula noiseParameter1_Obs_A'],
         a__exp=ONE_COLUMN, mp__tsv=_sidecar(('Obs_A', 'noiseParameter1_Obs_A', SIGMAS),
                                             ('Obs_X', 'noiseParameter1_Obs_X', SIGMAS)))
-    assert 'Obs_X is not a scored data column of this experiment (those are: Obs_A)' in message
+    assert ('Obs_X (did you mean Obs_A?) is not a scored data column of this experiment (those '
+            'are: Obs_A)') in message
 
 
 def test_an_observable_formula_that_names_a_missing_value_is_refused(job):
@@ -375,6 +378,28 @@ def test_an_observable_formula_that_names_a_missing_value_is_refused(job):
                                   'observable: y, formula: observableParameter1_y * Obs_A'],
                        y__exp=_table(['time', 'y'], TIMES, OBS_A))
     assert 'no measurement_params file gives: observableParameter1_y for column y' in message
+
+
+def test_a_shared_file_with_a_value_that_no_experiment_reads_is_refused(job):
+    """Sharing excuses a value only if another experiment that names the file reads it. Here e2
+    reads the values of Obs_B from another file, so those in mp.tsv are read by nobody."""
+    pytest.importorskip('petab')
+    both = _table(['time', 'Obs_A', 'Obs_B'], TIMES, OBS_A, OBS_B)
+    a, b = (('Obs_A', 'noiseParameter1_Obs_A', SIGMAS), ('Obs_B', 'noiseParameter1_Obs_B', SIGMAS))
+    lines = E2 + ['noise_model Obs_A = normal, sigma = formula noiseParameter1_Obs_A',
+                  'noise_model Obs_B = normal, sigma = formula noiseParameter1_Obs_B',
+                  'objective = sos', 'experiment: d, data: a.exp, measurement_params: mp.tsv',
+                  'experiment: e2, data: ab.exp, measurement_params: mp2.tsv']
+    files = {'a__exp': ONE_COLUMN, 'ab__exp': both, 'mp2__tsv': _sidecar(a, b)}
+    job(lines, mp__tsv=_sidecar(a), **files)
+    message = _refusal(job, lines, mp__tsv=_sidecar(a, b), **files)
+    assert "Experiment 'd'" in message and 'noiseParameter1_Obs_B for column Obs_B' in message
+
+
+def test_the_advice_names_no_formula_where_the_objective_takes_none(job):
+    message = _refusal(job, E2 + WITH_FILE + ['profile_objective = kl'], a__exp=ONE_COLUMN,
+                       mp__tsv=_sidecar(('Obs_A', 'noiseParameter1_Obs_A', SIGMAS)))
+    assert 'Remove from the file' in message and 'sigma = formula' not in message
 
 
 def test_a_file_on_an_experiment_with_no_exp_data_is_refused(job):
@@ -410,6 +435,27 @@ def test_export_refuses_what_the_fit_refuses(job, tmp_path):
     _refusal(job, E2 + DATA + ['objective = sos', 'noise_model ObsA = normal, sigma = fix_at 1'])
     with pytest.raises(printing.PybnfError, match='names ObsA'):
         export_job(tmp_path / 'fit.conf', tmp_path / 'out2')
+
+
+def test_export_accepts_a_file_that_two_experiments_share(job, tmp_path):
+    """As the fit does. e1 measures one of the file's two columns, and e2 both of them."""
+    pytest.importorskip('petab')
+    job(E2 + ['noise_model = normal, sigma = fix_at 1',
+              'noise_model Obs_A = normal, sigma = formula noiseParameter1_Obs_A',
+              'noise_model Obs_B = normal, sigma = formula noiseParameter1_Obs_B',
+              'experiment: e1, data: a.exp, measurement_params: mp.tsv',
+              'experiment: e2, data: ab.exp, measurement_params: mp.tsv'],
+        a__exp=ONE_COLUMN, ab__exp=_table(['time', 'Obs_A', 'Obs_B'], TIMES, OBS_A, OBS_B),
+        mp__tsv=_sidecar(('Obs_A', 'noiseParameter1_Obs_A', SIGMAS),
+                         ('Obs_B', 'noiseParameter1_Obs_B', [7, 7, 7, 7])))
+    export_job(tmp_path / 'fit.conf', tmp_path / 'out')
+    rows = [line.split('\t') for line in
+            (tmp_path / 'out' / 'measurements.tsv').read_text().splitlines()]
+    noise = rows[0].index('noiseParameters')
+    written = {}
+    for row in rows[1:]:
+        written.setdefault(row[0], []).append(float(row[noise]))
+    assert written == {'obs_Obs_A': SIGMAS + SIGMAS, 'obs_Obs_B': [7, 7, 7, 7]}
 
 
 def test_export_refuses_the_per_row_values_of_a_dose_response(job, tmp_path):

@@ -99,8 +99,8 @@ from .. import edition
 from .._bngl_parameters import read_bngl_file, split_lines
 from ..data import Data, observed_mean
 from ..noise.load_checks import (
-    refuse_measurement_params_mismatch, refuse_unmatched_noise_names, row_placeholders,
-    scored_columns)
+    measured_columns, refuse_measurement_params_mismatch, refuse_unmatched_noise_names,
+    row_placeholders, scored_columns)
 from ..objective import _NOISE_FAMILIES, _OBJECTIVE_DESUGAR
 from ..parameter_record import free_parameter_from_record
 from ..parse import ploop
@@ -912,7 +912,8 @@ def _read_experiments(conf, conf_path, models):
     mp?, 'equil_t_end': T?}``. ``models`` is the ordered list of the job's model files. Returns a
     list (declaration order) of dicts ``{'name', 'condition', 'unperturbed_condition',
     'model': model_file, 'datas': [Data, ...], 'data_files': [str, ...], 'type', 'scan_time',
-    'preequilibrate': cond?, 'measurement_params': table?, 'equil_t_end': T?}`` (``T`` the fixed
+    'preequilibrate': cond?, 'measurement_params': table?, 'measurement_params_file': str?,
+    'equil_t_end': T?}`` (``T`` the fixed
     equilibration duration, :func:`_equil_t_end`; a measured ``perturbations: none`` condition
     reads as ``'condition': None`` with its name in ``'unperturbed_condition'``, #906) -- the
     ``data:`` files (``data_files``, as written in the conf, for
@@ -1002,6 +1003,7 @@ def _read_experiments(conf, conf_path, models):
                             'type': exp_type,
                             'scan_time': scan_time, 'preequilibrate': preequilibrate,
                             'measurement_params': measurement_params,
+                            'measurement_params_file': mp_file,
                             'equil_t_end': _equil_t_end(name, fields, preequilibrate)})
     return experiments
 
@@ -1140,17 +1142,21 @@ def _refuse_unread_noise_settings(experiments, noise, per_obs_noise, measurement
         return scored_columns(data.cols, data.indvar, reads_from)
 
     datas = [data for exp in experiments for data in exp['datas']]
-    refuse_unmatched_noise_names(
-        {column: ['noise_model'] for column in per_obs_noise},
-        {column for data in datas for column in data.cols if column != data.indvar},
-        {column for data in datas for column in _scored(data)})
+    refuse_unmatched_noise_names({column: ['noise_model'] for column in per_obs_noise},
+                                 {column for data in datas for column in _scored(data)})
+    checked = []
     for exp in experiments:
         read = {}
         for column in sorted({column for data in exp['datas'] for column in _scored(data)}):
             _dist, verb, arg = per_obs_noise.get(column, noise)
             read[column] = ((row_placeholders(arg) if verb == 'formula' else set())
                             | row_placeholders(measurement_models.get(column, '')))
-        refuse_measurement_params_mismatch(exp['name'], exp['measurement_params'] or {}, read)
+        checked.append({
+            'name': exp['name'], 'file': exp['measurement_params_file'],
+            'bound': exp['measurement_params'] or {}, 'read': read,
+            'measured': set().union(*(measured_columns(data) for data in exp['datas']))})
+    refuse_measurement_params_mismatch(checked)
+    for exp in experiments:
         if exp['measurement_params'] and exp['type'] == 'parameter_scan':
             raise NotImplementedError(
                 f"Experiment '{exp['name']}' is a dose-response with a measurement_params file. "

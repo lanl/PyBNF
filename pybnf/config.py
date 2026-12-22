@@ -29,8 +29,8 @@ from .bngsim_antimony_model import (
 )
 from .printing import verbosity, print1, PybnfError
 from .noise.load_checks import (
-    refuse_measurement_params_mismatch, refuse_unmatched_noise_names, row_placeholders,
-    scored_columns)
+    measured_columns, refuse_measurement_params_mismatch, refuse_unmatched_noise_names,
+    row_placeholders, scored_columns)
 from .output_keys import (
     output_pairs, refuse_ambiguous_output_keys, refuse_duplicate_action_suffixes,
     simulation_conditions)
@@ -3792,7 +3792,7 @@ class Configuration:
         for key in ('profile_objective', 'objective', 'objfunc'):
             if config.get(key) is not None:
                 return f'{key} = {config[key]}'
-        return 'noise_model'
+        return 'this objective'
 
     @staticmethod
     def _refuse_with_time_error(obj, setting, hint):
@@ -3936,24 +3936,22 @@ class Configuration:
 
     def _refuse_unmatched_noise_names(self):
         """Refuse a per-observable ``noise_model`` line, with or without ``cumulative``, whose
-        name is no data column (#818)."""
+        name is no scored data column (#818)."""
         settings = {}
         for key in self.config:
             if isinstance(key, tuple) and key[0] in ('noise_model', 'cumulative') and key[1] is not None:
                 settings.setdefault(key[1], []).append(key[0])
         if not settings:
             return
-        columns, observables = set(), set()
-        for data in self._all_exp_data():
-            columns |= set(data.cols) - {data.indvar}
-            observables |= self._scored_columns(data)
-        refuse_unmatched_noise_names(settings, columns, observables)
+        refuse_unmatched_noise_names(settings, {
+            column for data in self._all_exp_data() for column in self._scored_columns(data)})
 
     def _refuse_measurement_params_mismatch(self):
-        """Refuse an experiment whose ``measurement_params`` file gives a value that no formula
-        of that column reads, or lacks one that a formula reads (#958)."""
+        """Refuse a job whose ``measurement_params`` files give a value that no formula of that
+        column reads, or lack one that a formula reads (#958)."""
         labels = {key: name for name, key in getattr(self, '_experiment_data_keys', {}).items()}
         spec_for = getattr(self.obj, '_spec_for', None)
+        experiments = []
         for base, by_key in self.exp_data.items():
             for data_key, data in by_key.items():
                 read = {}
@@ -3964,9 +3962,14 @@ class Configuration:
                         for source in spec_for(column)[1].values():
                             names |= source.row_placeholders()
                     read[column] = names
-                refuse_measurement_params_mismatch(
-                    labels.get((base, data_key), data_key),
-                    getattr(data, 'measurement_params', None) or {}, read)
+                name = labels.get((base, data_key), data_key)
+                experiments.append({
+                    'name': name,
+                    'file': self.config.get(('experiment', name), {}).get('measurement_params'),
+                    'bound': getattr(data, 'measurement_params', None) or {},
+                    'read': read,
+                    'measured': measured_columns(data)})
+        refuse_measurement_params_mismatch(experiments, formulas_apply=spec_for is not None)
 
     def _refuse_bootstrap_that_resamples_nothing(self):
         """Refuse ``bootstrap`` where every replicate would refit the same data (#822, #1015).
@@ -3981,20 +3984,22 @@ class Configuration:
         """
         if not (self.config.get('bootstrap') or 0) > 0 or self._bayesian_sampler() is not None:
             return
-        setting = self._objective_setting(self.config)
         if not self.obj.reads_point_weights:
+            setting = self._objective_setting(self.config)
+            cause = f"with {setting}"
             reason = (f"'{setting}' does not read those weights, so every replicate would refit "
                       f"the same data.")
             hint = ("Remove the 'bootstrap' line, or use an objective that scores each data point "
                     "separately, such as chi_sq.")
         elif not any(data.data.shape[0] for data in self._all_exp_data()):
+            cause = "in a job with no experimental data"
             reason = ("This job has no experimental data points, only constraints, which are not "
                       "resampled, so every replicate would repeat the same fit.")
             hint = "Remove the 'bootstrap' line."
         else:
             return
         raise PybnfError(
-            f"bootstrap has nothing to resample with {setting}",
+            f"bootstrap has nothing to resample {cause}",
             f"This job sets 'bootstrap = {self.config['bootstrap']}'. A bootstrap replicate "
             f"resamples the data by giving each data point a weight. {reason} The spread of the "
             f"replicates would then say nothing about the uncertainty of the parameters.",

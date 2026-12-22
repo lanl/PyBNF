@@ -199,7 +199,7 @@ def test_a_constraint_bound_on_the_model_line_is_refused(tmp_path):
     ({'noise_model cases': 'noise_model cases = normal, sigma = fit r, cumulative'}, [],
      'the Gaussian noise model on cases'),
     ({}, ['noise_model Inf = neg_bin, dispersion = fit r, location = mean'],
-     'names Inf, which matches no experimental data column'),
+     'names Inf, which matches no scored data column'),
 ], ids=['no_cumulative', 'median', 'gaussian', 'other_observable'])
 def test_an_observation_model_the_filter_cannot_forecast_from_is_refused(tmp_path, replace, extra,
                                                                          phrase):

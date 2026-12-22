@@ -157,8 +157,10 @@ Required Keys
       format without ``replicate`` remains valid and shares each time binding across all
       replicate files. A value is used only where the noise or observable formula of its
       column names the placeholder (``sigma = formula noiseParameter1_<column>``), so the file
-      and the formulas must agree. The configuration is refused at load if the file gives a
-      value that no formula reads, or if a formula names a value that the file does not give.
+      and the formulas must agree. The configuration is refused at load if the file gives
+      values for a column or a placeholder that no formula reads, or if a formula names a
+      value that the file does not give. Several experiments may name the same file, and each
+      uses the values of the columns it measures.
     * **The simulation outputs at exactly the data's points.** The independent-variable
       column of the data supplies the simulation's output grid; PyBNF synthesizes the
       ``simulate`` action from the data, so the scoring grid always lines up with the
@@ -638,8 +640,9 @@ Required Keys
   **override for a single observable** (with an observable name), so different
   observables in one fit can use different noise models. The whole-fit line (or the
   legacy ``objfunc``) is the default for every observable not named by a per-observable
-  ``noise_model``. The observable name must be the name of an experimental data column,
-  including its letter case, or the configuration is refused at load. So is a per-observable
+  ``noise_model``. The observable name must be the name of a scored experimental data column
+  (one that does not hold noise values, as ``<observable>_SD`` does), including its letter
+  case, or the configuration is refused at load. So is a per-observable
   line in a fit whose objective has no noise model: ``score``, ``expression``, ``callable``,
   an analytical target, ``kl``, ``wasserstein``, and the legacy ``sos``, ``sod``,
   ``norm_sos`` and ``ave_norm_sos``. Each key names the distribution family and, for each of
