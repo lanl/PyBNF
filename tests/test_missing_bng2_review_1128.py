@@ -35,9 +35,16 @@ def _probe(name):
     return '%s::%s' % (_PROBES, name)
 
 
+_OUTCOMES = {'passed': 'passed', 'failed': 'failed', 'skipped': 'skipped', 'error': 'error',
+             'errors': 'error', 'deselected': 'deselected', 'xfailed': 'xfailed',
+             'xpassed': 'xpassed'}
+
+
 def _counts(summary):
-    return {word: int(n) for n, word in re.findall(r'(\d+) (\w+)', summary)
-            if word not in ('second', 'seconds', 's')}
+    """pytest's count of each outcome, from its summary line. Other counts on that line, such
+    as of warnings, which depend on the installed packages, are left out."""
+    return {_OUTCOMES[word]: int(n) for n, word in re.findall(r'(\d+) (\w+)', summary)
+            if word in _OUTCOMES}
 
 
 def _bng2_folder(tmp_path):
