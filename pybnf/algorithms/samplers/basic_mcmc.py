@@ -393,12 +393,7 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
                     # Do the exchange
                     logger.debug('Exchanging individuals %i and %i' % (ind_hi, ind_lo))
                     self.exchange_accepted += 1
-                    hold_pset = self.current_pset[ind_hi]
-                    hold_p = self.ln_current_P[ind_hi]
-                    self.current_pset[ind_hi] = self.current_pset[ind_lo]
-                    self.ln_current_P[ind_hi] = self.ln_current_P[ind_lo]
-                    self.current_pset[ind_lo] = hold_pset
-                    self.ln_current_P[ind_lo] = hold_p
+                    self._exchange_current_points(ind_hi, ind_lo)
         # Propose new psets - it's more complicated because of going out of box, and other counters.
         proposed = []
         for j in range(self.num_parallel):
