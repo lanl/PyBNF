@@ -14,9 +14,10 @@ reviewer's tests do not reach.
 The oracle throughout is an uninterrupted run with the same seed, compared row for row; it
 does not go through the rewind.
 
-Author edit: adopted unchanged into tests/. The reviewer's other finding, that an older
-bootstrap backup was refused although no row was past its replicate, is tested in
-tests/test_resume_rewind_933.py.
+Author edit: adopted into tests/. The bootstraps fitted objective = expression, which a
+bootstrap cannot resample and which is now refused (#1015); they fit a model instead. The
+reviewer's other finding, that an older bootstrap backup was refused although no row was past
+its replicate, is tested in tests/test_resume_rewind_933.py.
 """
 import pickle
 
@@ -24,8 +25,8 @@ import pytest
 
 from . import lwf_harness as L
 
-# Every test here runs objective = expression, which compiles its math with the optional petab
-# extra; the dependency-floors CI leg has no petab.
+# The sampler tests here run objective = expression, which compiles its math with the optional
+# petab extra; the dependency-floors CI leg has no petab.
 pytestmark = pytest.mark.petab
 
 _EXTRA = {'mh': ['step_size = 0.5'], 'pt': ['beta_range = 0.5 1', 'exchange_every = 3'],
@@ -88,31 +89,19 @@ def test_a_resume_that_failed_to_start_then_resumes_to_the_rows_of_one_run(
 
 # Optimizer bootstraps ------------------------------------------------------------------------
 
-_LINE = [(0, 1), (1, 3), (2, 5), (3, 7)]
-
-
-def _bootstrap_conf(folder, *extra):
-    data = folder / 'line.exp'
-    data.write_text('# x\ty\n' + ''.join('%d\t%d\n' % row for row in _LINE))
-    return ['edition = 2', 'objective = expression', 'expression = 0.5*(y - (m*x + b))^2',
-            'data = %s' % data, 'job_type = de', 'uniform_var = m -5 5', 'uniform_var = b -5 5',
-            'population_size = 5', 'max_iterations = 3', 'bootstrap = 3', 'backup_every = 1',
-            'output_dir = out', 'random_seed = 1', 'verbosity = 0'] + list(extra)
-
-
 def _bootstrap_rows(folder):
     return (folder / 'out' / 'Results' / 'bootstrapped_parameter_sets.txt').read_text().splitlines()
 
 
 def test_a_bootstrap_interrupted_in_a_retried_replicate_resumes_to_the_rows_of_one_run(
         tmp_path, monkeypatch):
-    """bootstrap_max_obj = 2 rejects replicate 2's first fit (objective 7.9 with this seed), so
+    """bootstrap_max_obj = 6 rejects replicate 2's first fit (objective 7.8 with this seed), so
     it is fitted again. The run is stopped in that second fit, after a checkpoint."""
     from pybnf.algorithms import base
     straight, resumed = tmp_path / 'straight', tmp_path / 'resumed'
     straight.mkdir(), resumed.mkdir()
-    extra = ('bootstrap_max_obj = 2',)
-    assert _run(monkeypatch, straight, _bootstrap_conf(straight, *extra)) == 0
+    extra = ('bootstrap_max_obj = 6',)
+    assert _run(monkeypatch, straight, L.line_bootstrap_job(straight, *extra)) == 0
     expected = _bootstrap_rows(straight)
     assert [r.split()[0] for r in expected[1:]] == ['bootstrap_run_%d' % i for i in range(3)]
 
@@ -127,12 +116,12 @@ def test_a_bootstrap_interrupted_in_a_retried_replicate_resumes_to_the_rows_of_o
         return record(self, res)
     with monkeypatch.context() as m:
         m.setattr(base.Algorithm, '_record_result_and_decide', interrupted)
-        assert _run(m, resumed, _bootstrap_conf(resumed, *extra)) == 1
+        assert _run(m, resumed, L.line_bootstrap_job(resumed, *extra)) == 1
     assert seen[0] == 8          # stopped where intended: in the retry of replicate 2
     with open(resumed / 'out' / 'alg_backup.bp', 'rb') as f:
         alg, _ = pickle.load(f)
     assert (alg.bootstrap_number, alg.bootstrap_attempt) == (2, 1)
-    assert _run(monkeypatch, resumed, _bootstrap_conf(resumed, *extra), '-r', '0',
+    assert _run(monkeypatch, resumed, L.line_bootstrap_job(resumed, *extra), '-r', '0',
                 overwrite=False) == 0
     assert _bootstrap_rows(resumed) == expected
 
@@ -142,11 +131,11 @@ def test_a_finished_bootstrap_resumed_again_keeps_one_row_per_replicate(tmp_path
     the next -r 0 finishes that replicate again. Its row must not be written a second time."""
     folder = tmp_path / 'run'
     folder.mkdir()
-    assert _run(monkeypatch, folder, _bootstrap_conf(folder)) == 0
+    assert _run(monkeypatch, folder, L.line_bootstrap_job(folder)) == 0
     first = _bootstrap_rows(folder)
     assert (folder / 'out' / 'alg_backup.bp').exists()
     for _ in range(2):
-        assert _run(monkeypatch, folder, _bootstrap_conf(folder), '-r', '0',
+        assert _run(monkeypatch, folder, L.line_bootstrap_job(folder), '-r', '0',
                     overwrite=False) == 0
         assert _bootstrap_rows(folder) == first
 
@@ -160,7 +149,7 @@ def test_a_bootstrap_interrupted_in_a_replicate_refine_resumes_to_the_rows_of_on
     from pybnf.algorithms import base
     straight, resumed = tmp_path / 'straight', tmp_path / 'resumed'
     straight.mkdir(), resumed.mkdir()
-    assert _run(monkeypatch, straight, _bootstrap_conf(straight, 'refine = 1')) == 0
+    assert _run(monkeypatch, straight, L.line_bootstrap_job(straight, 'refine = 1')) == 0
     expected = _bootstrap_rows(straight)
 
     refine, record = P._refine_best_fit, base.Algorithm._record_result_and_decide
@@ -183,7 +172,7 @@ def test_a_bootstrap_interrupted_in_a_replicate_refine_resumes_to_the_rows_of_on
     with monkeypatch.context() as m:
         m.setattr(P, '_refine_best_fit', counted)
         m.setattr(base.Algorithm, '_record_result_and_decide', interrupted)
-        assert _run(m, resumed, _bootstrap_conf(resumed, 'refine = 1')) == 1
-    assert _run(monkeypatch, resumed, _bootstrap_conf(resumed, 'refine = 1'), '-r', '0',
+        assert _run(m, resumed, L.line_bootstrap_job(resumed, 'refine = 1')) == 1
+    assert _run(monkeypatch, resumed, L.line_bootstrap_job(resumed, 'refine = 1'), '-r', '0',
                 overwrite=False) == 0
     assert _bootstrap_rows(resumed) == expected

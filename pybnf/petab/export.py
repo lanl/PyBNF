@@ -88,6 +88,7 @@ oracle is petab's full ``default_validation_tasks`` via ``Problem.from_yaml`` + 
 
 import logging
 import math
+import os
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -97,7 +98,7 @@ import numpy as np
 
 from .. import edition
 from .._bngl_parameters import read_bngl_file, split_lines
-from ..data import Data, observed_mean
+from ..data import Data, observed_mean, sd_companions
 from ..objective import _NOISE_FAMILIES, _OBJECTIVE_DESUGAR
 from ..parameter_record import free_parameter_from_record
 from ..parse import ploop
@@ -256,7 +257,8 @@ def export_job(conf_path, out_dir, inline_functions=False):
                 f"ADR-0021/0023, #439.")
     # A registry of per-language model views (ADR-0040/0041): a job may mix BNGL + SBML,
     # each read once and threaded through the language-agnostic classification below.
-    registry = {mf: _read_model(mf, conf_path.parent / mf, languages[mf]) for mf in models}
+    registry = {mf: _read_model(mf, conf_path.parent / mf, languages[mf],
+                                sbml_backend=conf.get('sbml_backend')) for mf in models}
     # Observation-layer nuisance free parameters (ADR-0034/0044/0045): a measurement scale, a
     # noise coefficient, or a row-varying per-row sigma -- a free parameter referenced by a
     # measurement-model / noise formula or a binding-table token but NOT a model entity. The
@@ -450,6 +452,8 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
     measurement_models = _read_measurement_models(conf)
     observable_rows, column_to_observable_id, column_means = _observable_rows(
         experiments, registry, noise, per_obs_noise, inline_functions, measurement_models)
+    _check_export_measurement_params(
+        experiments, registry, noise, per_obs_noise, measurement_models)
 
     def _noise_values_for(exp):
         # A column-mean sigma that differs between experiments (#894) is written row by row:
@@ -908,7 +912,8 @@ def _read_experiments(conf, conf_path, models):
     mp?, 'equil_t_end': T?}``. ``models`` is the ordered list of the job's model files. Returns a
     list (declaration order) of dicts ``{'name', 'condition', 'unperturbed_condition',
     'model': model_file, 'datas': [Data, ...], 'data_files': [str, ...], 'type', 'scan_time',
-    'preequilibrate': cond?, 'measurement_params': table?, 'equil_t_end': T?}`` (``T`` the fixed
+    'preequilibrate': cond?, 'measurement_params': table?, 'measurement_params_file': path?,
+    'equil_t_end': T?}`` (``T`` the fixed
     equilibration duration, :func:`_equil_t_end`; a measured ``perturbations: none`` condition
     reads as ``'condition': None`` with its name in ``'unperturbed_condition'``, #906) -- the
     ``data:`` files (``data_files``, as written in the conf, for
@@ -998,6 +1003,8 @@ def _read_experiments(conf, conf_path, models):
                             'type': exp_type,
                             'scan_time': scan_time, 'preequilibrate': preequilibrate,
                             'measurement_params': measurement_params,
+                            'measurement_params_file':
+                                os.path.realpath(conf_path.parent / mp_file) if mp_file else None,
                             'equil_t_end': _equil_t_end(name, fields, preequilibrate)})
     return experiments
 
@@ -1879,16 +1886,27 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
     column_models = {}
     for exp in experiments:
         mf = exp['model']
+        noise_cols = _noise_columns_of(exp, registry[mf], noise, per_obs_noise, measurement_models)
         for data in exp['datas']:
             indvar = data.indvar if data.indvar is not None else _independent_variable(data)
             for col in sorted(data.cols, key=data.cols.get):
-                if col == indvar or col.endswith('_SD'):
+                if col == indvar or col in noise_cols:
                     continue
                 if col not in column_models:
                     columns.append(col)
                     column_models[col] = []
                 if mf not in column_models[col]:
                     column_models[col].append(mf)
+
+    for col in sorted(per_obs_noise):
+        if col not in column_models:
+            avail = ', '.join(sorted(column_models)) or '(none)'
+            raise PybnfError(
+                f"Per-observable noise_model '{col}' matches no data column",
+                f"Per-observable 'noise_model {col} = ...' names observable '{col}', which "
+                f"does not match any scored column in the experimental data (available "
+                f"columns: {avail}). Check for a typo or case mismatch (#818). If '{col}' is "
+                f"right and this job has no data for it, the line has no effect: remove it.")
 
     observable_rows = []
     column_to_observable_id = {}
@@ -1925,6 +1943,111 @@ def _observable_rows(experiments, registry, noise, per_obs_noise, inline_functio
             "The job's experiment data has no fittable observable/function columns "
             "(only an independent variable and/or _SD columns).")
     return observable_rows, column_to_observable_id, column_means
+
+
+def _noise_columns_of(exp, model, noise, per_obs_noise, measurement_models):
+    """The noise columns of one experiment, judged as the fit judges them
+    (``Configuration._noise_columns_of``), on the columns of all its replicates together: the
+    ``<obs>_SD`` of every other column, unless the model or a measurement model has an output of
+    that name, and any column a ``read_exp_file`` noise source reads."""
+    data0 = exp['datas'][0]
+    indvar = data0.indvar if data0.indvar is not None else _independent_variable(data0)
+    columns = {col for data in exp['datas'] for col in data.cols}
+    outputs = (model.observable_names | model.function_names | model.labelled_function_names
+               | getattr(model, 'rate_rule_names', frozenset()) | set(measurement_models))
+    noise_cols = sd_companions(columns, indvar) - outputs
+    for col in columns - {indvar}:
+        _dist, verb, arg = per_obs_noise.get(col, noise)
+        if verb == 'read_exp_file' and arg:
+            noise_cols.add(f'{col}{arg}')
+    return noise_cols
+
+
+def _check_export_measurement_params(experiments, registry, noise, per_obs_noise, measurement_models):
+    """Cross-check each experiment's ``measurement_params:`` sidecar against noise and
+    measurement-model placeholders in both directions before exporting (#958). A dose-response
+    with a sidecar is refused: the fit reads its values, but the export writes the values of a
+    time course only, and left the dose rows without them."""
+    measurement_models = measurement_models or {}
+
+    def _placeholders_in_expr(expr):
+        if not expr:
+            return set()
+        return {tok for tok in _FORMULA_SYMBOL.findall(expr) if _PLACEHOLDER.match(tok)}
+
+    def _expected_placeholders(col):
+        expected = set()
+        _dist, verb, arg = per_obs_noise.get(col, noise)
+        if verb == 'formula' and arg and _PLACEHOLDER.search(arg):
+            expected |= _placeholders_in_expr(arg)
+        if col in measurement_models:
+            expected |= _placeholders_in_expr(measurement_models[col])
+        return expected
+
+    def _scored_and_measured(exp):
+        """The observable columns of one experiment, and those of them with a reading."""
+        noise_cols = _noise_columns_of(exp, registry[exp['model']], noise, per_obs_noise,
+                                       measurement_models)
+        scored, measured = set(), set()
+        for data in exp['datas']:
+            indvar = data.indvar if data.indvar is not None else _independent_variable(data)
+            for col in set(data.cols) - noise_cols - {indvar}:
+                scored.add(col)
+                if not np.all(np.isnan(np.asarray(data[col], dtype=float))):
+                    measured.add(col)
+        return scored, measured
+
+    columns_of = [_scored_and_measured(exp) for exp in experiments]
+    # Experiments can share a file, so a column that only another one scores is not a mistake.
+    scored_with = defaultdict(set)
+    for exp, (scored, _measured) in zip(experiments, columns_of):
+        scored_with[exp['measurement_params_file']] |= scored
+    for exp, (_scored, non_nan_cols) in zip(experiments, columns_of):
+        exp_name = exp['name']
+        table = exp.get('measurement_params') or {}
+        scored_cols = scored_with[exp['measurement_params_file']]
+        # Forward: every (column, placeholder) in the sidecar must be read.
+        for col in sorted(table):
+            by_ph = table[col]
+            if col not in scored_cols:
+                phs = ', '.join(sorted(by_ph))
+                raise PybnfError(
+                    f"Unused measurement_params column '{col}' in experiment '{exp_name}'",
+                    f"Experiment '{exp_name}': measurement_params specifies placeholder(s) "
+                    f"({phs}) for column '{col}', but no experiment that names this file has "
+                    f"data for an observable of that name (scored columns: "
+                    f"{', '.join(sorted(scored_cols)) or '(none)'}).")
+            expected = _expected_placeholders(col)
+            for ph in sorted(by_ph):
+                if ph not in expected:
+                    raise PybnfError(
+                        f"Unused measurement_params placeholder '{ph}' for '{col}' "
+                        f"in experiment '{exp_name}'",
+                        f"Experiment '{exp_name}': measurement_params specifies placeholder "
+                        f"'{ph}' for column '{col}', but neither the noise model nor any "
+                        f"measurement formula for '{col}' reads '{ph}' (expected placeholders: "
+                        f"{', '.join(sorted(expected)) or '(none)'}).")
+        # Reverse: every placeholder referenced on a scored column must be bound.
+        for col in sorted(non_nan_cols):
+            expected = _expected_placeholders(col)
+            if not expected:
+                continue
+            bound = table.get(col) or {}
+            for ph in sorted(expected):
+                if ph not in bound:
+                    raise PybnfError(
+                        f"Missing measurement_params binding for placeholder '{ph}' of "
+                        f"'{col}' in experiment '{exp_name}'",
+                        f"Experiment '{exp_name}': column '{col}' references per-measurement "
+                        f"placeholder '{ph}' in its noise model or measurement formula, but "
+                        f"this experiment does not bind '{ph}' for '{col}' in a "
+                        f"'measurement_params:' file (bound placeholders for '{col}': "
+                        f"{', '.join(sorted(bound)) or '(none)'}).")
+        if table and exp['type'] == 'parameter_scan':
+            raise NotImplementedError(
+                f"Experiment '{exp_name}' is a dose-response with a 'measurement_params:' file. "
+                f"PyBNF's PEtab export writes the values of such a file for a time course only, "
+                f"so they would be missing from the exported measurements table.")
 
 
 def _classify_column(col, model, model_file, measurement_models, inline_functions):
@@ -2494,6 +2617,9 @@ class _SbmlModelView:
     * ``parameters`` maps each global parameter id to its numeric nominal (or ``None``) --
       the free-parameter binding set, the condition-target set, and the nominal source.
     * ``compartment_names`` are the SBML compartments (also a valid condition target).
+    * ``rate_rule_names`` are the ids a rate rule drives, if the job simulates with bngsim, which
+      outputs a parameter or compartment of that kind next to the species. The export of such a
+      column is refused (:func:`_classify_column`).
     """
 
     text: str
@@ -2503,6 +2629,7 @@ class _SbmlModelView:
     function_names: frozenset = frozenset()
     function_bodies: dict = field(default_factory=dict)
     labelled_function_names: frozenset = frozenset()
+    rate_rule_names: frozenset = frozenset()
 
 
 def _model_language(model_file):
@@ -2519,7 +2646,7 @@ def _model_language(model_file):
         f"would need an Antimony->SBML conversion first -- a later chunk.")
 
 
-def _read_model(model_file, path, language):
+def _read_model(model_file, path, language, sbml_backend=None):
     """Read the job's model into the entity view the exporter consumes, per ``language``.
 
     BNGL -> :class:`~pybnf.petab._bngl.BnglEntities`; SBML -> :class:`_SbmlModelView`
@@ -2540,7 +2667,8 @@ def _read_model(model_file, path, language):
             # the key set, the nominal source is the value (a value-less parameter -> None).
             parameters={p: ent.parameter_values.get(p) for p in ent.parameter_names},
             observable_names=ent.species_names,
-            compartment_names=ent.compartment_names)
+            compartment_names=ent.compartment_names,
+            rate_rule_names=(ent.rate_rule_names if sbml_backend == 'bngsim' else frozenset()))
     try:
         return parse_bngl_model(text)
     except PybnfError as exc:

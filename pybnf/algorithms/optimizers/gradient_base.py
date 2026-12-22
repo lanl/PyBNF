@@ -227,7 +227,6 @@ _FALLBACK_HINT = (
 )
 
 
-
 def scored_suffixes(model, exp_data, constraints):
     """All output suffixes of ``model`` that contribute to the objective or constraints.
 
@@ -258,59 +257,156 @@ def scored_suffixes(model, exp_data, constraints):
     return scored
 
 
-def _unsupported_scored_output(model, exp_data, constraints=None):
-    """``(output, what)`` for the first scored output of a bngsim ``.net`` or SBML model that a
-    run that is not an ODE integration writes, else ``None``.
+#: Why the backend refuses an ODE action that starts from an advanced state without dx/dtheta.
+_FROM_A_BARE_STATE = (
+    'starts from a state with no forward sensitivities (a non-ODE simulate, or a '
+    'resetConcentrations("label") back to the seed state after a run, comes before it)')
 
-    The refusal the ``.net`` backend makes of a scored action at its first evaluation
-    (``net_model._sensitivity_request_kwargs``), whatever state the action starts from. Every
-    action that writes a scored output is judged, as the backend judges each, not only the last
-    one, whose output is the one kept. An unscored such action needs no sensitivities and runs
-    (#475). The backend's other refusal of a scored action, a continuation scan from the seed,
-    depends on whether the scan starts from a carried state, which the whole action list
-    decides; it is left to the backend, which makes it at the first evaluation. A scored output
-    is one the objective or a constraint reads (:func:`scored_suffixes`): one read by a
-    constraint alone was refused only at the first evaluation, after a refine's whole search.
+
+def _unsupported_scored_output(model, exp_data, constraints=None):
+    """``(output, what)`` for the first scored output of a bngsim ``.net`` or SBML model that the
+    gradient backend cannot differentiate, else ``None``.
+
+    Mirrors the refusals the ``.net`` backend makes of a scored action at its first evaluation:
+
+    * a run that is not an ODE integration (``net_model._sensitivity_request_kwargs``), whatever
+      state the action starts from; every action that writes a scored output is judged, not only
+      the last one;
+    * a continuation ``parameter_scan(reset_conc=>0)`` or ``bifurcate`` that starts from the
+      seed (``net_model._scan_continuation``, #1059);
+    * any ODE scan, and any ODE ``simulate``, that starts from an advanced state with no forward
+      sensitivities to carry. A non-ODE ``simulate`` leaves such a state, and so does restoring
+      a labelled ``saveConcentrations`` of the seed once a run has advanced the model: bngsim
+      still holds it for a carried-over state and has no matrix for it.
+
+    The state an action starts from depends on the ``simulate`` / ``saveConcentrations`` /
+    ``resetConcentrations`` actions before it, and is tracked per condition the way
+    ``_execute_actions`` tracks it. A scan from a state an ODE run left routes to
+    ``_scan_carried_state`` and is differentiated, so it is allowed.
+
+    An unscored scan needs no sensitivities (#475), so none is judged here. The backend still
+    refuses one of two kinds at the first evaluation: a continuation from the seed, and a scan
+    from the seed state put back by its label after a run. A scored output is one the objective
+    or a constraint reads (:func:`scored_suffixes`): one read by a constraint alone was refused
+    only at the first evaluation, after a refine's whole search.
     """
     outputs = scored_suffixes(model, exp_data, constraints)
     if not outputs:
         return None
     from ...bngsim_model.classification import _normalize_action_method
+    from ...bngsim_model.expressions import action_flag
     from ...bngsim_model.parsing import (
-        _parse_bifurcate_action, _parse_parameter_scan_action, _parse_simulate_action)
+        _collapse_action_line_continuations, _is_reset_concentrations, _is_save_concentrations,
+        _parse_bifurcate_action, _parse_parameter_scan_action, _parse_simulate_action,
+        _snapshot_label)
     from ...output_keys import simulation_conditions
-    parsers = ((_parse_simulate_action, 'simulate', 'time_course'),
-               (_parse_parameter_scan_action, 'parameter_scan', 'param_scan'),
-               (_parse_bifurcate_action, 'bifurcate', 'param_scan'))
-    for action in getattr(model, 'actions', None) or []:
-        if isinstance(action, str):
-            parsed = [(params, kind, default) for parse, kind, default in parsers
-                      for params in (parse(action.strip()),) if params is not None]
-            if not parsed:
-                continue
-            params, kind, default = parsed[0]
-            suffix = params.get('suffix', default)
-            try:
-                method = _normalize_action_method(params.get('method', 'ode'),
-                                                  params.get('poplevel'))[0]
-            except ValueError:
-                continue            # an unknown method is the backend's to refuse
-        elif getattr(action, 'suffix', None) is not None:
-            suffix = action.suffix
-            method = (model._resolve_method(action)
-                      if getattr(model, '_resolve_method', None) is not None
-                      else getattr(action, 'method', 'ode'))
-            kind = type(action).__name__
-        else:
-            continue
-        if method == 'ode':
-            continue
-        for condition in simulation_conditions(model):
-            key = suffix + (condition.suffix if condition is not None else '')
-            if key in outputs:
-                return key, 'a %s run with method %r, which has no forward sensitivities' % (
-                    kind, method)
+    actions = getattr(model, 'actions', None) or []
+    emit_suffixes = getattr(model, 'emit_suffixes', None)
+    registered_suffixes = {s[1] for s in getattr(model, 'suffixes', ())}
+
+    def _emit_skip(action_suffix, ctx_suffix):
+        if emit_suffixes is None or action_suffix not in registered_suffixes:
+            return False
+        return (action_suffix + ctx_suffix) not in emit_suffixes
+
+    conditions = list(simulation_conditions(model))
+    for condition in conditions:
+        ctx_suffix = condition.suffix if condition is not None else ''
+        # What the next action starts from: the seed, a state an ODE run left with its forward
+        # sensitivities ('carried'), or an advanced state that has none ('bare').
+        state = baseline = 'seed'
+        labelled = {}
+        for action in actions:
+            if isinstance(action, str):
+                line = _collapse_action_line_continuations(action).strip()
+                if not line or line.startswith('#'):
+                    continue
+                if _is_reset_concentrations(line):
+                    label = _snapshot_label(line)
+                    if label is None:
+                        state = baseline
+                    elif label in labelled:
+                        # Only an unlabelled reset clears bngsim's own carried-over flag.
+                        state = ('bare' if labelled[label] == 'seed' and state != 'seed'
+                                 else labelled[label])
+                    continue
+                if _is_save_concentrations(line):
+                    label = _snapshot_label(line)
+                    if label is None:
+                        baseline = state
+                    else:
+                        labelled[label] = state
+                    continue
+                sim_params = _parse_simulate_action(line)
+                if sim_params is not None:
+                    suffix = sim_params.get('suffix', 'time_course')
+                    if _emit_skip(suffix, ctx_suffix):
+                        continue
+                    try:
+                        method = _normalize_action_method(sim_params.get('method', 'ode'),
+                                                          sim_params.get('poplevel'))[0]
+                    except ValueError:
+                        method = 'ode'  # an unknown method is the backend's to refuse
+                    key = suffix + ctx_suffix
+                    if method != 'ode' and key in outputs:
+                        return key, 'a simulate run with method %r, which has no forward sensitivities' % (
+                            method,)
+                    if method == 'ode' and state == 'bare':
+                        # The backend asks every ODE simulate for sensitivities, scored or not,
+                        # because a later action may continue from it.
+                        if key in outputs:
+                            return key, 'a simulate that ' + _FROM_A_BARE_STATE
+                        return sorted(outputs)[0], (
+                            "a list of actions whose simulate with suffix '%s' %s"
+                            % (key, _FROM_A_BARE_STATE))
+                    state = 'carried' if method == 'ode' else 'bare'
+                    continue
+                ps_params = _parse_parameter_scan_action(line)
+                bf_params = _parse_bifurcate_action(line) if ps_params is None else None
+                if ps_params is None and bf_params is None:
+                    continue
+                is_bifurcate = bf_params is not None
+                params = bf_params if is_bifurcate else ps_params
+                kind = 'bifurcate' if is_bifurcate else 'parameter_scan'
+                suffix = params.get('suffix', 'param_scan')
+                if not is_bifurcate and _emit_skip(suffix, ctx_suffix):
+                    continue
+                key = suffix + ctx_suffix
+                if key not in outputs:
+                    continue
+                try:
+                    method = _normalize_action_method(params.get('method', 'ode'),
+                                                      params.get('poplevel'))[0]
+                except ValueError:
+                    continue            # an unknown method is the backend's to refuse
+                if method != 'ode':
+                    return key, 'a %s run with method %r, which has no forward sensitivities' % (
+                        kind, method)
+                if is_bifurcate:
+                    reset_conc = False
+                else:
+                    where = "Model %s: parameter_scan" % getattr(model, 'name', '?')
+                    reset_conc = action_flag(params.get('reset_conc', 1), 'reset_conc', where)
+                if state == 'bare':
+                    return key, 'a %s that %s' % (kind, _FROM_A_BARE_STATE)
+                if state == 'seed' and not reset_conc:
+                    what = ('a continuation bifurcate starting from the seed' if is_bifurcate
+                            else 'a continuation parameter_scan (reset_conc=>0) starting from the seed')
+                    return key, (
+                        what + ', whose point-to-point sensitivity seed-chaining is not supported '
+                        'on the gradient path')
+            elif getattr(action, 'suffix', None) is not None:
+                suffix = action.suffix
+                method = (model._resolve_method(action)
+                          if getattr(model, '_resolve_method', None) is not None
+                          else getattr(action, 'method', 'ode'))
+                kind = type(action).__name__
+                key = suffix + ctx_suffix
+                if method != 'ode' and key in outputs:
+                    return key, 'a %s run with method %r, which has no forward sensitivities' % (
+                        kind, method)
     return None
+
 
 class GradientOptimizer(ConcurrentMultiStartOptimizer):
     """The gradient-based leg of the concurrent multi-start base (#386/#500).

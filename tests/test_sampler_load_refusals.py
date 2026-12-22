@@ -164,8 +164,14 @@ def test_bootstrap_is_refused_for_every_sampler(tmp_path, monkeypatch, job_type)
 
 
 def test_bootstrap_still_loads_for_an_optimizer(tmp_path, monkeypatch):
-    conf = _load(tmp_path, monkeypatch,
-                 _HEAD + ['job_type = de', 'max_iterations = 5', 'bootstrap = 2'])
+    """With data to resample. The analytical target of the samplers above has none, so an
+    optimizer refuses bootstrap there too, for that reason (#1015)."""
+    from .test_batch_a_parser_cli_review import _write_decay_problem
+    model, exp = _write_decay_problem(tmp_path, k_true=0.5)
+    fit = ['job_type = de', 'max_iterations = 5', 'bootstrap = 2']
+    conf = _load(tmp_path, monkeypatch, [
+        'edition = 2', f'model: {model}', f'experiment: e1, data: {exp}', 'objective = sos',
+        'uniform_var = k1 0.1 2', 'population_size = 4', 'verbosity = 0', 'output_dir = out', *fit])
     assert conf.config['bootstrap'] == 2
 
 

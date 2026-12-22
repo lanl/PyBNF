@@ -216,6 +216,13 @@ class TestDataEmbedding:
         assert 'expt_tc_Stot()' in text
         assert 'expt_tc_time' not in text and 'Stot_SD' not in text
 
+    def test_embeds_an_observable_whose_own_name_ends_in_sd(self, tmp_path):
+        """With no column ``Spread`` beside it, ``Spread_SD`` is what the fit scores."""
+        exp = {'e2e_ode_decay': {'tc': _exp(['time', 'Spread_SD'], [[0, 100], [2, 55]])}}
+        algo, best = _algo(tmp_path, embed=1, exp_data=exp)
+        algo._emit_best_fit_bngl(best, 'iter5run0')
+        assert 'expt_tc_Spread_SD() = tfun([0.0,2.0],[100.0,55.0], time)' in _artifact_text(algo)
+
     def test_skips_non_time_experiment(self, tmp_path, caplog):
         """A parameter-scan experiment's indvar is a swept parameter, not time, so a
         tfun(..., time) would misrepresent it -- skip with a log note."""

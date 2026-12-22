@@ -338,12 +338,16 @@ simplex_max_iterations = 20
 
 
 def test_notebook_run_fit_runs_bootstrap(tmp_path):
+    from .test_batch_a_parser_cli_review import _write_decay_problem
     nb = _import_notebook_helper()
-    conf = """\
+    # A fit to data: an analytical target has none to resample, so it refuses bootstrap (#1015).
+    model_path, exp_path = _write_decay_problem(tmp_path, k_true=0.5)
+    conf = f"""\
 edition = 2
-objective = gaussian, mean = 0 0, variance = 1 1
-uniform_var = g1 -10 10
-uniform_var = g2 -10 10
+model: {model_path}
+experiment: e1, data: {exp_path}
+objective = sos
+uniform_var = k1 0.1 2.0
 random_seed = 1
 job_type = de
 population_size = 6

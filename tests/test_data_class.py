@@ -96,6 +96,14 @@ class TestData:
         vidcs = self.d1d._valid_indices()
         assert vidcs == [(0, 2), (0, 3), (1, 1), (1, 3)]
 
+    def test_valid_indices_leave_out_the_noise_columns(self):
+        """Without a configuration, the noise columns are the ``X_SD`` of each other column X."""
+        d = data.Data()
+        d.data = d._read_file_lines(['# time A A_SD B_SD\n', '0 1 2 3\n'], r'\s+')
+        assert d._valid_indices() == [(0, 1), (0, 3)]
+        d.noise_columns = {'B_SD'}
+        assert d._valid_indices() == [(0, 1), (0, 2)]
+
     def test_gen_bootstrap_weights(self):
         self.d1d.gen_bootstrap_weights(np.random.default_rng(0))
         print(self.d1d.weights)

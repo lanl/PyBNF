@@ -109,6 +109,20 @@ _PLACEHOLDER_SYMBOL = re.compile(r'(?:observable|noise)Parameter\d+_\w+')
 # so the noiseFormula's placeholder is rewritten to match the row's observableId (ADR-0045).
 _PLACEHOLDER_HEAD = re.compile(r'((?:observable|noise)Parameter\d+)_\w+')
 
+
+def _declared_placeholders(kind, *formulas):
+    """The ``observablePlaceholders`` / ``noisePlaceholders`` cell of an observable with these
+    ``formulas``: its ``<kind>Parameter<n>_<id>`` placeholders, each once and in the order of
+    their numbers, or ``None`` if it has none.
+
+    PEtab gives the first value of a measurement row to the first name in the cell, and the
+    exporter writes a row's values in the order of the numbers
+    (:func:`~pybnf.petab.measurements._column_placeholder_series`).
+    """
+    names = {name for formula in formulas for name in _PLACEHOLDER_SYMBOL.findall(formula)
+             if name.startswith(kind)}
+    return ';'.join(sorted(names, key=lambda name: int(re.search(r'\d+', name).group()))) or None
+
 # PEtab v2 noiseDistribution -> (PyBNF NoiseModel family class, additive-noise
 # scale). The single PEtab column carries both axes: the family (Gaussian/Laplace)
 # and whether the noise is additive on the linear or the natural-log scale. PEtab's
@@ -164,11 +178,11 @@ class PetabObservableRow:
     observable_transformation: str | None = None
     # The semicolon-delimited placeholder ids (PEtab v2 ``observablePlaceholders`` /
     # ``noisePlaceholders``). The importer reads both to refuse a placeholder listed in the
-    # parameters table (#956), and ``noise_placeholders`` to recognize a declared noise
-    # placeholder (ADR-0037); it binds placeholders by their ``observableParameter${n}_`` /
-    # ``noiseParameter${n}_`` names (the deferred formula half, ADR-0023). The exporter sets
-    # ``noise_placeholders`` to declare the per-point ``_SD`` noise slot a ``noiseParameters``
-    # override binds to (ADR-0025).
+    # parameters table (#956) and to rename each placeholder after its place in the list, which
+    # is what PEtab binds a value by: ``observableParameter${n}_<id>`` or
+    # ``noiseParameter${n}_<id>``, the name the rest of the import knows it by. The exporter
+    # sets ``noise_placeholders`` to declare the per-point ``_SD`` noise slot a
+    # ``noiseParameters`` override binds to (ADR-0025).
     observable_placeholders: str | None = None
     noise_placeholders: str | None = None
 
@@ -381,9 +395,6 @@ def petab_observable_row(model_name, kind, noise_distribution, noise_source,
     # noisePlaceholders -- so PEtab v2 binds the measurements' observableParameters column to it
     # (without the declaration petab reads the placeholder as a missing free parameter).
     formula_out = observable_formula if observable_formula is not None else model_name
-    obs_placeholders = [p for p in _PLACEHOLDER_SYMBOL.findall(formula_out)
-                        if p.startswith('observable')]
-    observable_placeholders = ';'.join(obs_placeholders) if obs_placeholders else None
 
     source_kind, source_value = noise_source
     if source_kind == 'placeholder':
@@ -411,8 +422,7 @@ def petab_observable_row(model_name, kind, noise_distribution, noise_source,
         # problem's suffix, which the exporter's prefix regenerates). The declared
         # noisePlaceholders are the retargeted names the measurements' noiseParameters bind to.
         noise_formula = _PLACEHOLDER_HEAD.sub(rf'\1_{observable_id}', source_value)
-        placeholders = _PLACEHOLDER_SYMBOL.findall(noise_formula)
-        noise_placeholders = ';'.join(placeholders) if placeholders else None
+        noise_placeholders = _declared_placeholders('noise', noise_formula)
     else:
         raise PybnfError(
             f"Observable '{observable_id}': unknown noise source kind {source_kind!r} "
@@ -424,7 +434,8 @@ def petab_observable_row(model_name, kind, noise_distribution, noise_source,
         observable_formula=formula_out,
         noise_formula=noise_formula,
         noise_distribution=noise_distribution,
-        observable_placeholders=observable_placeholders,
+        # A noiseFormula may read an observable placeholder too.
+        observable_placeholders=_declared_placeholders('observable', formula_out, noise_formula),
         noise_placeholders=noise_placeholders,
     )
 

@@ -34,6 +34,7 @@ from ..bngsim_model import (
 from ..bngsim_model.classification import (action_lines_run, bngsim_unread_action_options,
                                             runs_protocol_block, runs_simulate_protocol)
 from ..bngsim_model.grid import bng2pl_network_free_refusals, check_output_grids
+from ..data import sd_companions
 from ..printing import print0, print1, print2, DataMismatchError, PybnfError
 from ..objective import (ObjectiveCalculator, likelihood_information_criteria,
                          replicated_information_criteria)
@@ -3349,8 +3350,8 @@ class Algorithm(ABC):
         """Embed this model's experimental data as inline ``tfun`` reference functions.
 
         For each time-indexed experiment in ``self.exp_data[model.name]`` and each of
-        its observable columns (excluding the independent variable and ``_SD`` noise
-        columns), return an inline function line embedding the experimental (time, value)
+        its observable columns (excluding the independent variable and each ``<obs>_SD``
+        beside an ``<obs>``), return an inline function line embedding the experimental (time, value)
         pairs directly in the BNGL (ADR-0054, was a sidecar ``.tfun`` file under ADR-0048)::
 
             <fn>() = tfun([t0,t1,...],[y0,y1,...], time)
@@ -3375,8 +3376,9 @@ class Algorithm(ABC):
                             '(independent variable %r)' % (suffix, data.indvar))
                 continue
             times = data[data.indvar]
+            noise = sd_companions(data.cols, data.indvar)
             for obs in sorted(data.cols, key=data.cols.get):
-                if obs == data.indvar or obs.endswith('_SD'):
+                if obs == data.indvar or obs in noise:
                     continue
                 pairs = self._clean_tfun_pairs(times, data[obs])
                 if len(pairs) < 2:

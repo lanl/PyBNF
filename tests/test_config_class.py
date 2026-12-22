@@ -102,6 +102,7 @@ class TestConfig(object):
         # iterated and removed from the same list object, skipping (and wrongly
         # keeping) the second. par1.exp columns: time, x, y, x_SD, y_SD.
         c = object.__new__(config.Configuration)
+        c._model_files, c._entities_read = {'parabola': 'bngl_files/parabola.bngl'}, {}
         d = data.Data(file_name='bngl_files/par1.exp')
         c.exp_data = {'parabola': {'par1': d}}
         c.config = {'normalization': {'bngl_files/par1.exp': [('init', ['x_SD', 'y_SD'])]},
@@ -701,6 +702,7 @@ class TestNewEraNormalization:
     @staticmethod
     def _resolve(norm, edition_val=2, experiments=('egf_high', 'egf_low')):
         c = object.__new__(config.Configuration)
+        c._model_files, c._entities_read = {'parabola': 'bngl_files/parabola.bngl'}, {}
         c.exp_data = {'parabola': {e: data.Data(file_name='bngl_files/par1.exp')
                                    for e in experiments}}
         c._experiment_data_keys = {e: ('parabola', e) for e in experiments}
@@ -739,6 +741,7 @@ class TestNewEraNormalization:
         # A conditioned experiment's data_key is name+condition, but the user authors by
         # experiment NAME; the override resolves through the experiment-name map (ADR-0053).
         c = object.__new__(config.Configuration)
+        c._model_files, c._entities_read = {'parabola': 'bngl_files/parabola.bngl'}, {}
         c.exp_data = {'parabola': {'egf_highdimer': data.Data(file_name='bngl_files/par1.exp')}}
         c._experiment_data_keys = {'egf_high': ('parabola', 'egf_highdimer')}
         c.config = {'models': {'bngl_files/parabola.bngl'}, 'bngl_files/parabola.bngl': [],
@@ -782,6 +785,7 @@ class TestNewEraNormalization:
         the compiled ``normalization`` dict, the ``analytic_scale`` key, and the (floored)
         experimental data together."""
         c = object.__new__(config.Configuration)
+        c._model_files, c._entities_read = {'parabola': 'bngl_files/parabola.bngl'}, {}
         c.exp_data = {'parabola': {e: data.Data(file_name='bngl_files/par1.exp')
                                    for e in experiments}}
         c._experiment_data_keys = {e: ('parabola', e) for e in experiments}

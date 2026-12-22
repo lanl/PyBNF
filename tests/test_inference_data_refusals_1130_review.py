@@ -17,8 +17,10 @@ import numpy as np
 import pytest
 
 from pybnf import inference_data
+from pybnf import pybnf as pybnf_main
 
 from . import lwf_harness as L
+from .test_sampler_load_refusals_review5 import CountdownBudget
 
 _HEAD = ['edition = 2', 'objective = gaussian, mean = 0.5 1, variance = 1 1',
          'uniform_var = g1 -10 10', 'loguniform_var = g2 0.01 100',
@@ -88,13 +90,16 @@ def test_every_sampler_writes_the_draws_it_left_on_disk(tmp_path, monkeypatch, c
 @pytest.mark.parametrize('job_type', ['dream', 'am'])
 def test_a_run_with_no_draw_ends_with_the_no_draw_error_not_a_write_error(
         tmp_path, monkeypatch, capsys, job_type):
-    """min_objective = 50 is met by the first point (seed fixed), 20 iterations before a draw
-    could be recorded. Without the key this run ends with the #921 error and records its fit
-    phase; with it, it must end the same way. The test write is stubbed, so the result does
-    not depend on whether arviz is installed."""
+    """A wall-time budget spent after 30 checks (at least 3 chains, so within 10 iterations)
+    stops the run before iteration 20, the first that could record a draw. (min_objective did
+    this until #1072 refused it for a sampler.) Without the key this run ends with the #921 error
+    and records its fit phase; with it, it must end the same way. The test write is stubbed, so
+    the result does not depend on whether arviz is installed."""
     monkeypatch.setattr(inference_data, 'check_can_write', lambda: None)
+    monkeypatch.setattr(pybnf_main.FitBudget, 'from_config',
+                        classmethod(lambda cls, conf, started_at=None, **kw: CountdownBudget(30)))
     lines = (_HEAD + ['job_type = %s' % job_type, 'max_iterations = 40', 'burn_in = 20',
-                      'sample_every = 1', 'min_objective = 50'] + _EXTRA[job_type][:1]
+                      'sample_every = 1'] + _EXTRA[job_type][:1]
              + (['adaptive = 6'] if job_type == 'am' else []))
     assert _run(monkeypatch, tmp_path / '.', lines + ['output_inference_data = 0']) == 1
     without = capsys.readouterr().out
