@@ -89,7 +89,10 @@ uv run pytest
 ```
 
 Without `BNG2.pl`, the tests that need it are skipped, the run ends with one note
-saying how to set it up, and pytest exits with a failure status.
+saying how to set it up, and pytest exits with a failure status. A test meets that
+need when it meets PyBNF's error for a missing `BNG2.pl`. A test whose subject is that
+error, and which makes it on purpose, is marked `@pytest.mark.makes_bng2_error` so that
+it still runs and reports its own result.
 
 The `bngsim` dependency is available from the package index and is resolved by
 `uv` as part of the normal sync. A manually supplied `bngsim` wheel and the

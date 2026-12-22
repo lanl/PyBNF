@@ -229,6 +229,7 @@ minversion = "7.0"
 testpaths = ["tests"]
 addopts = "-m 'not slow and not recovery'"
 markers = [
+    "makes_bng2_error: the test makes PyBNF's error for a missing BNG2.pl on purpose; a session without BNG2.pl leaves its outcome alone instead of reporting it as skipped (#1128)",
     "slow: long-running statistical recovery tests; deselected by default, run with `-m slow`",
     "recovery: synthetic-data parameter-recovery fits through the real bngsim backend; opt-in, run with `-m recovery` (needs bngsim + BNG2.pl)",
     "newera: fast new-era (edition-2) validation surface (#436) -- backend-free import/export round-trips (run in default CI) plus a tiny new-era recovery sub-tier (runs by default where bngsim is present, skips otherwise); select with `-m newera`",

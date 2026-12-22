@@ -263,6 +263,7 @@ def test_export_refuses_a_species_only_the_rules_make(tmp_path):
     assert not (tmp_path / 'out' / 'mapping.tsv').exists()
 
 
+@pytest.mark.makes_bng2_error
 def test_export_without_bionetgen_says_how_to_point_at_it(tmp_path, monkeypatch):
     conf = _write_job(tmp_path / 'src')
     monkeypatch.delenv('BNGPATH', raising=False)

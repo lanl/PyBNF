@@ -16,6 +16,9 @@ from . import _bng2
 from .context import config, parse, printing
 from pybnf.petab import _bng_species
 
+# These tests make PyBNF's BNG2.pl errors on purpose, to check that they are recognized.
+pytestmark = pytest.mark.makes_bng2_error
+
 _REPO = Path(__file__).resolve().parent.parent
 _DEMO = _REPO / 'examples' / 'demo'
 _BNGL_CONF = ['model = parabola.bngl : par1.exp', 'fit_type = de', 'population_size = 4',
@@ -76,7 +79,28 @@ def test_a_failed_match_on_the_bng2_error_is_recognized_through_its_chain(monkey
         with pytest.raises(printing.PybnfError, match='some other refusal'):
             _bng_species.locate_bng2({})
     assert _bng2.says_bng2_is_missing(info.value)
-    assert _bng2.says_bng2_is_missing(KeyError('BNGPATH'))
+
+
+def _bngpath_lookup_error(filename=None):
+    """The KeyError of ``os.environ['BNGPATH']`` with BNGPATH unset, looked up here or, given
+    ``filename``, in code compiled as if from that file."""
+    try:
+        if filename is None:
+            os.environ['BNGPATH']
+        else:
+            exec(compile("import os\nos.environ['BNGPATH']\n", filename, 'exec'), {})
+    except KeyError as error:
+        return error
+    raise AssertionError('BNGPATH is set')
+
+
+def test_a_missing_bngpath_counts_only_when_a_test_looks_it_up(monkeypatch):
+    monkeypatch.delenv('BNGPATH', raising=False)
+    assert _bng2.says_bng2_is_missing(_bngpath_lookup_error())
+    # The same lookup in PyBNF's own code is a bug of PyBNF's, to be reported.
+    inside = _bngpath_lookup_error(str(_REPO / 'pybnf' / 'stand_in.py'))
+    assert not _bng2.says_bng2_is_missing(inside)
+    assert not _bng2.says_bng2_is_missing(KeyError('BNGPATH'))      # no traceback at all
 
 
 def test_setup_problem_reads_bngpath(tmp_path):
@@ -87,15 +111,23 @@ def test_setup_problem_reads_bngpath(tmp_path):
 
 
 def _pytest_without_bng2(*node_ids):
+    # test_job_class.py makes this folder in its setup_class before it reads BNGPATH, and
+    # leaves it behind when that fails.
+    leftover = _REPO / 'test_job_class_local'
+    existed = leftover.exists()
     env = dict(os.environ)
     env.pop('BNGPATH', None)
     env.pop('PYTEST_XDIST_WORKER', None)
     env.pop('PYTEST_XDIST_WORKER_COUNT', None)
     env.pop('PYTEST_ADDOPTS', None)
-    return subprocess.run(
-        [sys.executable, '-m', 'pytest', '-p', 'no:cacheprovider', '-p', 'no:randomly',
-         '-o', 'addopts=', '-rs', *node_ids],
-        cwd=_REPO, env=env, capture_output=True, text=True, timeout=300)
+    try:
+        return subprocess.run(
+            [sys.executable, '-m', 'pytest', '-p', 'no:cacheprovider', '-p', 'no:randomly',
+             '-o', 'addopts=', '-rs', *node_ids],
+            cwd=_REPO, env=env, capture_output=True, text=True, timeout=300)
+    finally:
+        if not existed and leftover.is_dir() and not any(leftover.iterdir()):
+            leftover.rmdir()
 
 
 def test_a_session_without_bng2_skips_what_needs_it_says_why_once_and_fails():

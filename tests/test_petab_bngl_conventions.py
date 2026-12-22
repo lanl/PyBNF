@@ -487,6 +487,7 @@ def test_import_without_a_species_needs_no_bionetgen(tmp_path, monkeypatch):
     assert 'condition: c_post, perturbations: A0 = 50' in conf
 
 
+@pytest.mark.makes_bng2_error
 def test_import_with_a_species_and_no_bionetgen_says_how_to_point_at_it(tmp_path, monkeypatch):
     monkeypatch.delenv('BNGPATH', raising=False)
     message = _refusal(tmp_path)

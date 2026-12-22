@@ -12,6 +12,7 @@ from pathlib import Path
 from pybnf.printing import PybnfError
 
 INSTALL_URL = 'https://lanl.github.io/PyBNF/installation.html#bionetgen'
+_TESTS_DIR = Path(__file__).resolve().parent
 
 # The opening words of the three errors Configuration._load_simulators raises when BNG2.pl
 # cannot be run: no location given, nothing at the location, and a file there that fails.
@@ -58,10 +59,24 @@ def says_bng2_is_missing(error):
         seen.add(id(error))
         if isinstance(error, PybnfError) and is_bng2_message(error.log_message):
             return True
-        if isinstance(error, KeyError) and error.args == ('BNGPATH',):
+        if (isinstance(error, KeyError) and error.args == ('BNGPATH',)
+                and _looked_up_by_a_test(error)):
             return True
         error = error.__cause__ or error.__context__
     return False
+
+
+def _looked_up_by_a_test(error):
+    """True if the code that looked BNGPATH up, the last frame of ``error``'s traceback outside
+    the ``os`` module, is in a file under tests/. The same KeyError raised inside PyBNF would be
+    a bug of PyBNF's, which a session without BNG2.pl must report, not skip."""
+    tb, last = error.__traceback__, None
+    while tb is not None:
+        filename = tb.tb_frame.f_code.co_filename
+        if not filename.startswith('<frozen') and Path(filename).name != 'os.py':
+            last = filename
+        tb = tb.tb_next
+    return last is not None and Path(last).resolve().is_relative_to(_TESTS_DIR)
 
 
 def record_bng2_errors(on_error):
