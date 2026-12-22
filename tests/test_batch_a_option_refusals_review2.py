@@ -12,6 +12,7 @@ import re
 import numpy as np
 import pytest
 from scipy import stats
+from scipy.integrate import trapezoid
 
 from pybnf._bngsim_caps import BNGSIM_HAS_OUTPUT_SENS
 from pybnf.algorithms.optimizers.gradient_base import _unsupported_scored_output
@@ -159,7 +160,7 @@ class TestTimeErrorNoiseCheck:
             cost = 0.0
             for t, y in zip(_TIMES, _DATA):
                 timing = stats.truncnorm.pdf(_SIM_TIMES, -t / 0.2, (4 - t) / 0.2, loc=t, scale=0.2)
-                cost -= np.log(np.trapezoid(density(y, prediction) * timing, _SIM_TIMES))
+                cost -= np.log(trapezoid(density(y, prediction) * timing, _SIM_TIMES))
             return cost
         near, far = 2 * _HALF_DECAY, 1.9 * _HALF_DECAY
         got = [_score(config, {'Obs_A': p}, {'k': 0.5, 's1': 1.7}) for p in (near, far)]

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.integrate import trapezoid
 from scipy.stats import norm, truncnorm
 
 from pybnf._bngsim_caps import BNGSIM_HAS_OUTPUT_SENS
@@ -725,7 +726,7 @@ class TestTimeErrorCumulativeAndScaleRefusal:
         expected = 0.0
         for when, y in ((0.0, 100.0), (1.0, 60.0), (2.0, 37.0)):
             clock = truncnorm.pdf(t, -when / 0.2, (4.0 - when) / 0.2, loc=when, scale=0.2)
-            expected -= np.log(np.trapezoid(norm.pdf(y, a, 2.0) * clock, t))
+            expected -= np.log(trapezoid(norm.pdf(y, a, 2.0) * clock, t))
         assert cfg.obj.evaluate(sim, cfg.exp_data['decay']['meas']) == pytest.approx(expected, rel=1e-9)
 
     @pytest.mark.petab

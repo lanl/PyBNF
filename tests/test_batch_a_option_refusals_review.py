@@ -18,6 +18,7 @@ import os
 import numpy as np
 import pytest
 from scipy import stats
+from scipy.integrate import trapezoid
 
 from pybnf.config import Configuration
 from pybnf.data import Data
@@ -111,7 +112,7 @@ def _marginal_gaussian(prediction, sigma, sigma_t, weights=(1.0, 1.0, 1.0)):
         density_of_time = stats.truncnorm.pdf(
             _SIM_TIMES, (first - t) / sigma_t, (last - t) / sigma_t, loc=t, scale=sigma_t)
         density_of_value = stats.norm.pdf(y, prediction, sigma)
-        total -= weight * np.log(np.trapezoid(density_of_value * density_of_time, _SIM_TIMES))
+        total -= weight * np.log(trapezoid(density_of_value * density_of_time, _SIM_TIMES))
     return total
 
 
