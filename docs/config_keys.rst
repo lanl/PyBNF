@@ -155,7 +155,10 @@ Required Keys
       sidecar. Replicate-aware sidecars use the columns ``replicate``, ``column``, ``time``,
       ``placeholder``, and ``token`` (``replicate`` is 1-based); the original four-column
       format without ``replicate`` remains valid and shares each time binding across all
-      replicate files.
+      replicate files. A value is used only where the noise or observable formula of its
+      column names the placeholder (``sigma = formula noiseParameter1_<column>``), so the file
+      and the formulas must agree. The configuration is refused at load if the file gives a
+      value that no formula reads, or if a formula names a value that the file does not give.
     * **The simulation outputs at exactly the data's points.** The independent-variable
       column of the data supplies the simulation's output grid; PyBNF synthesizes the
       ``simulate`` action from the data, so the scoring grid always lines up with the
@@ -471,7 +474,8 @@ Required Keys
 
   Specify exactly one of ``objective`` / a whole-fit ``noise_model`` /
   ``profile_objective`` per fit; a column-joint objective does not take per-observable
-  ``noise_model`` overrides.
+  ``noise_model`` overrides, and it does not read the weights that ``bootstrap`` resamples
+  the data with. Either setting is refused at load.
 
   Example:
 
@@ -634,8 +638,12 @@ Required Keys
   **override for a single observable** (with an observable name), so different
   observables in one fit can use different noise models. The whole-fit line (or the
   legacy ``objfunc``) is the default for every observable not named by a per-observable
-  ``noise_model``. Each key names the distribution family and, for each of the family's
-  noise parameters, where its value comes from::
+  ``noise_model``. The observable name must be the name of an experimental data column,
+  including its letter case, or the configuration is refused at load. So is a per-observable
+  line in a fit whose objective has no noise model: ``score``, ``expression``, ``callable``,
+  an analytical target, ``kl``, ``wasserstein``, and the legacy ``sos``, ``sod``,
+  ``norm_sos`` and ``ave_norm_sos``. Each key names the distribution family and, for each of
+  the family's noise parameters, where its value comes from::
 
     noise_model [<observable>] = <family>, <parameter> = <source>[, <parameter> = <source> ...][, location = mean|median][, cumulative]
 
@@ -695,7 +703,8 @@ Required Keys
   convention -- a data column whose name contains ``_Cum``, recognized only by
   ``objfunc = neg_bin_dynamic`` -- keep working unchanged; the explicit ``cumulative``
   flag is the family-independent replacement (issue #418). A cumulative observable
-  cannot be exported to PEtab (PEtab has no cumulative-count operator).
+  cannot be exported to PEtab (PEtab has no cumulative-count operator), and it cannot be
+  combined with a ``time_error`` clause.
 
   Examples:
 
@@ -1414,7 +1423,7 @@ Algorithm Options
 **bootstrap**
   If assigned a positive value, estimate confidence intervals through a :ref:`bootstrapping <bootstrap>` procedure.  The assigned integer is the number of bootstrap replicates to perform.
 
-  Refused for the samplers (``mh``, ``pt``, ``am``, ``dream``, ``p_dream``, ``hmc``), whose posterior samples already describe the parameter uncertainty.
+  Refused for the samplers (``mh``, ``pt``, ``am``, ``dream``, ``p_dream``, ``hmc``), whose posterior samples already describe the parameter uncertainty. Also refused where there is nothing to resample: with an objective that does not score each data point separately (``kl``, ``wasserstein``, ``score``, ``expression``, ``callable`` or an analytical target), and in a fit that has only constraints and no experimental data.
   
   Default: 0 (no bootstrapping)
   

@@ -74,6 +74,13 @@ class SigmaSource(ABC):
         unused-column error."""
         return None
 
+    def row_placeholders(self):
+        """The names of the per-row values this source reads from an experiment's
+        ``measurement_params`` file (ADR-0045). Empty for every source but
+        :class:`PerMeasurementFormulaSigma`; ``config.py`` compares them with what the file
+        gives (#958)."""
+        return set()
+
     def sigma_sensitivity(self, owner, sim_data, sim_row, exp_data, exp_row, col_name, raw_sens, index):
         """The native-space ``∂σ/∂θ`` (a ``(len(index),)`` vector) of this source's noise
         parameter at one scored point -- what the objective's noise-gradient seam weights by
@@ -376,6 +383,9 @@ class PerMeasurementFormulaSigma(SigmaSource):
         # per-row placeholder tokens are validated against the binding table by config.py
         # (they vary by row, so they are not a fixed required-name set here).
         return {n for n in self._ensure_names() if not _PLACEHOLDER.match(n)}
+
+    def row_placeholders(self):
+        return {n for n in self._ensure_names() if _PLACEHOLDER.match(n)}
 
     def value(self, owner, sim_data, sim_row, exp_data, exp_row, col_name):
         func, names = self._callable()

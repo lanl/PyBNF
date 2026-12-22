@@ -98,6 +98,9 @@ import numpy as np
 from .. import edition
 from .._bngl_parameters import read_bngl_file, split_lines
 from ..data import Data, observed_mean
+from ..noise.load_checks import (
+    refuse_measurement_params_mismatch, refuse_unmatched_noise_names, row_placeholders,
+    scored_columns)
 from ..objective import _NOISE_FAMILIES, _OBJECTIVE_DESUGAR
 from ..parameter_record import free_parameter_from_record
 from ..parse import ploop
@@ -448,6 +451,7 @@ def _export_new_era(conf, conf_path, models, registry, noise, per_obs_noise,
     _apply_observable_overrides(all_datas, overrides)
 
     measurement_models = _read_measurement_models(conf)
+    _refuse_unread_noise_settings(experiments, noise, per_obs_noise, measurement_models)
     observable_rows, column_to_observable_id, column_means = _observable_rows(
         experiments, registry, noise, per_obs_noise, inline_functions, measurement_models)
 
@@ -1122,6 +1126,37 @@ def _experiment_type(name, data, explicit_type):
             f"'time_course').")
     indvar = data.indvar if data.indvar is not None else _independent_variable(data)
     return 'time_course' if indvar.lower() == 'time' else 'parameter_scan'
+
+
+def _refuse_unread_noise_settings(experiments, noise, per_obs_noise, measurement_models):
+    """Refuse what the fitter refuses when the job loads: a per-observable ``noise_model`` line
+    that names no data column (#818), and a ``measurement_params`` file that does not agree with
+    the formulas (#958). Exported, the first was dropped and the second gave a problem that
+    libpetab's lint rejects."""
+    def _scored(data):
+        reads_from = {col + arg for col in data.cols
+                      for _dist, verb, arg in [per_obs_noise.get(col, noise)]
+                      if verb == 'read_exp_file'}
+        return scored_columns(data.cols, data.indvar, reads_from)
+
+    datas = [data for exp in experiments for data in exp['datas']]
+    refuse_unmatched_noise_names(
+        {column: ['noise_model'] for column in per_obs_noise},
+        {column for data in datas for column in data.cols if column != data.indvar},
+        {column for data in datas for column in _scored(data)})
+    for exp in experiments:
+        read = {}
+        for column in sorted({column for data in exp['datas'] for column in _scored(data)}):
+            _dist, verb, arg = per_obs_noise.get(column, noise)
+            read[column] = ((row_placeholders(arg) if verb == 'formula' else set())
+                            | row_placeholders(measurement_models.get(column, '')))
+        refuse_measurement_params_mismatch(exp['name'], exp['measurement_params'] or {}, read)
+        if exp['measurement_params'] and exp['type'] == 'parameter_scan':
+            raise NotImplementedError(
+                f"Experiment '{exp['name']}' is a dose-response with a measurement_params file. "
+                f"PyBNF's PEtab export writes per-row noiseParameters and observableParameters "
+                f"for a time course only, so these values would be missing from the exported "
+                f"measurements table.")
 
 
 def _read_observable_overrides(conf):

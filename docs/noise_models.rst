@@ -240,6 +240,12 @@ time as a latent variable with a known distribution ``p(τ | t_k)`` and
 dimension for the whole fit, not one per observation). It is **edition-2 only**
 and reuses whichever noise family the line names as the integrand.
 
+The integral reads the simulated curve as it stands, so a ``time_error`` fit refuses the
+settings that change the prediction of a single data point: the ``cumulative`` flag,
+``normalization <observable> = scale``, and an observable formula with per-row values
+(``observableParameter1_<id>``). A timing error held at zero (``sigma_t = fix_at 0``) is the
+ordinary likelihood and accepts all three.
+
 Because a marginalized datum matches no single simulated row, the experiment is
 simulated on a **dense grid** over the support rather than only at the reported
 times: give the ``experiment:`` line a ``t_end:`` (the support, set past the last

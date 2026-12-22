@@ -176,6 +176,9 @@ _PLACEHOLDER_SYMBOL = re.compile(r'(?:observable|noise)Parameter\d+_\w+')
 # path -- the tightening of ADR-0037's ``startswith('noiseParameter')`` test.
 _BARE_NOISE_PLACEHOLDER = re.compile(r'noiseParameter\d+_\w+\Z')
 
+#: Any identifier in a formula, a conf line or a condition's targetValue.
+_SYMBOL = re.compile(r'[A-Za-z_]\w*')
+
 
 def _placeholder_subs(observable_id, obs_params, noise_params=None, fixed_params=None):
     """The ``{placeholder_name: token}`` substitution for one observable (ADR-0044/0075).
@@ -467,9 +470,17 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     # parameter by id, ADR-0034) resolves from the PSet, not the trajectory. So the σ scales with
     # the simulation only when it names a model entity outside the free-parameter set (ADR-0075).
     prediction_entities = namespace - free_names
+    measured_observables = {row.observable_id for row in measurement_rows}
     objective_directives, sd_readers = _objective_directives(
         observable_rows, observable_id_to_column, noise_param_ids, column_means,
-        obs_params, noise_subs, row_varying_noise, fixed_params, prediction_entities)
+        obs_params, noise_subs, row_varying_noise, fixed_params, prediction_entities,
+        measured=measured_observables)
+    _refuse_noise_parameters_without_data(
+        observable_rows, measured_observables, free_names - namespace,
+        used_in=[*objective_directives, *(formula for _id, formula in measurement_models),
+                 *(str(row.target_value) for row in condition_rows),
+                 *(f'{row.observable_parameters} {row.noise_parameter_id} '
+                   f'{row.noise_param_tokens}' for row in measurement_rows)])
     # The pivot rebuilds an _SD companion for EVERY column of an experiment in which some row
     # carries a numeric noiseParameters. Keep it only for the observables whose recovered sigma
     # reads it (sd_readers): the fitter refuses a data column nothing reads. This matters for a
@@ -1272,7 +1283,7 @@ _NOISE_MODEL_PARAM = {
 
 def _objective_directives(observable_rows, observable_id_to_column, noise_param_ids,
                           column_means, obs_params, noise_subs=None, row_varying_obs=(),
-                          fixed_params=None, namespace=frozenset()):
+                          fixed_params=None, namespace=frozenset(), measured=None):
     """Recover the conf's objective directive lines from the observables' noise (ADR-0031/0037).
 
     The inverse of the objective-family / whole-fit / per-observable ``noise_model`` export.
@@ -1300,6 +1311,10 @@ def _objective_directives(observable_rows, observable_id_to_column, noise_param_
     line); natural-log Gaussian selects ``lnnormal``. A log Laplace, an expression
     ``noiseFormula``, and a per-point laplace placeholder raise ``NotImplementedError`` -- the
     boundary is in code, not a silent mis-recovery.
+
+    ``measured`` is the set of observableIds that have measurements (``None``: all of them). A
+    PEtab problem may define an observable it never measures. It has no data column, so it gets
+    no per-observable line: the fitter refuses a line that names no column (#818).
     """
     per_obs = [(row, *_resolve_noise(
                     row, noise_param_ids.get(row.observable_id),
@@ -1314,12 +1329,35 @@ def _objective_directives(observable_rows, observable_id_to_column, noise_param_
         lines, via_column_mean = [single[0]], single[1]
     else:
         # The per-observable lines give every column-mean observable a column_mean source.
+        written = [entry for entry in per_obs
+                   if measured is None or entry[0].observable_id in measured]
         lines, via_column_mean = (
-            _per_observable_directives(per_obs, observable_id_to_column, is_column_mean), True)
+            _per_observable_directives(written, observable_id_to_column, is_column_mean), True)
     sd_readers = {row.observable_id for row, _family, src in per_obs
                   if src[0] == 'placeholder'
                   and not (via_column_mean and is_column_mean[row.observable_id])}
     return lines, sd_readers
+
+
+def _refuse_noise_parameters_without_data(observable_rows, measured, free_names, used_in):
+    """Refuse an estimated parameter that only the noise of an unmeasured observable uses.
+
+    No data can determine it, and the imported job has no line that reads it, so the fitter
+    would refuse the job and call the parameter a typo. ``free_names`` are the estimated
+    parameters that are not model entities, and ``used_in`` the texts of the imported job that
+    may name one."""
+    used = {name for text in used_in for name in _SYMBOL.findall(text)}
+    for row in observable_rows:
+        if row.observable_id in measured:
+            continue
+        unused = sorted((set(_SYMBOL.findall(row.noise_formula or '')) & free_names) - used)
+        if unused:
+            raise PybnfError(
+                f"The PEtab problem estimates {', '.join(unused)}, which only the noiseFormula of "
+                f"observable '{row.observable_id}' uses, and that observable has no measurements. "
+                f"No data can determine the value.",
+                hint="Set 'estimate' to false for it in the parameters table, or remove it "
+                     "together with the observable.")
 
 
 def _resolve_noise(row, noise_param_id, obs_subs, row_varying=False,

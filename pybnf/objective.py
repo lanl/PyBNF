@@ -241,6 +241,11 @@ class ObjectiveFunction:
     #: new-era BNGL-expression) path attaches a populated layer in ``config.py``.
     measurement = None
 
+    #: Whether the score reads ``exp_data.weights``, the per-point weights that ``bootstrap``
+    #: resamples the data with. An objective that does not would refit the same data in every
+    #: replicate, so ``config.py`` refuses ``bootstrap`` with it (#822, #1015).
+    reads_point_weights = False
+
     #: Row-varying measurement models keyed by the materialized column name (ADR-0045): a
     #: ``{col_name: PerMeasurementModel}`` map for an ``observableParameters`` scale/offset that
     #: differs per data row, so it CANNOT be pre-materialized as a layer column -- it is bound
@@ -573,6 +578,8 @@ class SummationObjective(ObjectiveFunction):
     Represents a type of objective function in which we perform some kind of summation over all available experimental
     data points individually.
     """
+
+    reads_point_weights = True
 
     def __init__(self, ind_var_rounding=0):
         # Keep track of which warnings we've printed, so we only print each one once.

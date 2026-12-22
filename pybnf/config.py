@@ -28,6 +28,9 @@ from .bngsim_antimony_model import (
     BngsimAntimonyModelNoTimeout,
 )
 from .printing import verbosity, print1, PybnfError
+from .noise.load_checks import (
+    refuse_measurement_params_mismatch, refuse_unmatched_noise_names, row_placeholders,
+    scored_columns)
 from .output_keys import (
     output_pairs, refuse_ambiguous_output_keys, refuse_duplicate_action_suffixes,
     simulation_conditions)
@@ -369,6 +372,10 @@ class Configuration:
         logger.debug('Loaded observable overrides')
         self.obj = self._load_obj_func()
         logger.debug('Loaded objective function')
+        # A per-observable noise_model line names a data column (#818), and bootstrap needs an
+        # objective that reads the resampled data (#822, #1015).
+        self._refuse_unmatched_noise_names()
+        self._refuse_bootstrap_that_resamples_nothing()
         self.variables = self._load_variables()
         # New-era measurement-model observation layer (ADR-0036). Runs after the objective
         # (which it attaches to) and the variables (whose free-parameter names it excludes
@@ -387,6 +394,8 @@ class Configuration:
         # namespace it shares) and before the orphan check; a no-op when none is declared.
         self._load_prediction_noise()
         logger.debug('Loaded prediction-dependent noise')
+        # Every noise and observable formula is known now, and so is what each reads per row.
+        self._refuse_measurement_params_mismatch()
         if self.config['fit_type'] != 'check':
             self._check_variable_correspondence()
         logger.debug('Loaded variables')
@@ -2017,6 +2026,12 @@ class Configuration:
                         f"Experiment '{name}' uses pre-equilibration (preequilibrate:) but has "
                         "no .exp measurement data. Pre-equilibration measures a time course over "
                         "the data grid after equilibrating; give it an .exp file (ADR-0052).")
+                if fields.get('measurement_params'):
+                    raise PybnfError(
+                        f"Experiment '{name}' has a measurement_params file but no .exp data. The "
+                        f"file gives values for the rows of an .exp file, so none of them would "
+                        f"be used.",
+                        hint="Remove 'measurement_params:', or add the .exp file it belongs to.")
                 action = self._constraint_only_action(name, method, fields)
                 model.add_action(action)
                 logger.debug(f"Experiment '{name}' (constraint-only time_course) on model "
@@ -3286,6 +3301,9 @@ class Configuration:
                 f"model, ADR-0045) is bound per data point in the objective's prediction step, "
                 f"which the column-joint objective '{type(self.obj).__name__}' (kl / wasserstein) "
                 f"does not have. Use a per-point objective (chi_sq, sos, laplace, ...).")
+        self._refuse_with_time_error(
+            self.obj, f"An observable formula with per-row values ({', '.join(sorted(per_measurement))})",
+            "Use the same value for every row of the observable, or remove the time_error clause.")
         self.obj._per_measurement_models = per_measurement
 
     def _load_prediction_noise(self):
@@ -3691,6 +3709,21 @@ class Configuration:
             # config via its from_config classmethod -- no per-objfunc recipe.
             obj = entry.cls.from_config(self.config)
 
+        # Only a likelihood has a noise model for a per-observable line to override. Any other
+        # objective dropped the line and scored every column its own way (#825).
+        if has_per_obs_noise and not isinstance(obj, objective.LikelihoodObjective):
+            setting = Configuration._objective_setting(self.config)
+            names = ', '.join(sorted(k[1] for k in self.config if isinstance(k, tuple)
+                                     and k[0] == 'noise_model' and k[1] is not None))
+            raise UnknownObjectiveFunctionError(
+                f"{setting} cannot take per-observable noise_model lines",
+                f"This job has a per-observable noise_model line for {names}, but '{setting}' has "
+                f"no noise model for it to replace, so the line would never be used.",
+                hint=("Remove the noise_model line(s): this objective computes its own score."
+                      if isinstance(obj, objective.DirectPassObjective) else
+                      "Remove the noise_model line(s), or use an objective that has a noise "
+                      "model, such as chi_sq."))
+
         # Measurement-time uncertainty (ADR-0112, #587): a ``time_error`` clause on the
         # noise_model line marginalizes the latent sampling time out of the likelihood. Parsed
         # under its own ('time_error', observable) structural key, so it is read here and swaps
@@ -3745,8 +3778,38 @@ class Configuration:
                     f"point in the objective's prediction step, which the column-joint objective "
                     f"'{type(obj).__name__}' (kl / wasserstein) does not have. Declare 'cumulative' "
                     f"only with a per-point objective (chi_sq, sos, laplace, neg_bin, ...).")
+            Configuration._refuse_with_time_error(
+                obj, "'cumulative' (on the noise_model line of "
+                     f"{', '.join(sorted(cumulative_cols))})",
+                "Remove 'cumulative' and fit a model observable that is already the count per "
+                "interval, or remove the time_error clause.")
             obj._cumulative_cols = cumulative_cols
         return obj
+
+    @staticmethod
+    def _objective_setting(config):
+        """The line that selects this job's objective, as the user wrote it, for a message."""
+        for key in ('profile_objective', 'objective', 'objfunc'):
+            if config.get(key) is not None:
+                return f'{key} = {config[key]}'
+        return 'noise_model'
+
+    @staticmethod
+    def _refuse_with_time_error(obj, setting, hint):
+        """Refuse a setting that transforms the prediction of one data point, under a
+        ``time_error`` clause (#820).
+
+        A marginal-time objective has no prediction at one matched row. It integrates over the
+        simulated column as it stands, so a transform applied in ``_prediction`` never happens.
+        """
+        from .measurement.time_error import MarginalizedTimeObjective
+        if isinstance(obj, MarginalizedTimeObjective):
+            raise UnknownObjectiveFunctionError(
+                f"{setting} is not supported with time_error",
+                f"{setting} is not supported with time_error. A time_error fit averages the "
+                f"likelihood over the whole simulated curve and reads that curve as it was "
+                f"simulated, so this setting would never be applied.",
+                hint=hint)
 
     #: Gradient fit types the marginal-time objective still cannot serve, each for its own reason
     #: (phase 2 lifted ``lbfgs`` / ``gntr``; ADR-0113). ``trf`` needs an *exact least-squares
@@ -3863,8 +3926,96 @@ class Configuration:
                 f"per data point at scoring time, which the column-joint objective "
                 f"'{type(self.obj).__name__}' (kl / wasserstein) does not have. Declare 'scale' "
                 f"only with a per-point objective (lognormal, chi_sq, sos, ...).")
+        self._refuse_with_time_error(
+            self.obj, "'normalization ... = scale' (on "
+                      f"{', '.join(sorted({c for cols in analytic_scale.values() for c in cols}))})",
+            "Declare the scale as a free parameter in an observable formula ('observable: <id>, "
+            "formula: <parameter> * <model observable>'), or remove the time_error clause.")
         self._require_additive_scale(analytic_scale)
         self.obj._analytic_scale = analytic_scale
+
+    def _refuse_unmatched_noise_names(self):
+        """Refuse a per-observable ``noise_model`` line, with or without ``cumulative``, whose
+        name is no data column (#818)."""
+        settings = {}
+        for key in self.config:
+            if isinstance(key, tuple) and key[0] in ('noise_model', 'cumulative') and key[1] is not None:
+                settings.setdefault(key[1], []).append(key[0])
+        if not settings:
+            return
+        columns, observables = set(), set()
+        for data in self._all_exp_data():
+            columns |= set(data.cols) - {data.indvar}
+            observables |= self._scored_columns(data)
+        refuse_unmatched_noise_names(settings, columns, observables)
+
+    def _refuse_measurement_params_mismatch(self):
+        """Refuse an experiment whose ``measurement_params`` file gives a value that no formula
+        of that column reads, or lacks one that a formula reads (#958)."""
+        labels = {key: name for name, key in getattr(self, '_experiment_data_keys', {}).items()}
+        spec_for = getattr(self.obj, '_spec_for', None)
+        for base, by_key in self.exp_data.items():
+            for data_key, data in by_key.items():
+                read = {}
+                for column in self._scored_columns(data):
+                    model = self.obj._per_measurement_models.get(column)
+                    names = row_placeholders(model.formula) if model is not None else set()
+                    if spec_for is not None:
+                        for source in spec_for(column)[1].values():
+                            names |= source.row_placeholders()
+                    read[column] = names
+                refuse_measurement_params_mismatch(
+                    labels.get((base, data_key), data_key),
+                    getattr(data, 'measurement_params', None) or {}, read)
+
+    def _refuse_bootstrap_that_resamples_nothing(self):
+        """Refuse ``bootstrap`` where every replicate would refit the same data (#822, #1015).
+
+        A replicate resamples the data by giving each data point a weight. An objective that
+        does not read the weights fits the same data every time, so the spread of the replicates
+        is only the optimizer's noise and an interval made from it is far too narrow. A fit with
+        no data points at all has nothing to resample: constraints are not resampled.
+
+        A sampler is left to :meth:`check_bootstrap_supported`, which refuses ``bootstrap`` with
+        any objective when a run starts, and for the reason given there not at load.
+        """
+        if not (self.config.get('bootstrap') or 0) > 0 or self._bayesian_sampler() is not None:
+            return
+        setting = self._objective_setting(self.config)
+        if not self.obj.reads_point_weights:
+            reason = (f"'{setting}' does not read those weights, so every replicate would refit "
+                      f"the same data.")
+            hint = ("Remove the 'bootstrap' line, or use an objective that scores each data point "
+                    "separately, such as chi_sq.")
+        elif not any(data.data.shape[0] for data in self._all_exp_data()):
+            reason = ("This job has no experimental data points, only constraints, which are not "
+                      "resampled, so every replicate would repeat the same fit.")
+            hint = "Remove the 'bootstrap' line."
+        else:
+            return
+        raise PybnfError(
+            f"bootstrap has nothing to resample with {setting}",
+            f"This job sets 'bootstrap = {self.config['bootstrap']}'. A bootstrap replicate "
+            f"resamples the data by giving each data point a weight. {reason} The spread of the "
+            f"replicates would then say nothing about the uncertainty of the parameters.",
+            hint=hint)
+
+    def _all_exp_data(self):
+        """Every experimental ``Data`` of the job, over all its models."""
+        return [data for by_key in self.exp_data.values() for data in by_key.values()]
+
+    def _scored_columns(self, data):
+        """The columns of ``data`` that can be scored as observables
+        (:func:`~pybnf.noise.load_checks.scored_columns`)."""
+        spec_for = getattr(self.obj, '_spec_for', None)
+        read_as_noise = set()
+        if spec_for is not None:
+            for column in data.cols:
+                for source in spec_for(column)[1].values():
+                    read = source.exp_column(column)
+                    if read != column:
+                        read_as_noise.add(read)
+        return scored_columns(data.cols, data.indvar, read_as_noise)
 
     def _noise_columns_of(self, data):
         """The columns of ``data`` that a noise model reads as a per-point scale, not as an

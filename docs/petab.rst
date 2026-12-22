@@ -213,6 +213,14 @@ concern a job that otherwise looks perfectly exportable:
   sampling time. A PEtab measurement carries one exact ``time``, so the job is refused
   rather than silently exported as an exact-time fit.
 
+A dose-response experiment with a ``measurement_params:`` file is refused as well. PEtab can
+express it, but the export writes per-row values for a time course only.
+
+A PEtab problem may define an observable that has no measurements. The import writes no
+``noise_model`` line for it, because the fitter refuses a line that names no data column. If
+the problem estimates a parameter that only such an observable's ``noiseFormula`` uses, the
+import refuses it by name, because no data can determine its value.
+
 A fitted parameter that every experiment sets to a value of its own, by a condition that sets
 it to a number (``kr = 0``) or by a dose-response that scans it, is refused too (a
 ``PybnfError`` naming the parameter and what sets it). No simulation runs at its fitted value,

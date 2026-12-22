@@ -164,9 +164,22 @@ def test_bootstrap_is_refused_for_every_sampler(tmp_path, monkeypatch, job_type)
 
 
 def test_bootstrap_still_loads_for_an_optimizer(tmp_path, monkeypatch):
-    conf = _load(tmp_path, monkeypatch,
-                 _HEAD + ['job_type = de', 'max_iterations = 5', 'bootstrap = 2'])
+    """With data to resample. An objective that computes its own score has none, so it is
+    refused with an optimizer too (#822, #1015)."""
+    (tmp_path / 'decay.bngl').write_text(
+        'begin model\nbegin parameters\n  k 0.5\nend parameters\n'
+        'begin molecule types\n  A()\nend molecule types\n'
+        'begin seed species\n  A() 100\nend seed species\n'
+        'begin observables\n  Molecules Atot A()\nend observables\n'
+        'begin reaction rules\n  A() -> 0 k\nend reaction rules\nend model\n')
+    (tmp_path / 'decay.exp').write_text('# time\tAtot\n0\t100\n1\t61\n2\t37\n')
+    optimizer = ['job_type = de', 'population_size = 4', 'max_iterations = 5', 'bootstrap = 2']
+    conf = _load(tmp_path, monkeypatch, [
+        'edition = 2', 'model: decay.bngl', 'experiment: d, data: decay.exp', 'objective = sos',
+        'uniform_var = k 0.1 2'] + optimizer)
     assert conf.config['bootstrap'] == 2
+    error = _refusal(tmp_path, monkeypatch, _HEAD + optimizer)
+    assert error.log_message == 'bootstrap has nothing to resample with objective = gaussian'
 
 
 # =============================================================================================

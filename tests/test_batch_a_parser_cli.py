@@ -339,11 +339,33 @@ simplex_max_iterations = 20
 
 def test_notebook_run_fit_runs_bootstrap(tmp_path):
     nb = _import_notebook_helper()
-    conf = """\
+    # A fit to data: an analytical objective has no data for a replicate to resample (#1015).
+    (tmp_path / 'decay.bngl').write_text("""\
+begin model
+begin parameters
+  k1 0.5
+end parameters
+begin molecule types
+  A()
+end molecule types
+begin seed species
+  A() 100
+end seed species
+begin observables
+  Molecules Atot A()
+end observables
+begin reaction rules
+  A() -> 0 k1
+end reaction rules
+end model
+""")
+    (tmp_path / 'decay.exp').write_text('# time\tAtot\n0\t100\n1\t61\n2\t37\n3\t22\n')
+    conf = f"""\
 edition = 2
-objective = gaussian, mean = 0 0, variance = 1 1
-uniform_var = g1 -10 10
-uniform_var = g2 -10 10
+model: {tmp_path / 'decay.bngl'}
+experiment: e1, data: {tmp_path / 'decay.exp'}
+objective = sos
+uniform_var = k1 0.1 2
 random_seed = 1
 job_type = de
 population_size = 6
