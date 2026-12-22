@@ -25,6 +25,10 @@ import pytest
 
 from . import lwf_harness as L
 
+# Every test here runs objective = expression, which compiles its math with the optional petab
+# extra; the dependency-floors CI leg has no petab.
+pytestmark = pytest.mark.petab
+
 _EXTRA = {'mh': ['step_size = 0.5'], 'pt': ['beta_range = 0.5 1', 'exchange_every = 3'],
           'dream': [], 'p_dream': [], 'am': ['adaptive = 10']}
 
