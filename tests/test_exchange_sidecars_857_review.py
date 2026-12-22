@@ -104,8 +104,14 @@ def test_pt_records_of_a_real_model_match_their_draws(tmp_path, monkeypatch):
         'beta_range = 0.05 1', 'exchange_every = 2', 'step_size = 0.08'])) == 0
     results = tmp_path / 'out' / 'Results'
     names, k, a0 = _samples(results)
-    # The case under test happened: the cold chain (run3) sampled points proposed elsewhere.
-    assert sum(not n.endswith('run3') for n in names) > 20
+    # Every row is the cold chain's (run3), named by the chain that recorded it (#858).
+    assert all(n.endswith('run3') for n in names)
+    # The case under test happened: replica exchanges moved points proposed by other chains
+    # into the cold chain's slot. Before #858 the rows carrying another chain's name were
+    # the witness; now the count of accepted exchanges is.
+    with open(tmp_path / 'out' / 'alg_finished.bp', 'rb') as f:
+        alg, _ = pickle.load(f)
+    assert alg.exchange_accepted > 20
     loglik_true, sat_true = _oracle(k, a0, t, y)
     assert 0.1 < sat_true.mean() < 0.9        # the constraint tells draws apart
     loglik = np.loadtxt(results / 'log_likelihood.txt', comments='#', ndmin=2)
@@ -211,7 +217,9 @@ def test_records_follow_points_across_groups_with_two_reps_per_beta(
     results = tmp_path / 'out' / 'Results'
     names = [line.split('\t')[0] for line in open(results / 'samples.txt')
              if not line.startswith('#')]
-    assert {int(re.search(r'run(\d+)', n).group(1)) for n in names} - {2, 5}  # moved points
+    # Each row is named by the max-beta chain that recorded it (#858); the exchanges above
+    # are what moved points proposed by other chains into those slots.
+    assert {int(re.search(r'run(\d+)', n).group(1)) for n in names} == {2, 5}
     wrong, n = _misaligned(results)
     assert n > 100 and wrong == {'constraint_samples.txt': 0, 'log_likelihood.txt': 0}
 
