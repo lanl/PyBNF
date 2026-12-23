@@ -1537,8 +1537,9 @@ Algorithm Options
   the run can be repeated later.
 
   Some parallel runs can still differ if simulation jobs finish in a different order, because several algorithms draw
-  random numbers when each result is processed. Stochastic simulators also require their own simulator-level seed to
-  make simulation output reproducible.
+  random numbers when each result is processed. The draws of ``dream`` and ``p_dream`` do not depend on that order,
+  except that with ``smoothing`` or ``parallelize_models`` above 1 it can change the last digits of a score. Stochastic
+  simulators also require their own simulator-level seed to make simulation output reproducible.
 
   Default: None
 
