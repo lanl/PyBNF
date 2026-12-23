@@ -2870,7 +2870,8 @@ For Parallel Tempering
 """"""""""""""""""""""
 
 **exchange_every**
-  Every x iterations, perform replica exchange, swapping replicas that are adjacent in temperature with a statistically correct probability
+  Every x iterations, perform replica exchange, swapping replicas that are adjacent in temperature with a statistically correct probability.
+  Must be at least 1.
   
   Default: 20
   

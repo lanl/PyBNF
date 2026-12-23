@@ -904,10 +904,19 @@ class BayesianAlgorithm(Algorithm):
         (a floor that does not shrink as the run converges) and inflates ESS with
         draws that never reach samples.txt (#782).
 
+        Each is cut to the iterations every replica has completed, tempered ones included.
+        The diagnostics run when the last replica completes an iteration, and by then another
+        may have completed later ones: under pt, up to the next exchange. Without the cut, the
+        diagnostics.txt row of iteration N described however many draws the max-beta replicas
+        had by then, so the row, and a stop on ``rhat_threshold``, depended on the order in
+        which the simulations finished.
+
         :return: A list of per-chain histories, possibly empty.
         :rtype: list
         """
-        return [h for i, h in enumerate(self.chain_history) if self.should_sample(i)]
+        completed = min(len(h) for h in self.chain_history)
+        return [h if len(h) == completed else h[:completed]
+                for i, h in enumerate(self.chain_history) if self.should_sample(i)]
 
     def _mark_history_overwritten(self, index, valid_from):
         """Record that ``chain_history[index]`` holds entries before ``valid_from``

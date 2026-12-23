@@ -1605,6 +1605,10 @@ class Algorithm(ABC):
             return any(_replicate_number(row) >= self.bootstrap_number for row in rows)
         return bool(rows)
 
+    #: What to do about a backup that is refused because an older PyBNF saved it.
+    _OLDER_BACKUP_HINT = ('Start the run again, or resume it with the PyBNF that saved it and '
+                          'then remove the duplicated rows from these files by hand.')
+
     def check_appended_files(self):
         """Refuse a resume whose appended files cannot be cut back to its checkpoint, changing
         nothing. Called when the backup is loaded; :meth:`rewind_appended_files` cuts them only
@@ -1627,8 +1631,7 @@ class Algorithm(ABC):
                     '%s at its last checkpoint. A resumed run starts again from that checkpoint, '
                     'so it would write a second time the rows written after it%s.'
                     % (_name_list(names), self._checkpoint_note()),
-                    hint='Start the run again, or resume it with the PyBNF that saved it and '
-                         'then remove the duplicated rows from these files by hand.')
+                    hint=self._OLDER_BACKUP_HINT)
             return
         for path, size in sorted(recorded.items()):
             if os.path.isfile(path) and os.path.getsize(path) >= size:
