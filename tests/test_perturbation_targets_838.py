@@ -258,6 +258,21 @@ def test_a_bngl_parameter_that_becomes_a_function_is_refused_with_the_remedy(tmp
     load(tmp_path, monkeypatch, model, backend, 'c0 = 0')
 
 
+@pytest.mark.parametrize('definitions, target, hint', [
+    # The definition to move is c's, not d's: c is already above d.
+    ('c c0\n  d 2*c\n  c0 1', 'd', "define it above 'c' in the model file"),
+    # BNG2.pl refuses these two. The load must end with an error, not loop.
+    ('c d\n  d c', 'd', "define it above"),
+    ('c c', 'c', "define it above"),
+])
+@pytest.mark.bionetgen
+def test_the_hint_names_the_definition_to_move(tmp_path, monkeypatch, definitions, target, hint):
+    monkeypatch.setitem(globals(), 'BNGL', BNGL.replace('  c 1\n', f'  {definitions}\n'))
+    with pytest.raises(PybnfError) as err:
+        load(tmp_path, monkeypatch, 'decay.bngl', 'bngl_backend = bionetgen', f'{target} = 0')
+    assert hint in err.value.message and f"perturbs '{target}'" in err.value.message
+
+
 DERIVED = BNGL.replace('  c 1\n', '  c0 1\n  c c0*1\n  A0 c0*100\n').replace('A() 100', 'A() A0')
 
 

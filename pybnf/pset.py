@@ -1419,8 +1419,7 @@ class BNGLModel(Model):
         params = dict(param_values)
         settable = self._settable_names()
         for mi in mut:
-            if not (mi.name in settable or mi.name in param_values
-                    or getattr(mi, 'is_species', False)):
+            if settable and mi.name not in settable and not getattr(mi, 'is_species', False):
                 raise unmatched_target_error(mut, mi, self.name, 'parameter')
             if mi.name in params:
                 base = params[mi.name]
@@ -1806,7 +1805,7 @@ class NetModel(BNGLModel):
             elif in_params_block:
                 if re.match(r'\s*end\s+parameters', line):
                     break
-                m = re.match(r'\s*\d+\s+([A-Za-z_]\w*)', line)
+                m = re.match(r'\s+\d+\s+([A-Za-z_]\w*)', line)   # as copy_with_param_set
                 if m:
                     names.add(m.group(1))
         return names

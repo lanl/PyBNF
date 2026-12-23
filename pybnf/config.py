@@ -1862,13 +1862,19 @@ class Configuration:
                 | entities.labelled_function_names)
             for target in targets:
                 if target in causes:
+                    # The definition to move is the first of a chain (`d 2*c` below `c c0`), which
+                    # ends at a name that is not itself made a function. BNG2.pl refuses a cycle.
+                    first, seen = target, {target}
+                    while causes[first] in causes and causes[first] not in seen:
+                        first = causes[first]
+                        seen.add(first)
                     raise PybnfError(
                         f"{what} perturbs '{target}', which model '{model.name}' defines as "
                         f"'{entities.parameters[target]}'. That refers to '{causes[target]}', which "
                         f"is not a parameter with a value at that point in the file, so BioNetGen "
                         f"turns '{target}' into a function. A fit cannot set a function, so the "
                         f"perturbation would be dropped.",
-                        hint=f"If '{causes[target]}' is a parameter, define it above '{target}' in "
+                        hint=f"If '{causes[first]}' is a parameter, define it above '{first}' in "
                              f"the model file. Otherwise perturb a parameter that '{target}' is "
                              f"computed from.")
 
