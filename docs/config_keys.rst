@@ -116,6 +116,14 @@ Required Keys
   model; it is omittable when the job declares a single model, and required when it
   declares more than one. Requires ``edition >= 2``.
 
+  A target must be an id in the base model, spelled with the same letter case: a parameter of
+  a BNGL model, or a species or global parameter of an SBML or Antimony model. A name the
+  model does not have, or a compartment, is refused when the configuration loads. So is a
+  BNGL parameter that refers to a parameter defined below it, to an observable or to a
+  function, because BioNetGen turns it into a function, which a fit cannot set (unless it is
+  itself a free parameter). A quoted species pattern (``"A(b)"``, for a pre-equilibration
+  protocol) is not checked when the configuration loads. The simulator checks it.
+
   ``perturbations: none`` declares a condition that **changes nothing** (``none`` is
   caseless, and must be the whole list: ``none, kdeg = 2`` is refused). Its use is as a
   ``preequilibrate:`` condition that equilibrates the model **as it stands** — free
@@ -968,6 +976,9 @@ Parameter and Model Specification
   model is a series of statements that specify how to change ``basemodel`` to make the mutant model. The statements 
   have the format [variable][operator][value] ; for example ``a__FREE=0`` or ``b__FREE*2``. Supported operators are 
   ``=``, ``+``, ``-``, ``*``, ``/``.
+
+  Each variable must be in the base model, spelled with the same letter case, as for the
+  target of a ``condition:`` line.
 
   Default: None
 

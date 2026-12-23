@@ -1417,7 +1417,11 @@ class BNGLModel(Model):
         # mutated model value, so it reads this snapshot, not ``params``.
         param_values = {p.name: p.value for p in self.param_set}
         params = dict(param_values)
+        settable = self._settable_names()
         for mi in mut:
+            if not (mi.name in settable or mi.name in param_values
+                    or getattr(mi, 'is_species', False)):
+                raise unmatched_target_error(mut, mi, self.name, 'parameter')
             if mi.name in params:
                 base = params[mi.name]
             elif getattr(mi, 'is_species', False):
@@ -1435,6 +1439,10 @@ class BNGLModel(Model):
         mut_pset = PSet(mut_param_list)
         mut_model = self.copy_with_param_set(mut_pset)
         return mut_model
+
+    def _settable_names(self):
+        """The names a mutation of this model can set."""
+        return set(getattr(self, 'model_param_names', ())) | set(getattr(self, 'param_names', ()))
 
     def _load_simdata(self, folder, filename):
         """
@@ -1775,7 +1783,10 @@ class NetModel(BNGLModel):
             elif re.match(r'end\s+parameters', l.strip()):
                 in_params_block = False
             elif in_params_block:
-                m = re.match(r'(\s+)(\d+)\s+([A-Za-z_]\w*)(\s+)([-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?)(?=\s+)', l)
+                # The value may be a number or an expression (`4 Btot  Atot*2  # ConstantExpression`).
+                # Only numbers were replaced, so a mutant or condition on such a parameter was
+                # dropped (#832).
+                m = re.match(r'(\s+)(\d+)\s+([A-Za-z_]\w*)(\s+)\S', l)
                 if m:
                     if m.group(3) in pset.keys():
                         lines_copy[i] = f'{m.group(1)}{m.group(2)} {m.group(3)}{m.group(4)}{str(pset[m.group(3)])}\n'
@@ -1785,6 +1796,20 @@ class NetModel(BNGLModel):
         newmodel.bng_command = self.bng_command
         newmodel.param_set = pset
         return newmodel
+
+    def _settable_names(self):
+        """The names in the ``.net`` file's parameters block."""
+        names, in_params_block = set(), False
+        for line in self.netfile_lines:
+            if re.match(r'\s*begin\s+parameters', line):
+                in_params_block = True
+            elif in_params_block:
+                if re.match(r'\s*end\s+parameters', line):
+                    break
+                m = re.match(r'\s*\d+\s+([A-Za-z_]\w*)', line)
+                if m:
+                    names.add(m.group(1))
+        return names
 
     def save(self, file_prefix):
         net_text = ''.join(self.netfile_lines)
@@ -2301,10 +2326,11 @@ class SbmlModelNoTimeout(Model):
         value derived from an earlier one reads it updated."""
         param_values = {p: self.param_set[p] for p in self.param_set.keys()}
         for mi in mut:
-            if mi.name in self.param_names:
-                self._write_initial_value(
-                    runner, mi.name, mi.mutate(self._read_initial_value(runner, mi.name), param_values))
-                self._reset(runner)
+            if mi.name not in self.param_names:
+                raise unmatched_target_error(mut, mi, self.name)
+            self._write_initial_value(
+                runner, mi.name, mi.mutate(self._read_initial_value(runner, mi.name), param_values))
+            self._reset(runner)
 
     def _prepare_runner(self, mut=None):
         """A runner holding my PSet and, if given, the MutationSet mut, reset to start a run.
@@ -3041,6 +3067,17 @@ class MutationSet:
 
     def __iter__(self):
         return iter(self.mutations)
+
+
+def unmatched_target_error(mut, mi, model_name, kinds='species or global parameter'):
+    """The error for a mutation ``mi`` of ``mut`` whose target the model does not have (#838).
+    The configuration refuses one when it loads, so this is reached by a model that did not
+    come from a load: one resumed from an older backup, or built in Python."""
+    return PybnfError(
+        f"Mutant or condition '{mut.suffix}' perturbs '{mi.name}', but model '{model_name}' has no "
+        f"{kinds} with that name, so the perturbation would have no effect.",
+        hint="A resumed fit keeps the models of the run it continues. If the configuration file "
+             "has been corrected since that run, start a new fit instead of resuming it.")
 
 
 class ModelError(Exception):

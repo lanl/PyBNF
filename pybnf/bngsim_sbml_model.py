@@ -22,6 +22,7 @@ from .pset import (
     MutationSet,
     ParamScan,
     TimeCourse,
+    unmatched_target_error,
 )
 from ._seed import resolve_action_seed
 from ._bngsim_seeding import (
@@ -1293,7 +1294,7 @@ class BngsimSbmlModelNoTimeout(Model):
         for mi in mut:
             current = self._get_model_value_if_present(sbml_model, mi.name)
             if current is None:
-                continue
+                raise unmatched_target_error(mut, mi, self.name)
             self._set_model_value_if_present(
                 sbml_model,
                 mi.name,
@@ -1469,7 +1470,7 @@ class BngsimSbmlModelNoTimeout(Model):
         for mi in mut:
             current = self._get_engine_value_if_present(engine_model, mi.name)
             if current is None:
-                continue
+                raise unmatched_target_error(mut, mi, self.name)
             new_value = _mutate_scalar(current, mi.operation, mi.amount(param_values))
             if self._set_engine_value_if_present(engine_model, mi.name, new_value):
                 touched_species = True
