@@ -2437,7 +2437,7 @@ def test_a_backup_made_before_990_is_refused_once_its_trajectories_hold_rows(tmp
     from pybnf.pybnf import _load_resumed_algorithm
     am = algorithms.Adaptive_MCMC(_make_config(tmp_path, 2, UNIFORM_VARS,
                                                output_trajectory=['y']))
-    am.start_run()
+    pending = am.start_run()
     am.iteration = [9, 9]
     runs = tmp_path / 'Results' / 'A_MCMC' / 'Runs'
     for chain in (0, 1):
@@ -2447,7 +2447,7 @@ def test_a_backup_made_before_990_is_refused_once_its_trajectories_hold_rows(tmp
     assert '_appended_file_sizes' not in vars(am)  # older than #933 too
     backup = tmp_path / 'alg_backup.bp'
     with open(backup, 'wb') as f:
-        pickle.dump((am, []), f)
+        pickle.dump((am, pending), f)
     before = {p.name: p.read_bytes() for p in runs.iterdir()}
     capsys.readouterr()
     if rows:
@@ -2490,7 +2490,7 @@ def test_a_backup_made_before_859_is_refused_once_its_trajectories_hold_rows(tmp
     from pybnf.pybnf import _load_resumed_algorithm
     am = algorithms.Adaptive_MCMC(_make_config(tmp_path, 2, UNIFORM_VARS, output_trajectory=['y'],
                                                burn_in=1, adaptive=10, sample_every=1))
-    am.start_run()
+    pending = am.start_run()
     for chain in (0, 1):
         am.got_result(_parabola_result('iter0run%d' % chain, [1.0, 2.0, 3.0]))
     am.got_result(_parabola_result('iter1run0', [4.0, 5.0, 6.0], score=0.0))
@@ -2504,7 +2504,7 @@ def test_a_backup_made_before_859_is_refused_once_its_trajectories_hold_rows(tmp
     am._appended_file_sizes = am._appended_file_sizes_now()   # made after #933, as a checkpoint
     backup = tmp_path / 'alg_backup.bp'
     with open(backup, 'wb') as f:
-        pickle.dump((am, []), f)
+        pickle.dump((am, pending), f)
     before = {p.name: p.read_bytes() for p in runs.iterdir()}
     if rows:
         with pytest.raises(PybnfError) as info:

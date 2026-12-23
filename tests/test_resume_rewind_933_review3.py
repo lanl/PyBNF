@@ -100,7 +100,7 @@ def test_the_case_the_990_note_was_for_is_refused_before_prepare_resume(tmp_path
             with open(backup, 'rb') as f:
                 alg, _pending = pickle.load(f)
             try:
-                _continue_resumed_algorithm(alg, SimpleNamespace(resume=0))
+                _continue_resumed_algorithm(alg, SimpleNamespace(resume=0), _pending)
             finally:
                 assert 'trajectory_suffixes' not in vars(alg)    # prepare_resume did not run
     assert info.value.log_message == (

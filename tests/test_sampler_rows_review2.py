@@ -227,7 +227,7 @@ def test_which_am_backups_are_refused_and_why(tmp_path, lengths_recorded, one_ro
         alg, _pending, _config = _load_resumed_algorithm(backup, SimpleNamespace(resume=0),
                                                          continue_now=False)
         assert _files(tmp_path / 'out') == before
-        _continue_resumed_algorithm(alg, SimpleNamespace(resume=0))
+        _continue_resumed_algorithm(alg, SimpleNamespace(resume=0), _pending)
         assert 'factor' not in vars(alg)
         assert alg.scores.shape == (CHAINS,)
         assert alg.parameter_index.shape == (CHAINS, len(alg.variables))
@@ -240,7 +240,7 @@ def test_which_am_backups_are_refused_and_why(tmp_path, lengths_recorded, one_ro
     with open(backup, 'rb') as f:                    # and at the gate main passes next
         alg, _pending = pickle.load(f)
     with pytest.raises(PybnfError) as info:
-        _continue_resumed_algorithm(alg, SimpleNamespace(resume=0))
+        _continue_resumed_algorithm(alg, SimpleNamespace(resume=0), _pending)
     assert refusal in info.value.log_message, info.value.log_message
     assert _files(tmp_path / 'out') == before
     assert Path(backup).is_file()

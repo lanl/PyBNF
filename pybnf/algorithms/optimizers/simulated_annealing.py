@@ -147,15 +147,19 @@ class SimulatedAnnealing(Algorithm):
         if proposed is None:
             return self._finish_chain(index, 'max_iterations was reached')
         proposed.name = 'iter%irun%i' % (self.iteration[index], index)
-        if self.staged:
-            out = [proposed] + self.staged
-            self.staged = []
-            return out
-        return [proposed]
+        return [proposed] + self._take_staged()
+
+    def _take_staged(self):
+        """The PSets of the chains :meth:`add_iterations` restarted, to submit with the first
+        result of the resumed run, whatever that result leads to. Empty from then on."""
+        staged, self.staged = self.staged, []
+        return staged
 
     def _finish_chain(self, index, reason):
-        """Mark chain ``index`` done. Returns ``'STOP'`` once every chain is
-        done, else ``[]`` (this chain idles while the others keep running)."""
+        """Mark chain ``index`` done. Returns ``'STOP'`` once every chain is done. Until then
+        this chain idles while the others keep running, so it returns no PSet of its own, only
+        those of chains waiting to restart: if this was the last chain running, nothing else
+        would submit them, and the run would end without them."""
         if not self.finished[index]:
             self.finished[index] = True
             logger.info('Finished replicate %i because %s.' % (index, reason))
@@ -164,7 +168,7 @@ class SimulatedAnnealing(Algorithm):
             if self.attempts:
                 print0('Overall move accept rate: %f' % (self.accepted / self.attempts))
             return 'STOP'
-        return []
+        return self._take_staged()
 
     def _propose(self, index):
         """Advance chain ``index`` by one iteration and return its next PSet, or
@@ -198,12 +202,12 @@ class SimulatedAnnealing(Algorithm):
         """Extend the budget by ``n`` iterations, restarting any chain that had
         already finished at ``max_iterations`` (mirrors the resume behavior of the
         other iterative methods); chains that finished by reaching ``beta_max``
-        stay finished."""
+        stay finished, and with ``n = 0`` so do the others."""
         oldmax = self.max_iterations
         self.max_iterations += n
         for index in range(self.num_parallel):
-            if self.iteration[index] >= oldmax and self.current_pset[index] is not None \
-                    and self.betas[index] < self.beta_max:
+            if oldmax <= self.iteration[index] < self.max_iterations \
+                    and self.current_pset[index] is not None and self.betas[index] < self.beta_max:
                 self.finished[index] = False
                 ps = self.choose_new_pset(self.current_pset[index])
                 ps.name = 'iter%irun%i' % (self.iteration[index], index)

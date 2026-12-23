@@ -35,7 +35,7 @@ PyBNF accepts the following command-line flags:
   Automatically overwrite existing output folders without prompting.
 
 ``-r [N]``
-  Resume a previous fitting run. Optionally pass a number to add that many iterations.
+  Resume a previous fitting run. Optionally pass a number to add that many iterations. They are added once: if you stop the resumed run or it crashes, finish it with ``-r`` alone.
 
 ``-l LOG_PREFIX``
   Custom prefix for log file names.

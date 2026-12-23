@@ -42,6 +42,7 @@ from ..budget import format_duration
 from ..registry import FIT_TYPE_REGISTRY
 
 from abc import ABC, abstractmethod
+import contextlib
 import logging
 import numpy as np
 import os
@@ -1548,18 +1549,8 @@ class Algorithm(ABC):
         # Save a backup of the PSets
         self.output_results(name='backup', no_move=True)
 
-        # How long each file the run appends to is at this checkpoint, so that a resume can cut
-        # off what the run writes after it, which the resumed run writes again (#933).
-        self._appended_file_sizes = self._appended_file_sizes_now()
-
-        # Pickle the algorithm
-        # Save to a temporary file first, so we can't get interrupted and left with no backup.
-        picklepath = '{}/alg_backup.bp'.format(self.config.config['output_dir'])
-        temppicklepath = '{}/alg_backup_temp.bp'.format(self.config.config['output_dir'])
         try:
-            with open(temppicklepath, 'wb') as f:
-                pickle.dump((self, pending_psets), f)
-            os.replace(temppicklepath, picklepath)
+            self._save_backup_pickle(pending_psets)
         except IOError as e:
             logger.exception('Failed to save backup of algorithm')
             print1('Failed to save backup of the algorithm.\nSee log for more information')
@@ -1573,6 +1564,58 @@ class Algorithm(ABC):
         # -- and a kill during it must not leave the resume state a whole interval behind the
         # parameter sets it belongs with.
         self._checkpoint_information_criteria()
+
+    def _save_backup_pickle(self, pending_psets):
+        """Write alg_backup.bp: this algorithm and the PSets that are out for evaluation."""
+        # How long each file the run appends to is at this checkpoint, so that a resume can cut
+        # off what the run writes after it, which the resumed run writes again (#933).
+        self._appended_file_sizes = self._appended_file_sizes_now()
+
+        # Save to a temporary file first, so we can't get interrupted and left with no backup.
+        os.replace(self._write_temporary_backup(pending_psets),
+                   '{}/alg_backup.bp'.format(self.config.config['output_dir']))
+
+    def _write_temporary_backup(self, pending_psets):
+        temppicklepath = '{}/alg_backup_temp.bp'.format(self.config.config['output_dir'])
+        try:
+            with open(temppicklepath, 'wb') as f:
+                pickle.dump((self, pending_psets), f)
+        except OSError:
+            # Part of a backup is of no use, and would take up room on a disk that may be full.
+            with contextlib.suppress(OSError):
+                os.remove(temppicklepath)
+            raise
+        return temppicklepath
+
+    def check_backup_can_be_saved(self, pending_psets):
+        """Refuse ``-r N`` if :meth:`save_added_iterations` could not save the run, while its files
+        are still as they were. This writes the run as loaded to the temporary file, which that
+        save then writes again."""
+        try:
+            self._write_temporary_backup(pending_psets)
+        except OSError as e:
+            raise self._cannot_save_added_iterations(e)
+
+    def save_added_iterations(self, pending_psets):
+        """Save the run ``-r N`` has just extended, before it starts.
+
+        The checkpoint it was loaded from has the budget from before the extension. A run that
+        ended, or was stopped, before its next checkpoint left that one in place, and the N
+        iterations were lost: another ``-r N`` counted from the old budget, and a bare ``-r``
+        finished the shorter run. Only the pickle is written. sorted_params_backup.txt, which a
+        resume reads beside it, is already the one of this checkpoint."""
+        try:
+            self._save_backup_pickle(pending_psets)
+        except OSError as e:
+            raise self._cannot_save_added_iterations(e)
+
+    def _cannot_save_added_iterations(self, error):
+        output_dir = self.config.config['output_dir']
+        return PybnfError(
+            'Could not save the extended run in %s: %s' % (output_dir, error),
+            'PyBNF could not save the run with the iterations you added to it in %s (%s), so '
+            'it did not start. A later resume would not have counted them.' % (output_dir, error),
+            hint='Make sure that folder can be written to and has free space, then resume again.')
 
     def _appended_files(self):
         """The files this algorithm appends a row to as it runs, as paths.
@@ -2076,7 +2119,7 @@ class Algorithm(ABC):
         backed_up = True
         while True:
             if sim_count % backup_every == 0 and not backed_up:
-                self.backup(set([pending[fut][0] for fut in pending]))
+                self.backup(self._pending_psets(pending))
                 backed_up = True
             try:
                 f, res = next(pool)
@@ -2131,6 +2174,17 @@ class Algorithm(ABC):
             logger.debug('Submitting %d new Jobs' % len(new_futures))
             pool.update(new_futures)
         return sim_count
+
+    @staticmethod
+    def _pending_psets(pending):
+        """The PSets of ``pending``, which a resumed run submits again: each once, although it is
+        several jobs under smoothing or parallelize_models, and in the order they went out. (One
+        that was scored early because one of its jobs failed is still among them, see #918.)
+
+        Two PSets with equal values both count. They used to be collected in a set, which kept one
+        of them, because a PSet is compared by its values. A resumed ``de`` run then waited for a
+        result that never came, and ended there with exit code 0."""
+        return list({id(pset): pset for pset, _ in pending.values()}.values())
 
     def _budget_spent(self):
         """Whether this fit's total wall-clock budget (``wall_time_fit``) is gone.
