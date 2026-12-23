@@ -264,6 +264,16 @@ def _load_resumed_algorithm(continue_file, cmdline_args, continue_now=True):
     else:
         print0('Resuming a fitting run')
 
+    # With nothing to submit, alg.run would take the run for a new one and start it over.
+    if not pending:
+        output_dir = config.config['output_dir']
+        raise PybnfError(
+            f'No parameter set is waiting to be evaluated in the backup {continue_file}',
+            f'The run saved in {output_dir} cannot be continued: at its last checkpoint, no '
+            'parameter set was waiting to be evaluated. This happens when a run stops because '
+            'it has nothing left to try. Its results are in the Results folder.',
+            hint='Start a new run with the max_iterations you want.')
+
     # What would make the rest of a resumed sampler run wrong or empty is refused here, with the
     # max_iterations -r N gives it (#860, #921); how it started is not rechecked. Before
     # add_iterations, because mh and pt restart their finished chains there, which records a
@@ -299,8 +309,11 @@ def _continue_resumed_algorithm(alg, cmdline_args, pending):
     cluster that fails to start, leaves a finished run's files whole. Each algorithm names the
     files it appends to, so a refiner's backup cuts back none of the sampler's. Last, a run given
     more iterations is saved with them, so that they still count if it is resumed again before it
-    writes another checkpoint. ``pending`` is what that needs besides ``alg``.
+    writes another checkpoint. ``pending`` is what that needs besides ``alg``. Whether it can be
+    saved is checked first, so that a run refused for that is left as it was.
     """
+    if cmdline_args.resume:
+        alg.check_backup_can_be_saved(pending)
     alg.rewind_appended_files()
     alg.add_iterations(cmdline_args.resume)
     alg.prepare_resume()
@@ -864,7 +877,11 @@ def main():
                 client = None
             if continue_file:
                 # Only now, with nothing left that can stop the resume first (#933).
-                _continue_resumed_algorithm(alg, cmdline_args, pending)
+                try:
+                    _continue_resumed_algorithm(alg, cmdline_args, pending)
+                except PybnfError:
+                    alg = None      # it did not start, so cleanup() has nothing to write
+                    raise
             # Run the algorithm!
             logger.debug('Algorithm initialization')
             alg.run(client, resume=pending, debug=debug)

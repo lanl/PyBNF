@@ -1571,11 +1571,23 @@ class Algorithm(ABC):
         self._appended_file_sizes = self._appended_file_sizes_now()
 
         # Save to a temporary file first, so we can't get interrupted and left with no backup.
-        picklepath = '{}/alg_backup.bp'.format(self.config.config['output_dir'])
+        os.replace(self._write_temporary_backup(pending_psets),
+                   '{}/alg_backup.bp'.format(self.config.config['output_dir']))
+
+    def _write_temporary_backup(self, pending_psets):
         temppicklepath = '{}/alg_backup_temp.bp'.format(self.config.config['output_dir'])
         with open(temppicklepath, 'wb') as f:
             pickle.dump((self, pending_psets), f)
-        os.replace(temppicklepath, picklepath)
+        return temppicklepath
+
+    def check_backup_can_be_saved(self, pending_psets):
+        """Refuse ``-r N`` if :meth:`save_added_iterations` could not save the run, while its files
+        are still as they were. This writes the run as loaded to the temporary file, which that
+        save then writes again."""
+        try:
+            self._write_temporary_backup(pending_psets)
+        except OSError as e:
+            raise self._cannot_save_added_iterations(e)
 
     def save_added_iterations(self, pending_psets):
         """Save the run ``-r N`` has just extended, before it starts.
@@ -1588,13 +1600,15 @@ class Algorithm(ABC):
         try:
             self._save_backup_pickle(pending_psets)
         except OSError as e:
-            output_dir = self.config.config['output_dir']
-            raise PybnfError(
-                'Could not save the extended run in %s: %s' % (output_dir, e),
-                'PyBNF could not save the run with the iterations you added to it in %s (%s), so '
-                'it did not start. A later resume would not have counted them.' % (output_dir, e),
-                hint='Make sure that folder can be written to and has free space, then resume '
-                     'again.')
+            raise self._cannot_save_added_iterations(e)
+
+    def _cannot_save_added_iterations(self, error):
+        output_dir = self.config.config['output_dir']
+        return PybnfError(
+            'Could not save the extended run in %s: %s' % (output_dir, error),
+            'PyBNF could not save the run with the iterations you added to it in %s (%s), so '
+            'it did not start. A later resume would not have counted them.' % (output_dir, error),
+            hint='Make sure that folder can be written to and has free space, then resume again.')
 
     def _appended_files(self):
         """The files this algorithm appends a row to as it runs, as paths.
@@ -2095,7 +2109,7 @@ class Algorithm(ABC):
         backed_up = True
         while True:
             if sim_count % backup_every == 0 and not backed_up:
-                self.backup(set([pending[fut][0] for fut in pending]))
+                self.backup(self._pending_psets(pending))
                 backed_up = True
             try:
                 f, res = next(pool)
@@ -2150,6 +2164,16 @@ class Algorithm(ABC):
             logger.debug('Submitting %d new Jobs' % len(new_futures))
             pool.update(new_futures)
         return sim_count
+
+    @staticmethod
+    def _pending_psets(pending):
+        """The PSets of ``pending`` that a resumed run has to submit again: each once, although it
+        is several jobs under smoothing or parallelize_models, and in the order they went out.
+
+        Two PSets with equal values both count. They used to be collected in a set, which kept one
+        of them, because a PSet is compared by its values. A resumed ``de`` run then waited for a
+        result that never came, and ended there with exit code 0."""
+        return list({id(pset): pset for pset, _ in pending.values()}.values())
 
     def _budget_spent(self):
         """Whether this fit's total wall-clock budget (``wall_time_fit``) is gone.

@@ -1,6 +1,6 @@
-"""The iterations ``-r N`` adds to a run are all made, however the run ends or is resumed again.
+"""The iterations ``-r N`` adds to a run are not lost when it ends early or is resumed again.
 
-Two ways they were not:
+Two ways they were:
 
 * a run extended with ``-r N`` that ended, or was stopped, before its next checkpoint left the
   checkpoint it was loaded from, with the old ``max_iterations``. Another ``-r N`` then counted
@@ -12,6 +12,7 @@ The runs go through ``main()``. The jobs are scored in this process and handed b
 order, so nothing depends on timing. The oracles are iteration numbers and job names worked out
 by hand, and the same run made in one piece.
 """
+import pickle
 import re
 
 import pytest
@@ -176,21 +177,45 @@ def test_an_extension_stopped_before_its_first_checkpoint_is_finished_by_a_bare_
     assert code == 0 and _last_iteration(tmp_path, ran) == end + 4
 
 
-def test_an_extension_that_cannot_be_saved_is_refused_before_it_runs(
+def _files(folder):
+    return {path: path.read_bytes() for path in folder.rglob('*') if path.is_file()}
+
+
+def test_an_extension_that_cannot_be_saved_is_refused_and_changes_nothing(
         tmp_path, monkeypatch, capsys):
     lines = _conf('mh', 12)
     assert _run(monkeypatch, tmp_path, lines)[0] == 0
     in_the_way = tmp_path / 'out' / 'alg_backup_temp.bp'
     in_the_way.mkdir()                       # opening it for writing raises an OSError
+    before = _files(tmp_path / 'out')
     capsys.readouterr()
     code, ran, _ = _run(monkeypatch, tmp_path, lines, '-r', '2')
-    assert code == 1 and ran == []
+    assert code == 1 and ran == [] and _files(tmp_path / 'out') == before
     said = ' '.join(capsys.readouterr().out.split())
     assert 'could not save the run with the iterations you added to it' in said
     in_the_way.rmdir()
     code, ran, _ = _run(monkeypatch, tmp_path, lines, '-r', '2')
     assert code == 0 and _last_iteration(tmp_path, ran) == 13          # iterations 0 to 13 are 14
     assert _sampled_iterations(tmp_path) == [[n, c] for n in range(5, 15) for c in range(4)]
+
+
+def test_a_backup_with_nothing_to_submit_is_refused(tmp_path, monkeypatch, capsys):
+    """A run that stopped with nothing left to try can have a checkpoint like this. ``-r 2`` took
+    it for a new run, and started again from generation 0."""
+    lines = _conf('de', 12)
+    assert _run(monkeypatch, tmp_path, lines)[0] == 0
+    finished = tmp_path / 'out' / 'alg_finished.bp'
+    with open(finished, 'rb') as f:
+        alg, pending = pickle.load(f)
+    assert len(pending) == 4
+    with open(finished, 'wb') as f:
+        pickle.dump((alg, []), f)
+    before = _files(tmp_path / 'out')
+    capsys.readouterr()
+    code, ran, _ = _run(monkeypatch, tmp_path, lines, '-r', '2')
+    assert code == 1 and ran == [] and _files(tmp_path / 'out') == before
+    said = ' '.join(capsys.readouterr().out.split())
+    assert 'no parameter set was waiting to be evaluated' in said
 
 
 # Two sa chains. Chain 0 only goes downhill, so it never cools and ends at max_iterations. Each
