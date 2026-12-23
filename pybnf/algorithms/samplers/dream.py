@@ -135,6 +135,8 @@ class DreamAlgorithm(BayesianAlgorithm):
         self.gen_cr_indices = [None] * self.num_parallel
         self.gen_x_old = [None] * self.num_parallel
         self.gen_x_std = np.ones(self.n_dim)
+        # (crossover index, squared distance) of each chain's move this generation, or None.
+        self.gen_cr_moves = [None] * self.num_parallel
 
         # ZS archive: external archive of past states for proposal generation
         m0 = config.config['archive_size']
@@ -246,7 +248,7 @@ class DreamAlgorithm(BayesianAlgorithm):
         self.mt_selected = [None] * n         # the chosen candidate Y (dict)
         self.mt_ref_terms = [[] for _ in range(n)]    # per emitted reference: snooker log-term
         self.mt_refs_expected = [0] * n       # # of emitted (in-bounds) references awaited
-        self.mt_ref_logw = [[] for _ in range(n)]     # buffered arrived reference log-weights
+        self.mt_ref_logw = [[] for _ in range(n)]     # buffered arrived references: (number, log-weight)
         self.mt_cur_logw = [0.0] * n          # current-state (k-th) reference log-weight
         self._cov_L = None       # Cholesky factor of the covariance estimate
         self._cov_L_inv = None   # Inverse of the Cholesky factor (whitening matrix)
@@ -270,6 +272,18 @@ class DreamAlgorithm(BayesianAlgorithm):
         self.archive_outputs = [None] * self.archive_m0
         logger.info('Initialized ZS archive with %d entries (d=%d)' % (self.archive_m0, self.n_dim))
         return first_psets
+
+    def prepare_resume(self):
+        """Fill in what a backup from before the draws stopped depending on completion order
+        does not hold. A release's backup is such a one, and is accepted if the run had not yet
+        written a row of samples or diagnostics (:meth:`check_appended_files`).
+
+        It added each chain's move to the crossover totals at once, so none is waiting. The
+        weights of the reference points already in have no numbers; they are put first."""
+        super().prepare_resume()
+        if 'gen_cr_moves' not in vars(self):
+            self.gen_cr_moves = [None] * self.num_parallel
+            self.mt_ref_logw = [[(-1, logw) for logw in logws] for logws in self.mt_ref_logw]
 
     def _proposal_pset(self, xp_vec):
         """Materialize a proposal vector (in sampling space ``u``) into a PSet
@@ -523,20 +537,16 @@ class DreamAlgorithm(BayesianAlgorithm):
             if self.gen_x_old[index] is not None:
                 diff_vec = x_new_vec - self.gen_x_old[index]
                 sd_dist = np.sum((diff_vec / np.maximum(self.gen_x_std, 1e-10)) ** 2)
-                self.cr_total_distance[self.gen_cr_indices[index]] += sd_dist
-                self.cr_usage_count[self.gen_cr_indices[index]] += 1
+                self.gen_cr_moves[index] = (self.gen_cr_indices[index], sd_dist)
 
         # Record that this individual is complete
         self.wait_for_sync[index] = True
         self.iteration[index] += 1
         self.acceptance_rates[index] = self.acceptances[index] / self.iteration[index]
 
-        # Update histograms and trajectories if necessary
+        # Record the draw if necessary
         if self.iteration[index] % self.sample_every == 0 and self.iteration[index] > self.burn_in:
             self.sample_pset(self.current_pset[index], self.ln_current_P[index], index)
-        if (self.iteration[index] % (self.sample_every * self.output_hist_every) == 0
-            and self.iteration[index] > self.burn_in):
-            self.update_histograms('_%i' % self.iteration[index])
 
         # Wait for the entire generation to finish, then build + return the next
         # generation of proposals (one per chain). Shared with the multi-try
@@ -582,12 +592,30 @@ class DreamAlgorithm(BayesianAlgorithm):
 
     def _advance_generation(self, index):
         """Per-generation barrier housekeeping run once all chains are synced:
-        reset ``wait_for_sync``, check the stopping conditions (max iterations,
+        reset ``wait_for_sync``, add up the crossover distances, write the periodic
+        histograms, check the stopping conditions (max iterations,
         convergence), print progress, reset outlier chains, adapt CR, grow the
         ZS archive, and snapshot the population mean/std for CR distance. Returns
-        ``'STOP'`` to end the run, else ``None``. Shared verbatim by both
-        engines, so this is byte-identical to the classic barrier."""
+        ``'STOP'`` to end the run, else ``None``. Shared by both
+        engines."""
         self.wait_for_sync = [False] * self.num_parallel
+
+        # Add up the moves in chain order. The last bits of a sum depend on its order, and
+        # these totals set the crossover probabilities, so adding each move as its chain
+        # finished made them depend on which chain finished first.
+        for i, move in enumerate(self.gen_cr_moves):
+            if move is not None:
+                cr_idx, sd_dist = move
+                self.cr_total_distance[cr_idx] += sd_dist
+                self.cr_usage_count[cr_idx] += 1
+                self.gen_cr_moves[i] = None
+
+        # The periodic histograms and credible intervals, once every chain's draw is recorded.
+        # A multi-try chain whose trials all failed records its draw without coming through
+        # _mt_accept, so writing them there left its draw out if it was the last to finish.
+        if (self.iteration[index] % (self.sample_every * self.output_hist_every) == 0
+                and self.iteration[index] > self.burn_in):
+            self.update_histograms('_%i' % self.iteration[index])
 
         if min(self.iteration) >= self.max_iterations:
             self.update_histograms('_final')
@@ -713,14 +741,20 @@ class DreamAlgorithm(BayesianAlgorithm):
         self.total_evaluations += 1
         name = res.pset.name
         index = self._chain_index_from_name(name)
-        m = re.search(r'(try|ref)(\d+)$', name)
-        if m is None:
+        phase, sub = self._mt_phase_and_number(name)
+        if phase is None:
             # Initial generation: no MTM yet (ln_current_P is nan -> forced accept).
             return self._mt_bootstrap(res, index)
-        phase, sub = m.group(1), int(m.group(2))
         if phase == 'try':
             return self._mt_handle_trial(res, index, sub)
         return self._mt_handle_reference(res, index, sub)
+
+    @staticmethod
+    def _mt_phase_and_number(name):
+        """``('try', i)`` or ``('ref', i)`` for the i-th trial or reference point a chain
+        submitted this generation, or ``(None, None)`` for the initial population."""
+        m = re.search(r'(try|ref)(\d+)$', name)
+        return (m.group(1), int(m.group(2))) if m else (None, None)
 
     def _mt_bootstrap(self, res, index):
         """Accept an initial-population evaluation (iter0). ``ln_current_P``
@@ -748,8 +782,10 @@ class DreamAlgorithm(BayesianAlgorithm):
 
     def _mt_handle_trial(self, res, index, sub):
         """Buffer a completed candidate (trial) for chain ``index``. When all of
-        the chain's in-bounds trials are in, select the preferred candidate and
-        emit the reference set."""
+        the chain's in-bounds trials are in, put them in the order they were
+        submitted, since the selection picks one by position and the draws must not
+        depend on which finished first, then select the preferred candidate and emit
+        the reference set."""
         meta = self.mt_trial_meta[index][sub]
         lnposterior = self.ln_prior(res.pset) - res.score
         self.mt_trials[index].append({
@@ -762,6 +798,7 @@ class DreamAlgorithm(BayesianAlgorithm):
         })
         if len(self.mt_trials[index]) < self.mt_trials_expected[index]:
             return []
+        self.mt_trials[index].sort(key=lambda t: self._mt_phase_and_number(t['pset'].name)[1])
         return self._mt_select_and_emit_references(index)
 
     def _mt_select_and_emit_references(self, index):
@@ -818,11 +855,13 @@ class DreamAlgorithm(BayesianAlgorithm):
 
     def _mt_handle_reference(self, res, index, sub):
         """Buffer a completed reference point. When all in-bounds references are
-        in, run the multiple-try accept."""
+        in, run the multiple-try accept, which sums their weights in the order they
+        were submitted."""
         lnposterior = self.ln_prior(res.pset) - res.score
-        self.mt_ref_logw[index].append(lnposterior + self.mt_ref_terms[index][sub])
+        self.mt_ref_logw[index].append((sub, lnposterior + self.mt_ref_terms[index][sub]))
         if len(self.mt_ref_logw[index]) < self.mt_refs_expected[index]:
             return []
+        self.mt_ref_logw[index].sort(key=lambda ref: ref[0])
         return self._mt_accept(index)
 
     def _mt_accept(self, index):
@@ -834,7 +873,8 @@ class DreamAlgorithm(BayesianAlgorithm):
         crossover value, then hand off to the barrier."""
         sel = self.mt_selected[index]
         trial_logws = np.array([t['lnpost'] + t['snooker_term'] for t in self.mt_trials[index]])
-        ref_logws = np.array(self.mt_ref_logw[index] + [self.mt_cur_logw[index]])
+        ref_logws = np.array([logw for _, logw in self.mt_ref_logw[index]]
+                             + [self.mt_cur_logw[index]])
         if (np.isnan(sel['lnpost'])
                 or np.any(np.isnan(trial_logws))
                 or np.any(np.isnan(ref_logws))):
@@ -858,17 +898,13 @@ class DreamAlgorithm(BayesianAlgorithm):
         if not self.cr_frozen and sel['cr_idx'] is not None and self.gen_x_old[index] is not None:
             diff_vec = self._param_vec(self.current_pset[index]) - self.gen_x_old[index]
             sd_dist = np.sum((diff_vec / np.maximum(self.gen_x_std, 1e-10)) ** 2)
-            self.cr_total_distance[sel['cr_idx']] += sd_dist
-            self.cr_usage_count[sel['cr_idx']] += 1
+            self.gen_cr_moves[index] = (sel['cr_idx'], sd_dist)
 
         self.wait_for_sync[index] = True
         self.iteration[index] += 1
         self.acceptance_rates[index] = self.acceptances[index] / self.iteration[index]
         if self.iteration[index] % self.sample_every == 0 and self.iteration[index] > self.burn_in:
             self.sample_pset(self.current_pset[index], self.ln_current_P[index], index)
-        if (self.iteration[index] % (self.sample_every * self.output_hist_every) == 0
-            and self.iteration[index] > self.burn_in):
-            self.update_histograms('_%i' % self.iteration[index])
 
         return self._run_barrier(index, self._build_generation_multitry)
 
