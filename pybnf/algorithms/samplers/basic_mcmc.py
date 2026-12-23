@@ -397,14 +397,30 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
         self.report_constraint_satisfaction('_end')
 
     def add_iterations(self, n):
+        """Extend the run by ``n`` iterations per chain, and restart the chains that had already
+        finished when the backup was made, so that each goes on as it would have if the run had
+        been this long from the start.
+
+        A finished chain's last iteration was counted and recorded when it got there, so it is
+        not opened again (``advance=False``), as after a replica exchange (#710). Opening
+        another one here recorded the chain's current point a second time, for an iteration with
+        no proposal, and at an exchange iteration it carried the chain past the exchange, so
+        that the chains exchanged at different iterations and the run stopped short of
+        ``max_iterations``, waiting for a chain that had finished. Which chains had finished
+        depends on the order the simulations came back in.
+        """
         oldmax = self.max_iterations
         self.max_iterations += n
-        # Any chains that already completed need to be restarted with a new proposed parameter set
         for index in range(self.num_parallel):
-            if self.iteration[index] >= oldmax:
-                ps = self.try_to_choose_new_pset(index)
-                if ps:
-                    # Add to a list of new psets to run that will be submitted when the first result comes back.
-                    ps.name = 'iter%irun%i' % (self.iteration[index], index)
-                    logger.debug(f'Added PSet {ps.name} to BayesAlgorithm.staged to resume a chain')
-                    self.staged.append(ps)
+            if not oldmax <= self.iteration[index] < self.max_iterations:
+                continue                     # still running, or (with n = 0) still finished
+            if self.iteration[index] % self.exchange_every == 0:
+                # An exchange is due here. The chain waits for the others, as in
+                # _advance_iteration, which stopped it as finished before it came to that.
+                self.wait_for_sync[index] = True
+                continue
+            ps = self.try_to_choose_new_pset(index, advance=False)
+            # Add to a list of new psets to run that will be submitted when the first result comes back.
+            ps.name = 'iter%irun%i' % (self.iteration[index], index)
+            logger.debug(f'Added PSet {ps.name} to BayesAlgorithm.staged to resume a chain')
+            self.staged.append(ps)
