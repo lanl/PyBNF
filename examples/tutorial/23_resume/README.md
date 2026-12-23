@@ -41,6 +41,7 @@ Two rules worth knowing:
 - On an **interrupted** run (`alg_backup.bp` present), a bare `-r` just finishes it.
 - On a **finished** run (`alg_finished.bp` present), a bare `-r` is an error — the
   run is already done, so you must say how many *more* iterations to add: `-r N`.
+  They are added once: if that run is interrupted, a bare `-r` finishes it.
 
 If neither checkpoint file is in the `output_dir`, `-r` has nothing to resume and
 reports so. (A fixed `random_seed` in the conf makes the whole run reproducible and

@@ -284,11 +284,11 @@ def _load_resumed_algorithm(continue_file, cmdline_args, continue_now=True):
         # The continuing alg is already on the Simplex stage, so don't restart simplex after completion
         alg.config.config['refine'] = 0
     if continue_now:
-        _continue_resumed_algorithm(alg, cmdline_args)
+        _continue_resumed_algorithm(alg, cmdline_args, pending)
     return alg, pending, config
 
 
-def _continue_resumed_algorithm(alg, cmdline_args):
+def _continue_resumed_algorithm(alg, cmdline_args, pending):
     """The steps of a resume that change the run's files, made once nothing is left that can
     stop it before it runs.
 
@@ -297,11 +297,15 @@ def _continue_resumed_algorithm(alg, cmdline_args):
     finished chain and records a draw, so it comes after the cut. ``main`` calls this just
     before the run starts, after the cluster: a resume stopped before then, by Ctrl-C or a
     cluster that fails to start, leaves a finished run's files whole. Each algorithm names the
-    files it appends to, so a refiner's backup cuts back none of the sampler's.
+    files it appends to, so a refiner's backup cuts back none of the sampler's. Last, a run given
+    more iterations is saved with them, so that they still count if it is resumed again before it
+    writes another checkpoint. ``pending`` is what that needs besides ``alg``.
     """
     alg.rewind_appended_files()
     alg.add_iterations(cmdline_args.resume)
     alg.prepare_resume()
+    if cmdline_args.resume:
+        alg.save_added_iterations(pending)
 
 
 def _prepare_run_directories(config, cmdline_args):
@@ -860,7 +864,7 @@ def main():
                 client = None
             if continue_file:
                 # Only now, with nothing left that can stop the resume first (#933).
-                _continue_resumed_algorithm(alg, cmdline_args)
+                _continue_resumed_algorithm(alg, cmdline_args, pending)
             # Run the algorithm!
             logger.debug('Algorithm initialization')
             alg.run(client, resume=pending, debug=debug)
