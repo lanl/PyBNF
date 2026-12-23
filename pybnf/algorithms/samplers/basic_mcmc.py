@@ -224,11 +224,15 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
     def try_to_choose_new_pset(self, index, advance=True):
         """
         Helper function
-        Advances the iteration number (unless ``advance`` is False), and tries to choose a new
-        parameter set for chain index i
-        If that fails (e.g. due to a box constraint), keeps advancing iteration number and trying again.
-        If it hits an iteration where it has to stop and wait (a replica exchange iteration or the end), returns None
-        Otherwise returns the new PSet.
+        Advances the iteration number (unless ``advance`` is False) and, unless the chain has
+        to stop there, proposes a new parameter set for chain ``index``.
+
+        A proposal cannot fail: :meth:`choose_new_pset` folds a step that would leave the box
+        back inside. So this returns None only when the advance reaches an iteration where the
+        chain has to stop and wait (a replica exchange, the end, or convergence), and with
+        ``advance=False`` it always returns a PSet. It used to retry in a loop, with warnings
+        about a chain stuck against its box after 20 and 1000 tries, from when a step out of
+        the box was rejected; the fold made both unreachable (#783).
 
         :param index: The chain index
         :type index: int
@@ -236,35 +240,13 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
             normal path, where a result just came back and the chain moves on to the next
             iteration. False when resuming a chain after a replica exchange: the chain is
             still on its barrier iteration, which has already been counted and recorded,
-            so the first proposal attempt must not run that bookkeeping again (#710).
+            so the proposal must not run that bookkeeping again (#710).
         :type advance: bool
-        :return:
+        :return: The proposed PSet, or None if the chain has to stop.
         """
-        proposed_pset = None
-        # This part is a loop in case a box constraint makes a move automatically rejected.
-        loop_count = 0
-        while proposed_pset is None:
-            loop_count += 1
-            if loop_count == 20:
-                logger.warning('Instance %i spent 20 iterations at the same point' % index)
-                print1('One of your samples is stuck at the same point for 20+ iterations because it keeps '
-                       'hitting box constraints. Consider using looser box constraints or a smaller '
-                       'step_size.')
-            if loop_count == 1000:
-                logger.warning('Instance %i terminated after 1000 iterations at the same point' % index)
-                print1('Instance %i was terminated after it spent 1000 iterations stuck at the same point '
-                       'because it kept hitting box constraints. Consider using looser box constraints or a '
-                       'smaller step_size.' % index)
-                self.iteration[index] = self.max_iterations
-
-            if advance and self._advance_iteration(index):
-                return None
-            # Every later pass through this loop is another iteration the chain spends
-            # stuck at the same point, and those do get their own bookkeeping even when
-            # the first pass skipped it.
-            advance = True
-            proposed_pset = self.choose_new_pset(self.current_pset[index], index)
-        return proposed_pset
+        if advance and self._advance_iteration(index):
+            return None
+        return self.choose_new_pset(self.current_pset[index], index)
 
     def _advance_iteration(self, index):
         """
@@ -394,29 +376,17 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
                     logger.debug('Exchanging individuals %i and %i' % (ind_hi, ind_lo))
                     self.exchange_accepted += 1
                     self._exchange_current_points(ind_hi, ind_lo)
-        # Propose new psets - it's more complicated because of going out of box, and other counters.
+        # Propose new psets, one per chain.
         proposed = []
         for j in range(self.num_parallel):
             # advance=False: chain j is still on its barrier iteration, which was counted
             # and recorded when it arrived here. The exchange resumes it from that same
             # iteration, so opening a new one now would run the iteration's bookkeeping
-            # twice -- once here and once when the proposed pset comes back (#710).
+            # twice -- once here and once when the proposed pset comes back (#710). Without
+            # the advance a proposal always comes back (#783).
             proposed_pset = self.try_to_choose_new_pset(j, advance=False)
-            if proposed_pset is None:
-                if np.all(self.wait_for_sync):
-                    logger.error('Aborting because no changes were made between one replica exchange and the next.')
-                    print0("I seem to have gone from one replica exchange to the next replica exchange without "
-                           "proposing a single valid move. Something is probably wrong for this to happen, so I'm "
-                           "going to stop.")
-                    return 'STOP'
-                elif min(self.iteration) >= self.max_iterations:
-                    return 'STOP'
-            else:
-                # The counter still reads the barrier iteration (or a later one, if the
-                # chain had to spend iterations stuck at the same point to find a move
-                # inside the box), so it names the pset directly.
-                proposed_pset.name = 'iter%irun%i' % (self.iteration[j], j)
-                proposed.append(proposed_pset)
+            proposed_pset.name = 'iter%irun%i' % (self.iteration[j], j)
+            proposed.append(proposed_pset)
         return proposed
 
     def cleanup(self):

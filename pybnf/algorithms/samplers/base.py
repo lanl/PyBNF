@@ -693,20 +693,36 @@ class BayesianAlgorithm(Algorithm):
     def sample_pset(self, pset, ln_prob, chain_index=None):
         """
         Adds this pset to the set of sampled psets for the final distribution.
+
         :param pset:
         :type pset: PSet
-        :param ln_prob - The probability of this PSet to record in the samples file.
+        :param ln_prob: The probability of this PSet to record in the samples file.
         :type ln_prob: float
-        :param chain_index: Index of the chain, used to look up cached constraint results.
+        :param chain_index: Index of the chain recording the sample, which names its row
+            (:meth:`_sample_name`) and looks up its cached constraint results.
         :type chain_index: int or None
         """
+        name = pset.name if chain_index is None else self._sample_name(pset, chain_index)
         with open(self.samples_file, 'a') as f:
-            f.write(pset.name+'\t'+str(ln_prob)+'\t'+pset.values_to_string()+'\n')
+            f.write(name+'\t'+str(ln_prob)+'\t'+pset.values_to_string()+'\n')
         if self.all_constraints and chain_index is not None and self.current_constraint_satisfied[chain_index] is not None:
             with open(self.constraint_samples_file, 'a') as f:
                 f.write('\t'.join(str(x) for x in self.current_constraint_satisfied[chain_index]) + '\n')
         if self._record_loglik:
             self._write_pointwise_loglik(chain_index)
+
+    def _sample_name(self, pset, chain_index):
+        """The Name of the samples.txt row chain ``chain_index`` records now:
+        ``iter<iteration>run<chain>``, the chain and the iteration recording the draw.
+
+        The bridge to ArviZ reads a row's chain from the ``run`` and orders its draws by the
+        ``iter`` (``inference_data._parse_samples``). The row used to carry the name of the
+        proposal that created the state, which is neither: a pt replica exchange moves a state
+        into another slot, and a dream outlier reset copies a donor's, with the name of the
+        chain that proposed it, so inference_data.nc split one chain into several and cut them
+        all to the shortest; and a state held through rejections, or exchanged in, carries the
+        iteration it was proposed at, so the draws were out of order (#858)."""
+        return 'iter%irun%i' % (self.iteration[chain_index], chain_index)
 
     def _write_pointwise_loglik(self, chain_index):
         """Append the current chain's cached per-observation log-likelihood vector to

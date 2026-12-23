@@ -52,13 +52,19 @@ def _parabola_with_mutant(tmp_path, monkeypatch):
 
 
 def _as_made_before_990(am):
-    """What a backup made before #990, and so before #933, held: trajectory buffers keyed by the
-    action suffixes of ``time_length`` (kept as ``self.time``, 21 output times for par1), none
-    for the mutant, no ``trajectory_suffixes`` and no record of file lengths."""
+    """What a backup made before #990, and so before #933 and #859, held: trajectory buffers
+    keyed by the action suffixes of ``time_length`` (kept as ``self.time``, 21 output times for
+    par1), none for the mutant, no ``trajectory_suffixes`` and no record of file lengths; and
+    the one-row windows #859 removed, with a window index ``factor``, score and point buffers
+    one row deep, and a second trajectory buffer ``output_run_all``."""
     del am.trajectory_suffixes
     am.time = {'par1': 20}
+    am.factor, am.arr_length = [0], 1
+    am.scores = np.zeros((1, 1))
+    am.parameter_index = np.zeros((1, 1, len(am.variables)))
     am.output_run_current = {'par1y': np.zeros((1, 1, 21))}
     am.output_run_all = {'par1y': np.zeros((1, 1, 21))}
+    am.output_run_noise_all = {}
     assert '_appended_file_sizes' not in vars(am)
 
 
@@ -119,9 +125,9 @@ def test_with_no_rows_the_newly_recorded_experiment_starts_with_the_others(tmp_p
     """Resumed with no rows yet, the run records par1_mutant, which the backup did not, from
     the same iteration as par1. The n-th simulation gives y = n in par1 and y = n + 1000 in
     par1_mutant, so the two files line up row for row exactly when each mutant row is its par1
-    row plus 1000. One row per iteration count from burn_in + adaptive to max_iterations, at
-    sample_every = 1. The top row of each is the all-zero row the first write puts there
-    (lanl/PyBNF#859), the same in both."""
+    row plus 1000. One row per iteration count after burn_in + adaptive up to max_iterations,
+    at sample_every = 1, and no all-zero row at the top: the backup predates #859, and its
+    trajectory files are empty, so it is moved to the buffers that fix uses (#859)."""
     from pybnf.pybnf import _load_resumed_algorithm
     am = _parabola_with_mutant(tmp_path, monkeypatch)
     pending = am.start_run()
@@ -146,13 +152,12 @@ def test_with_no_rows_the_newly_recorded_experiment_starts_with_the_others(tmp_p
     runs = tmp_path / 'out' / 'Results' / 'A_MCMC' / 'Runs'
     par1 = np.loadtxt(runs / 'traj_par1y_chain_0.txt', ndmin=2)
     mutant = np.loadtxt(runs / 'traj_par1_mutanty_chain_0.txt', ndmin=2)
-    rows = len(range(_BURN_IN + _ADAPTIVE, _MAX_ITERATIONS + 1))
+    rows = len(range(_BURN_IN + _ADAPTIVE + 1, _MAX_ITERATIONS + 1))
+    assert 'factor' not in vars(alg) and 'output_run_all' not in vars(alg)
     assert par1.shape == mutant.shape == (rows, 21)
-    np.testing.assert_array_equal(par1[0], 0)
-    np.testing.assert_array_equal(mutant[0], 0)
-    np.testing.assert_array_equal(mutant[1:], par1[1:] + 1000)
-    assert set(par1[1:, 0]) <= set(range(1, n + 1))
-    assert (par1[1:] == par1[1:, :1]).all()
+    np.testing.assert_array_equal(mutant, par1 + 1000)
+    assert set(par1[:, 0]) <= set(range(1, n + 1))
+    assert (par1 == par1[:, :1]).all()
 
 
 def _expression_am(backup_every):

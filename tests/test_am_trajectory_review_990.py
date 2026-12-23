@@ -43,10 +43,11 @@ end model
 
 
 def _written(runs, name):
-    """One per-chain trajectory file's rows, without the all-zero first row the first write
-    puts there (lanl/PyBNF#859)."""
+    """One per-chain trajectory file's rows. Every row is a simulation: the file no longer
+    opens with an all-zero row no simulation produced (lanl/PyBNF#859)."""
     rows = np.loadtxt(runs / name, ndmin=2)
-    return rows[~(rows == 0).all(axis=1)]
+    assert not (rows == 0).all(axis=1).any(), '%s has an all-zero row' % name
+    return rows
 
 
 @pytest.mark.bngsim

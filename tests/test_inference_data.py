@@ -498,6 +498,7 @@ def test_sampler_writes_aligned_sidecar_that_bridges(tmp_path):
         f.write('# Name\tLn_probability\tk\n')
 
     for it in (1000, 1100):
+        algo.iteration = [it, it]    # the row is named by the recording chain's iteration (#858)
         for c in (0, 1):
             sim = _mk_data(['# x  o\n', ' 0 %g\n' % (3 + 0.1 * c), ' 1 %g\n' % (5 + 0.1 * it / 1000)])
             algo.record_pointwise_loglik(_StubRes({'m': {'s': sim}}, [_LPParam('k', 1.0)]), c)
