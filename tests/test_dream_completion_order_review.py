@@ -6,6 +6,7 @@ bounds, and a chain can have more than ten trials.
 """
 import copy
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -122,3 +123,37 @@ def test_the_crossover_probabilities_use_every_move_so_far(tmp_path, monkeypatch
     assert moving and moves.all()
     mean = distance / moves
     np.testing.assert_allclose(alg.cr_probs, mean / mean.sum(), rtol=1e-12)
+
+
+def test_the_periodic_credible_intervals_of_a_resumed_run_hold_every_draw_so_far(
+        tmp_path, monkeypatch):
+    """A draw every 2 iterations and files every 2 draws, so at iterations 24 and 28 and not at
+    20, the end of the burn-in. The run is stopped when some chains have finished iteration 24 and
+    some have not, and resumed. Four chains have 8 draws by iteration 24 and 16 by iteration 28:
+    the 68% interval runs from the 2nd to the 7th of 8 in order of size, and from the 4th to the
+    13th of 16, and the 95% interval is all of them."""
+    from pybnf.pybnf import _load_resumed_algorithm
+    H.install(monkeypatch)
+    _some_simulations_fail(monkeypatch, 1.0)
+    alg = _alg(tmp_path / 'run', n_try=2, sample_every=2, output_hist_every=2, burn_in=20,
+               max_iterations=28)
+    monkeypatch.setattr(type(alg), 'get_backup_every', lambda self: 1)
+    _hand_back(monkeypatch, _random_order(0),
+               stop=lambda: min(alg.iteration) == 23 and max(alg.iteration) == 24)
+    with pytest.raises(KeyboardInterrupt):
+        H.drive(alg)
+    results = Path(alg.res_dir)
+    assert not list(results.glob('credible*'))
+    alg, pending, _ = _load_resumed_algorithm(results.parent / 'alg_backup.bp',
+                                              SimpleNamespace(resume=0))
+    _hand_back(monkeypatch, _random_order(1))
+    alg.run(H.FakeClient(), resume=pending)
+    draws = np.loadtxt(results / 'samples.txt', usecols=(2, 3))
+    ranks = {'68.0_24': (8, 1, 6), '95.0_24': (8, 0, 7), '68.0_28': (16, 3, 12),
+             '95.0_28': (16, 0, 15), '68.0_final': (16, 3, 12), '95.0_final': (16, 0, 15)}
+    assert {path.name for path in results.glob('credible*')} == {
+        f'credible{name}.txt' for name in ranks}
+    for name, (count, low, high) in ranks.items():
+        written = np.loadtxt(results / f'credible{name}.txt', usecols=(1, 2))
+        in_order = np.sort(draws[:count], axis=0)
+        assert written.tolist() == in_order[[low, high]].T.tolist(), name
