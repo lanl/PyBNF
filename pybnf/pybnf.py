@@ -264,16 +264,6 @@ def _load_resumed_algorithm(continue_file, cmdline_args, continue_now=True):
     else:
         print0('Resuming a fitting run')
 
-    # With nothing to submit, alg.run would take the run for a new one and start it over.
-    if not pending:
-        output_dir = config.config['output_dir']
-        raise PybnfError(
-            f'No parameter set is waiting to be evaluated in the backup {continue_file}',
-            f'The run saved in {output_dir} cannot be continued: at its last checkpoint, no '
-            'parameter set was waiting to be evaluated. This happens when a run stops because '
-            'it has nothing left to try. Its results are in the Results folder.',
-            hint='Start a new run with the max_iterations you want.')
-
     # What would make the rest of a resumed sampler run wrong or empty is refused here, with the
     # max_iterations -r N gives it (#860, #921); how it started is not rechecked. Before
     # add_iterations, because mh and pt restart their finished chains there, which records a
@@ -290,6 +280,16 @@ def _load_resumed_algorithm(continue_file, cmdline_args, continue_now=True):
     # (_continue_resumed_algorithm); what makes that impossible is refused now, before
     # anything is touched (#933).
     alg.check_appended_files()
+    # With nothing to submit, alg.run would take the run for a new one and start it over. After the
+    # checks above, which name a more particular cause.
+    if not pending:
+        output_dir = config.config['output_dir']
+        raise PybnfError(
+            f'No parameter set is waiting to be evaluated in the backup {continue_file}',
+            f'The run saved in {output_dir} cannot be continued: at its last checkpoint, no '
+            'parameter set was waiting to be evaluated. This happens when a run stops because '
+            'it has nothing left to try. Its results are in the Results folder.',
+            hint='Start a new run with the max_iterations you want.')
     if isinstance(alg, algs.SimplexAlgorithm):
         # The continuing alg is already on the Simplex stage, so don't restart simplex after completion
         alg.config.config['refine'] = 0
