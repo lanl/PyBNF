@@ -145,6 +145,41 @@ def test_a_seeded_run_gives_the_same_draws_in_any_completion_order(
         assert [n for n in other if other[n] != written[0][n]] == [], order.__name__
 
 
+LONG_STEPS = dict(snooker_prob=0, adaptive_step_size=0, step_size=5)
+
+
+@pytest.mark.parametrize('order', [_submitted, _chains_reversed])
+@pytest.mark.parametrize('settings, threshold', [
+    (dict(n_try=2), 1.0),                               # all the trials of some chains fail
+    (dict(n_try=2, **LONG_STEPS), np.inf),              # or of every chain are out of bounds
+    (dict(n_try=1, **LONG_STEPS), np.inf),
+])
+def test_the_periodic_histograms_hold_every_draw_so_far(
+        tmp_path, monkeypatch, settings, threshold, order):
+    """The histograms written at an iteration are numpy's, of the draws of samples.txt up to that
+    iteration, whichever chain finished last and whether or not its proposals could be used."""
+    from pybnf.algorithms import core
+    H.install(monkeypatch)
+
+    def run_job(job, *args, **kwargs):
+        if job.params['p1'] > threshold and not job.job_id.startswith('iter0'):
+            return core.FailedSimulation(job.params, job.job_id, 0)
+        return H.slim_run_job(job, *args, **kwargs)
+    monkeypatch.setattr(core, 'run_job', run_job)
+    _hand_back(monkeypatch, order)
+    alg = _alg(tmp_path / 'run', output_hist_every=1, **settings)
+    H.drive(alg)
+    assert sum(alg.acceptances) > CHAINS                # more than the initial points
+    draws = np.loadtxt(Path(alg.res_dir) / 'samples.txt', usecols=(2, 3))
+    for n in range(alg.burn_in + 1, alg.max_iterations + 1):
+        so_far = draws[:CHAINS * (n - alg.burn_in)]
+        for i, name in enumerate(['p1', 'p2']):
+            written = np.loadtxt(Path(alg.res_dir) / 'Histograms' / f'{name}_{n}.txt')
+            counts, edges = np.histogram(so_far[:, i], bins=alg.num_bins)
+            assert written[:, 2].tolist() == counts.tolist(), (name, n)
+            np.testing.assert_allclose(written[:, 0], edges[:-1], rtol=1e-12)
+
+
 def _result(pset, score):
     from pybnf.algorithms import Result
     res = Result(pset, {}, pset.name)
@@ -273,9 +308,10 @@ def test_a_run_interrupted_within_a_generation_gives_the_draws_of_one_run(
 
 @pytest.mark.parametrize('n_try, state', STOPS)
 def test_a_backup_from_a_release_is_resumed(tmp_path, monkeypatch, n_try, state):
-    """A backup as v1.8.2 writes it, which is accepted before the first sample is recorded: the
-    moves are already in the totals and the reference weights have no numbers. The draws are the
-    ones of a run made in one piece; only the last bits of the totals can differ."""
+    """A backup as v1.8.2 writes it, which is accepted before the first row of samples or
+    diagnostics is written: the moves are already in the totals and the reference weights have no
+    numbers. The draws are the ones of a run made in one piece; only the last bits of the totals
+    can differ."""
     backup, whole = _interrupted_and_whole(tmp_path, monkeypatch, n_try, state)
     with open(backup, 'rb') as f:
         alg, pending = pickle.load(f)

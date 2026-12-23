@@ -276,7 +276,7 @@ class DreamAlgorithm(BayesianAlgorithm):
     def prepare_resume(self):
         """Fill in what a backup from before the draws stopped depending on completion order
         does not hold. A release's backup is such a one, and is accepted if the run had not yet
-        recorded a sample (:meth:`check_appended_files`).
+        written a row of samples or diagnostics (:meth:`check_appended_files`).
 
         It added each chain's move to the crossover totals at once, so none is waiting. The
         weights of the reference points already in have no numbers; they are put first."""
@@ -544,12 +544,9 @@ class DreamAlgorithm(BayesianAlgorithm):
         self.iteration[index] += 1
         self.acceptance_rates[index] = self.acceptances[index] / self.iteration[index]
 
-        # Update histograms and trajectories if necessary
+        # Record the draw if necessary
         if self.iteration[index] % self.sample_every == 0 and self.iteration[index] > self.burn_in:
             self.sample_pset(self.current_pset[index], self.ln_current_P[index], index)
-        if (self.iteration[index] % (self.sample_every * self.output_hist_every) == 0
-            and self.iteration[index] > self.burn_in):
-            self.update_histograms('_%i' % self.iteration[index])
 
         # Wait for the entire generation to finish, then build + return the next
         # generation of proposals (one per chain). Shared with the multi-try
@@ -595,11 +592,12 @@ class DreamAlgorithm(BayesianAlgorithm):
 
     def _advance_generation(self, index):
         """Per-generation barrier housekeeping run once all chains are synced:
-        reset ``wait_for_sync``, check the stopping conditions (max iterations,
+        reset ``wait_for_sync``, add up the crossover distances, write the periodic
+        histograms, check the stopping conditions (max iterations,
         convergence), print progress, reset outlier chains, adapt CR, grow the
         ZS archive, and snapshot the population mean/std for CR distance. Returns
-        ``'STOP'`` to end the run, else ``None``. Shared verbatim by both
-        engines, so this is byte-identical to the classic barrier."""
+        ``'STOP'`` to end the run, else ``None``. Shared by both
+        engines."""
         self.wait_for_sync = [False] * self.num_parallel
 
         # Add up the moves in chain order. The last bits of a sum depend on its order, and
@@ -611,6 +609,13 @@ class DreamAlgorithm(BayesianAlgorithm):
                 self.cr_total_distance[cr_idx] += sd_dist
                 self.cr_usage_count[cr_idx] += 1
                 self.gen_cr_moves[i] = None
+
+        # The periodic histograms and credible intervals, once every chain's draw is recorded.
+        # A multi-try chain whose trials all failed records its draw without coming through
+        # _mt_accept, so writing them there left its draw out if it was the last to finish.
+        if (self.iteration[index] % (self.sample_every * self.output_hist_every) == 0
+                and self.iteration[index] > self.burn_in):
+            self.update_histograms('_%i' % self.iteration[index])
 
         if min(self.iteration) >= self.max_iterations:
             self.update_histograms('_final')
@@ -900,9 +905,6 @@ class DreamAlgorithm(BayesianAlgorithm):
         self.acceptance_rates[index] = self.acceptances[index] / self.iteration[index]
         if self.iteration[index] % self.sample_every == 0 and self.iteration[index] > self.burn_in:
             self.sample_pset(self.current_pset[index], self.ln_current_P[index], index)
-        if (self.iteration[index] % (self.sample_every * self.output_hist_every) == 0
-            and self.iteration[index] > self.burn_in):
-            self.update_histograms('_%i' % self.iteration[index])
 
         return self._run_barrier(index, self._build_generation_multitry)
 
