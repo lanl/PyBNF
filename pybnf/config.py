@@ -1,6 +1,7 @@
 """Classes and methods for configuring the fitting run"""
 
 
+from ._bngl_parameters import network_function_parameters
 from .data import Data, DuplicateColumnError, has_no_observed_value, sd_companions
 from . import objective  # noqa: F401 -- imported for its side effect: running the module fires the @register_objfunc decorators, populating OBJFUNC_REGISTRY before _load_obj_func dispatches.
 from . import algorithms  # noqa: F401 -- imported for its side effect: running the leaves fires the @register_fit_type decorators, populating FIT_TYPE_REGISTRY (incl. each method's config schema) before _build_config dispatches. No cycle: nothing in algorithms/ imports config.
@@ -39,6 +40,7 @@ from .constraint import (
     SplitAtConstraint,
 )
 
+import difflib
 import numpy as np
 import os
 import re
@@ -324,6 +326,7 @@ class Configuration:
         logger.debug('Loaded actions')
         self._load_simulators()
         logger.debug('Loaded simulators')
+        self._perturbed = []  # (mutant or condition, model, targets), as they are loaded
         self._load_mutants()
         logger.debug('Loaded mutants')
         self._load_conditions()
@@ -379,6 +382,9 @@ class Configuration:
         self._check_bootstrap_resamples()
         self._check_per_observable_names()
         self.variables = self._load_variables()
+        # After the experiments, which settle whether a BNGL model is run as a network, and the
+        # free parameters, whose values replace their definitions.
+        self._refuse_targets_bng2pl_makes_functions()
         # New-era measurement-model observation layer (ADR-0036). Runs after the objective
         # (which it attaches to) and the variables (whose free-parameter names it excludes
         # from the constant snapshot): compiles each `observable: <id>, formula: <expr>`
@@ -1679,6 +1685,8 @@ class Configuration:
                         f"Mutant '{name}' lists target '{var}' more than once. Each target may "
                         "appear at most once per mutant; combine or remove the duplicate perturbation.")
                 seen_targets.add(var)
+            self._refuse_unmatched_targets(f"Mutant '{name}'", self.models[base],
+                                           [var for var, _op, _val in mutations])
             mut_objects = [Mutation(var, op, float(val)) for var, op, val in mutations]
             mut_set = MutationSet(mut_objects, name)
             self.models[base].add_mutant(mut_set)
@@ -1775,6 +1783,8 @@ class Configuration:
                         f"'perturbations:'. Each target may appear at most once per "
                         f"condition; combine or remove the duplicate perturbation.")
                 seen_targets.add(var)
+            self._refuse_unmatched_targets(f"Condition '{name}'", self.models[base],
+                                           [var for var, _op, _val in perts])
             mut_objects = [self._build_condition_mutation(name, var, op, val)
                            for var, op, val in perts]
             self._condition_free_params.update(
@@ -1782,6 +1792,91 @@ class Configuration:
             self.models[base].add_mutant(MutationSet(mut_objects, name))
             logger.debug(f"Condition '{name}' applied to model '{base}' "
                          f"({len(mut_objects)} perturbation(s))")
+
+    def _refuse_unmatched_targets(self, what, model, targets):
+        """Refuse a mutant or condition (``what``) with a target that ``model`` has no id for (#838).
+
+        The SBML and Antimony backends used to skip such a target, and BNG2.pl an ``=`` one, so
+        the perturbed data were fitted against the unperturbed simulation. A target must be an
+        id the backends can set: a parameter of a BNGL model (or a legacy ``__FREE`` token), a
+        species or global parameter of an SBML or Antimony model. Ids are case-sensitive.
+
+        Two kinds of target are left to the checks that own them: a BNGL species pattern
+        (``A(b)``), which only a pre-equilibration protocol can apply, and any target of a
+        model that takes no perturbations at all, which ``add_mutant`` refuses.
+        """
+        if not hasattr(model, 'mutants'):
+            return
+        self._perturbed.append((what, model, targets))
+        is_bngl = isinstance(model, BNGLModel)
+        known = self._bindable_param_ids(model) | set(model.param_names)
+        unmatched = [t for t in targets if t not in known and not (is_bngl and '(' in t)]
+        if not unmatched:
+            return
+        kinds = 'parameter' if is_bngl else 'species or global parameter'
+        compartments = set() if is_bngl else set(
+            self._model_entities(model.file_path).compartment_names)
+        by_lower = {}
+        for name in sorted(known):
+            by_lower.setdefault(name.lower(), []).append(name)
+        hints = []
+        for target in unmatched:
+            if target in compartments:
+                hints.append(f"'{target}' is a compartment. PyBNF cannot change a compartment's "
+                             f"size in a mutant or condition.")
+                continue
+            close = difflib.get_close_matches(target.lower(), list(by_lower), n=3, cutoff=0.6)
+            names = [repr(name) for key in close for name in by_lower[key]]
+            if names:
+                hints.append(f"For '{target}', did you mean {' or '.join(names)}? "
+                             f"Names are case-sensitive.")
+        ids = sorted(known)
+        shown = ', '.join(ids[:30]) + (f', and {len(ids) - 30} more' if len(ids) > 30 else '')
+        hints.append(f"The {kinds} ids of model '{model.name}' are: {shown or '(none)'}")
+        raise PybnfError(
+            f"{what} perturbs {', '.join(repr(t) for t in unmatched)}, but model '{model.name}' "
+            f"has no {kinds} with that name, so the perturbation would have no effect.",
+            hint=hints)
+
+    def _refuse_targets_bng2pl_makes_functions(self):
+        """Refuse a mutant or condition on a BNGL parameter that BNG2.pl writes to the network as
+        a function. A fit cannot set one on either BNGL backend: it dropped the perturbation (#838).
+
+        That is a parameter whose definition refers to a parameter defined below it, to an
+        observable or function, or to another such parameter. A free parameter is not one,
+        whatever its definition, since its value replaces the definition before BNG2.pl reads
+        the model. A model that is not run as a network has no such limit, since its parameters
+        block itself is given the new value.
+
+        A model check, and a pre-equilibration run by BNG2.pl, can set one. They are refused as
+        well, so that a job does not depend on the backend or pass a check and then not fit.
+        """
+        free = {v.name for v in self.variables}
+        for what, model, targets in self._perturbed:
+            if not (isinstance(model, BNGLModel) and model.generates_network):
+                continue
+            entities = self._model_entities(model.file_path)
+            causes = network_function_parameters(
+                {name: '1' if name in free else rhs for name, rhs in entities.parameters.items()},
+                entities.observable_names | entities.function_names
+                | entities.labelled_function_names)
+            for target in targets:
+                if target in causes:
+                    # The definition to move is the first of a chain (`d 2*c` below `c c0`), which
+                    # ends at a name that is not itself made a function. BNG2.pl refuses a cycle.
+                    first, seen = target, {target}
+                    while causes[first] in causes and causes[first] not in seen:
+                        first = causes[first]
+                        seen.add(first)
+                    raise PybnfError(
+                        f"{what} perturbs '{target}', which model '{model.name}' defines as "
+                        f"'{entities.parameters[target]}'. That refers to '{causes[target]}', which "
+                        f"is not a parameter with a value at that point in the file, so BioNetGen "
+                        f"turns '{target}' into a function. A fit cannot set a function, so the "
+                        f"perturbation would be dropped.",
+                        hint=f"If '{causes[first]}' is a parameter, define it above '{first}' in "
+                             f"the model file. Otherwise perturb a parameter that '{target}' is "
+                             f"computed from.")
 
     def _is_unperturbed_condition(self, model, condition_name):
         """Whether ``condition_name`` is a ``perturbations: none`` condition of ``model``

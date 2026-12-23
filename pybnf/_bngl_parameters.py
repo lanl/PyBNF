@@ -62,6 +62,7 @@ in use.
 import re
 from typing import NamedTuple
 
+from ._bngl_expr import BnglExpressionError, referenced_names
 from .printing import PybnfError
 
 # ASCII throughout, as BNG2.pl reads the file as bytes: a non-breaking space does not separate
@@ -304,6 +305,30 @@ def read_parameter_line(line):
                   f'line, {rest.strip(_WS)}. BNG2.pl 2.9.5 takes {rest.strip(_WS)} as the value '
                   f'of {name}, which may not be what was meant')
     return name, rhs
+
+
+def network_function_parameters(parameters, computed):
+    """The parameters BNG2.pl writes to a ``.net`` file as functions, each with the name in its
+    definition that makes it one.
+
+    ``parameters`` maps each parameter to its right-hand side, in the order of the file, and
+    ``computed`` holds the model's observables and functions. BNG2.pl makes a function of a
+    parameter that refers to one of those, to a parameter defined below it (``c c0`` above
+    ``c0 1``), or to another parameter it made a function. Every other parameter stays in the
+    ``.net`` file's parameters block, where a backend can set it.
+    """
+    causes, above = {}, set()
+    for name, rhs in parameters.items():
+        try:
+            references = referenced_names(rhs)
+        except BnglExpressionError:     # BNG2.pl reads a few forms PyBNF does not, such as !x
+            references = re.findall(r'[A-Za-z_]\w*', rhs)
+        for ref in sorted(references):
+            if ref in computed or ref in causes or (ref in parameters and ref not in above):
+                causes[name] = ref
+                break
+        above.add(name)
+    return causes
 
 
 def parameter_definitions(raw_lines, *, numbered=True):
