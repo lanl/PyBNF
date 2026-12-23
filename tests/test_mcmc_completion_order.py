@@ -1,4 +1,5 @@
-"""What an mh or pt run writes does not depend on which chain's simulations finish first.
+"""The draws of an mh or pt run, their diagnostics, and what ``-r`` adds to them do not depend on
+which chain's simulations finish first.
 
 Each chain draws from its own generator, and a replica exchange happens only when every chain
 has reached it, so the draws of a seeded mh or pt run are the same in any completion order. Two
@@ -8,6 +9,9 @@ things were not:
   replica had when the *last* replica reached N, one or more past N if it was ahead;
 * a run extended with ``-r N`` after some chains had finished: each of those recorded its last
   point a second time and, under pt, passed the exchange due there.
+
+What still depends on the order is which draws of the chains that are ahead are already in
+samples.txt when a run stops on ``rhat_threshold`` or writes its histograms part way through.
 
 The runs go through ``main()``, with the jobs run in this process and handed back in an order the
 test chooses, which is what happens when some chains' simulations are slower. The oracles are
@@ -21,7 +25,9 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from pybnf import algorithms
 from pybnf.algorithms import Result, core
+from pybnf.printing import PybnfError
 
 from . import lwf_harness as L
 from .integration_harness import FakeAsCompleted, FakeClient
@@ -208,6 +214,55 @@ def test_a_run_extended_after_a_chain_had_finished_is_the_longer_run(
         'iter%drun%d' % (n, c) for n in range(32, 101, 2) for c in sampled)
     assert _run(monkeypatch, straight, _conf(job_type, 100, *extra), order) == 0
     assert written == _written(straight)
+
+
+@pytest.mark.parametrize('iterations, waiting, in_step', [
+    ([80, 80, 80, 80], [], True),            # just exchanged
+    ([80, 75, 80, 79], [0, 2], True),        # two chains wait for the exchange at 80
+    ([100, 81, 90, 99], [], True),           # one chain has finished, where an exchange is due
+    ([0, 0, 3, 20], [3], True),
+    ([79, 79, 79, 100], [], False),          # the chain at 100 made the exchange at 80 alone
+    ([60, 60, 60, 80], [], False),           # just exchanged, 20 iterations apart
+    ([80, 80, 80, 100], [0, 1, 2], False),   # nothing is left to run
+    ([99, 98, 99, 101], [], False),          # restarted past the exchange due at 100
+])
+def test_a_pt_backup_with_chains_out_of_step_is_refused(iterations, waiting, in_step):
+    """Whether every chain has made the same exchanges, judged by hand for exchange_every = 20 and
+    max_iterations = 100."""
+    alg = object.__new__(algorithms.BasicBayesMCMCAlgorithm)
+    alg.iteration, alg.exchange_every, alg.max_iterations = iterations, 20, 100
+    alg.wait_for_sync = [i in waiting for i in range(CHAINS)]
+    if in_step:
+        alg._check_chains_in_step()
+        return
+    with pytest.raises(PybnfError, match='out of step') as refused:
+        alg._check_chains_in_step()
+    assert ', '.join(str(n) for n in iterations) in str(refused.value.message)
+
+
+@pytest.mark.parametrize('value', ['0', '-20'])
+def test_an_exchange_interval_below_one_is_refused(tmp_path, monkeypatch, capsys, value):
+    lines = _conf('pt', 60, 'exchange_every = %s' % value)
+    assert _run(monkeypatch, tmp_path / 'run', lines, _in_step) == 1
+    said = ' '.join(capsys.readouterr().out.split())
+    assert "'exchange_every' must be a positive whole number, not %s" % value in said
+
+
+@pytest.mark.parametrize('job_type', ['mh', 'pt'])
+def test_a_backup_from_a_release_is_not_sent_back_to_that_release(
+        tmp_path, monkeypatch, capsys, job_type):
+    """No release recorded the file lengths of #933, so its backup is refused. For mh and pt the
+    advice is not to resume it with that release, whose ``-r`` has the defect tested above."""
+    from pybnf.algorithms import base
+    lines, folder = _conf(job_type, 60), tmp_path / 'run'
+    with monkeypatch.context() as m:
+        m.setattr(base.Algorithm, '_appended_file_sizes_now', lambda self: None)
+        assert _run(m, folder, lines, _in_step) == 0
+    capsys.readouterr()
+    assert _run(monkeypatch, folder, lines, _in_step, '-r', '40', overwrite=False) == 1
+    said = ' '.join(capsys.readouterr().out.split())
+    assert 'did not record the length of' in said and 'Start the run again.' in said
+    assert 'with the PyBNF that saved it' not in said
 
 
 def test_resuming_an_interrupted_run_records_nothing_more_for_a_finished_chain(

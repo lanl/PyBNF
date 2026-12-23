@@ -396,15 +396,60 @@ class BasicBayesMCMCAlgorithm(BayesianAlgorithm):
         self.update_histograms('_end')
         self.report_constraint_satisfaction('_end')
 
+    @classmethod
+    def check_run_budget(cls, conf, max_iterations=None):
+        """Also refuse an ``exchange_every`` below 1: 0 stopped the run with a ZeroDivisionError,
+        and a negative number was taken as a positive one."""
+        super().check_run_budget(conf, max_iterations)
+        if conf['exchange_every'] < 1:
+            raise PybnfError(
+                f"exchange_every must be at least 1, got {conf['exchange_every']}",
+                f"job_type = pt exchanges replicas every 'exchange_every' iterations, so "
+                f"'exchange_every' must be a positive whole number, not {conf['exchange_every']}.")
+
+    #: Not the version that saved it: its ``-r`` counts a point twice or leaves the run short
+    #: (:meth:`add_iterations`).
+    _OLDER_BACKUP_HINT = 'Start the run again.'
+
+    def check_appended_files(self):
+        """Also refuse a pt backup whose chains are out of step (:meth:`_check_chains_in_step`).
+        That comes first: a backup of a released version is refused either way, and this says
+        what is wrong with the run."""
+        if self.pt:
+            self._check_chains_in_step()
+        super().check_appended_files()
+
+    def _check_chains_in_step(self):
+        """Refuse a pt backup in which some chains are past an exchange that others have not made.
+
+        :meth:`add_iterations` used to leave a run like that when it extended one in which some
+        chains had finished. Its chains never all wait at the same exchange again, so once it is
+        extended it stops short of ``max_iterations`` without an error."""
+        # A chain that waits at an exchange, or finished where one is due, has not made it.
+        made = {(n - (waiting or n >= self.max_iterations)) // self.exchange_every
+                for n, waiting in zip(self.iteration, self.wait_for_sync)}
+        if len(made) > 1:
+            raise PybnfError(
+                'The chains of this parallel tempering backup are out of step: iterations %s with '
+                'exchange_every = %s' % (self.iteration, self.exchange_every),
+                'This parallel tempering run cannot be resumed: at its last checkpoint some '
+                'chains were past a replica exchange that the others had not made (iterations '
+                '%s, exchange_every = %s). An earlier PyBNF left it that way when it extended the '
+                'run with -r. A run in that state can stop before its last iteration, and its '
+                'final credible intervals and histograms may be those of the run before it was '
+                'extended.'
+                % (', '.join(str(n) for n in self.iteration), self.exchange_every),
+                hint='Start the run again with the max_iterations you want.')
+
     def add_iterations(self, n):
         """Extend the run by ``n`` iterations per chain, and restart the chains that had already
-        finished when the backup was made, so that each goes on as it would have if the run had
-        been this long from the start.
+        finished when the backup was made, so that each draws what it would have drawn if the
+        run had been this long from the start.
 
-        A finished chain's last iteration was counted and recorded when it got there, so it is
-        not opened again (``advance=False``), as after a replica exchange (#710). Opening
-        another one here recorded the chain's current point a second time, for an iteration with
-        no proposal, and at an exchange iteration it carried the chain past the exchange, so
+        A finished chain's last iteration was counted and recorded when it got there, so the
+        chain proposes from it (``advance=False``), as after a replica exchange (#710). Opening
+        another iteration here counted the chain's current point a second time, for an iteration
+        with no proposal, and at an exchange iteration it carried the chain past the exchange, so
         that the chains exchanged at different iterations and the run stopped short of
         ``max_iterations``, waiting for a chain that had finished. Which chains had finished
         depends on the order the simulations came back in.

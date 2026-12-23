@@ -266,9 +266,10 @@ def _load_resumed_algorithm(continue_file, cmdline_args, continue_now=True):
 
     # What would make the rest of a resumed sampler run wrong or empty is refused here, with the
     # max_iterations -r N gives it (#860, #921); how it started is not rechecked. Before
-    # add_iterations, because mh and pt restart their finished chains there, which records a
-    # draw: a refusal after it came with samples.txt already changed (review 7). A backup made
-    # during the refine holds the refiner, whose sampling is over, so it is not checked.
+    # add_iterations, because mh and pt restart their finished chains there, and that used to
+    # record a draw: a refusal after it came with samples.txt already changed (review 7). A
+    # backup made during the refine holds the refiner, whose sampling is over, so it is not
+    # checked.
     # A resumed run that asked for inference_data.nc is checked here too, so one that could not
     # write it stops now rather than at its end (#1130). A refiner's sampling is over, and the
     # sampler wrote the file when it finished, so it is not checked either.
@@ -293,8 +294,8 @@ def _continue_resumed_algorithm(alg, cmdline_args):
     stop it before it runs.
 
     The run continues from its last checkpoint, so what it appended after that is cut off first,
-    or it would be written twice (#933). Then ``add_iterations``, which for mh and pt restarts a
-    finished chain and records a draw, so it comes after the cut. ``main`` calls this just
+    or it would be written twice (#933). Then ``add_iterations``, which for mh and pt restarts
+    the chains that had finished. ``main`` calls this just
     before the run starts, after the cluster: a resume stopped before then, by Ctrl-C or a
     cluster that fails to start, leaves a finished run's files whole. Each algorithm names the
     files it appends to, so a refiner's backup cuts back none of the sampler's.

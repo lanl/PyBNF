@@ -5081,7 +5081,7 @@ class Configuration:
         reloads the run's archived ``.conf``). A resumed run is refused only for what would
         make the rest of it wrong or empty (beta, min_objective, the run budget), or for a
         run-budget setting that is malformed in itself (a negative burn_in or adaptive,
-        sample_every below 1), which no resume can mend and a fresh run fixes; the checks of how
+        sample_every below 1, or exchange_every below 1 for pt), which no resume can mend and a fresh run fixes; the checks of how
         it started (bootstrap is refused at its own phase, starting_params, a start point beside
         continue_run) do not apply, because that start has happened and was allowed when it
         was made. A no-op for every job_type that is not a sampler, whose configuration may
