@@ -42,6 +42,7 @@ from ..budget import format_duration
 from ..registry import FIT_TYPE_REGISTRY
 
 from abc import ABC, abstractmethod
+import contextlib
 import logging
 import numpy as np
 import os
@@ -1576,8 +1577,14 @@ class Algorithm(ABC):
 
     def _write_temporary_backup(self, pending_psets):
         temppicklepath = '{}/alg_backup_temp.bp'.format(self.config.config['output_dir'])
-        with open(temppicklepath, 'wb') as f:
-            pickle.dump((self, pending_psets), f)
+        try:
+            with open(temppicklepath, 'wb') as f:
+                pickle.dump((self, pending_psets), f)
+        except OSError:
+            # Part of a backup is of no use, and would take up room on a disk that may be full.
+            with contextlib.suppress(OSError):
+                os.remove(temppicklepath)
+            raise
         return temppicklepath
 
     def check_backup_can_be_saved(self, pending_psets):
@@ -2167,8 +2174,9 @@ class Algorithm(ABC):
 
     @staticmethod
     def _pending_psets(pending):
-        """The PSets of ``pending`` that a resumed run has to submit again: each once, although it
-        is several jobs under smoothing or parallelize_models, and in the order they went out.
+        """The PSets of ``pending``, which a resumed run submits again: each once, although it is
+        several jobs under smoothing or parallelize_models, and in the order they went out. (One
+        that was scored early because one of its jobs failed is still among them, see #918.)
 
         Two PSets with equal values both count. They used to be collected in a set, which kept one
         of them, because a PSet is compared by its values. A resumed ``de`` run then waited for a

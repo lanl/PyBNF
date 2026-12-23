@@ -12,6 +12,7 @@ The runs go through ``main()``. The jobs are scored in this process and handed b
 order, so nothing depends on timing. The oracles are iteration numbers and job names worked out
 by hand, and the same run made in one piece.
 """
+import errno
 import pickle
 import re
 
@@ -181,19 +182,30 @@ def _files(folder):
     return {path: path.read_bytes() for path in folder.rglob('*') if path.is_file()}
 
 
+def _full_disk(obj, file):
+    file.write(b'part of a backup')
+    raise OSError(errno.ENOSPC, 'No space left on device')
+
+
+@pytest.mark.parametrize('cause', ['the file cannot be opened', 'the disk fills up'])
 def test_an_extension_that_cannot_be_saved_is_refused_and_changes_nothing(
-        tmp_path, monkeypatch, capsys):
+        tmp_path, monkeypatch, capsys, cause):
     lines = _conf('mh', 12)
     assert _run(monkeypatch, tmp_path, lines)[0] == 0
     in_the_way = tmp_path / 'out' / 'alg_backup_temp.bp'
-    in_the_way.mkdir()                       # opening it for writing raises an OSError
     before = _files(tmp_path / 'out')
     capsys.readouterr()
-    code, ran, _ = _run(monkeypatch, tmp_path, lines, '-r', '2')
+    with monkeypatch.context() as m:
+        if cause == 'the disk fills up':
+            m.setattr(pickle, 'dump', _full_disk)
+        else:
+            in_the_way.mkdir()
+        code, ran, _ = _run(monkeypatch, tmp_path, lines, '-r', '2')
     assert code == 1 and ran == [] and _files(tmp_path / 'out') == before
     said = ' '.join(capsys.readouterr().out.split())
     assert 'could not save the run with the iterations you added to it' in said
-    in_the_way.rmdir()
+    if in_the_way.exists():
+        in_the_way.rmdir()
     code, ran, _ = _run(monkeypatch, tmp_path, lines, '-r', '2')
     assert code == 0 and _last_iteration(tmp_path, ran) == 13          # iterations 0 to 13 are 14
     assert _sampled_iterations(tmp_path) == [[n, c] for n in range(5, 15) for c in range(4)]
