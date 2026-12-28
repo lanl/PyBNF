@@ -126,7 +126,7 @@ strict expected failure: there even a fresh build keeps the stale chain rule, th
   Whether a condition or mutant there can override a derived quantity, and so meet
   lanl/bngsim#708, was not examined here.
 
-## Amendment (2026-12-27): the artifact is read off the `Simulator`, not the engine model
+## Amendment (2026-12-27): the `Simulator` says whether there is an artifact, not the engine model
 
 Item 1 says that bngsim records the artifact on the model a `Simulator` was built for. That
 describes the engine bngsim uses by default today. bngsim is replacing that engine with a held one
@@ -139,10 +139,9 @@ had been compiled for one that had not, and item 5 then ran every plain simulati
 `codegen=False`. The numbers were right and the runs were slower. lanl/bngsim#2060 will make the
 held engine the default, and every `.net` fit would have met this on the day it did.
 
-`_attach_codegen` now reads the same two attributes off the `Simulator` it builds, which has
-them on both engines and in every bngsim that PyBNF supports (0.20.0 and later). It reads them
-without a default, so a bngsim that lacks them raises an error and does not run slower without
-saying so. Per evaluation of `examples/egfr_benchmark/egfr_ground.net` (120 time units, 60
+`_attach_codegen` now asks the `Simulator` it builds, through its public `codegen_backend`. That
+is right on both engines and in every bngsim that PyBNF supports (0.20.0 and later). Per
+evaluation of `examples/egfr_benchmark/egfr_ground.net` (120 time units, 60
 output intervals, median of 58, bngsim main at 79ce9103):
 
 | engine | before | after |
