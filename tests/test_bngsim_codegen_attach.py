@@ -126,7 +126,7 @@ def test_a_plain_evaluation_runs_compiled_code(tmp_path, monkeypatch):
 @pytest.mark.usefixtures('clones_inherit')
 def test_a_plain_run_inherits_the_artifact_built_once(tmp_path, codegen_spy):
     model = _model(tmp_path, DECAY_NET, 'decay.net')
-    assert model._codegen_so, 'the engine model should carry the artifact after construction'
+    assert model._codegen_so, 'no compiled code was found for the model'
 
     del codegen_spy[:]
     copy = model.copy_with_param_set(model.param_set)
