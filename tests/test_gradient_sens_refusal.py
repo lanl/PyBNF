@@ -209,7 +209,7 @@ def _gradient_of(alg, tmp_path):
 @pytest.mark.bngsim_sbml
 @_needs_sens
 @pytest.mark.parametrize('law, factor, free', [
-    (_DECLINED_LAW, 1.0, _K),      # (Km/10)! at Km = 10, on the difference quotient
+    (_DECLINED_LAW, 2.0, _K),      # (Km/5)! at Km = 10, on the difference quotient
     (_STEP_LAW, 10.0, _K),         # floor(Km), a difference quotient on today's engine only
     (_STEP_LAW, 10.0, _K_AND_S0),
 ], ids=['declined-params', 'step-params', 'step-ic'])

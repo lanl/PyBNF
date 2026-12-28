@@ -403,18 +403,18 @@ _SBML = """<?xml version="1.0" encoding="UTF-8"?>
 
 # ``k*S`` -- Elementary, differentiated in closed form.
 _ANALYTIC_LAW = '<apply><times/><ci>k</ci><ci>S</ci></apply>'
-# ``k*S*(Km/10)!`` -- Functional, and bngsim reads a factorial as ``tgamma(x+1)``, for which it
+# ``k*S*(Km/5)!`` -- Functional, and bngsim reads a factorial as ``tgamma(x+1)``, for which it
 # has no derivative, so both of its engines decline the whole model (0.20.0, 0.21.0 and main at
 # 79ce9103). The factorial is of a *parameter* and is smooth, so nothing crosses during a run
 # and the difference quotient is correct for the ``k`` column (correct, just slower), which is
-# the variant these tests are about. Dividing by 10 keeps it near 1 at the fixture's Km.
+# the variant these tests are about. Dividing by 5 makes the factor 2 at the fixture's Km = 10.
 #
 # The law has to change when bngsim learns to differentiate it. It was ``k*S*|S-Km|`` until
 # bngsim 0.17.0 (lanl/bngsim#1126), and then ``k*S*floor(Km)``, which today's engine declines
 # and the held one does not: ``_STEP_LAW`` in test_gradient_sens_refusal.py. The tests that
 # need a declined law all take it from here.
 _DECLINED_LAW = ('<apply><times/><ci>k</ci><ci>S</ci><apply><factorial/>'
-                 '<apply><divide/><ci>Km</ci><cn>10</cn></apply></apply></apply>')
+                 '<apply><divide/><ci>Km</ci><cn>5</cn></apply></apply></apply>')
 # The reason bngsim gives for it, on every build this file runs against.
 _DECLINED_CONSTRUCT = 'tgamma'
 
