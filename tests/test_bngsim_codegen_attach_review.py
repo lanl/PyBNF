@@ -38,6 +38,7 @@ pytestmark = [
         not (shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')),
         reason='codegen needs a C compiler on PATH',
     ),
+    pytest.mark.usefixtures('bngsim_engine'),   # each of bngsim's two engines in turn
 ]
 
 RICH_NET = '''# Created by BioNetGen 2.9.3
@@ -144,7 +145,15 @@ def _model(tmp_path):
 
 
 def _artifact(engine):
-    return (getattr(engine, '_codegen_so_path', '') or getattr(engine, '_codegen_c_source', ''))
+    """The artifact that a clone of ``engine`` inherits, or ``''`` for none.
+
+    Asked of a ``Simulator`` of a clone, which has it on both of bngsim's engines. bngsim
+    would compile a clone that inherits nothing, into the same file, so building is off here:
+    ``BNGSIM_NO_CODEGEN`` stops a build and leaves an inherited artifact in use."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv('BNGSIM_NO_CODEGEN', '1')
+        sim = _runtime.bngsim.Simulator(engine.clone(), method='ode')
+    return sim._codegen_so_path or sim._codegen_c_source
 
 
 def _evaluate(model, tmp_path, name):
@@ -164,6 +173,7 @@ def _assert_values_match_the_closed_system(ds):
                                    err_msg=f'fRatio under condition {label!r}')
 
 
+@pytest.mark.usefixtures('clones_inherit')
 def test_every_condition_runs_on_the_inherited_artifact_and_gets_the_right_numbers(
         tmp_path, codegen_env):
     """Each condition's clone runs on the base model's one artifact, and each one's
@@ -171,7 +181,10 @@ def test_every_condition_runs_on_the_inherited_artifact_and_gets_the_right_numbe
     model = _model(tmp_path)
     built = _artifact(model._engine_model)
     assert built, 'the base engine model should carry the artifact after construction'
+    assert not _artifact(_runtime.bngsim.Model.from_net(model._net_path)), (
+        'a model nothing was attached to must read as carrying nothing')
 
+    codegen_env.setenv('BNGSIM_NO_CODEGEN', '1')   # from here on, inherit or go without
     real = _runtime.bngsim.Simulator
     seen = []
 
@@ -259,6 +272,7 @@ def test_gradient_under_pybnf_no_codegen_is_not_served_another_conditions_chain_
     _gradient_or_the_refusal(lambda: _evaluate(model, tmp_path, 'nocg'))
 
 
+@pytest.mark.usefixtures('clones_inherit')
 def test_copies_do_not_share_an_engine_model_they_mutate(tmp_path, codegen_env):
     """``__copy__`` gives the copy its own clone of the engine model, so no evaluation may
     leave a trace on the base model or on another copy, and a mutant's engine model is its
@@ -281,12 +295,13 @@ def test_copies_do_not_share_an_engine_model_they_mutate(tmp_path, codegen_env):
 
     mutant = first._get_mutant_model_bngsim(first.mutants[0], first._engine_model)
     assert mutant._engine_model is not first._engine_model
-    assert _artifact(mutant._engine_model) == _artifact(base_engine)
+    assert _artifact(mutant._engine_model) == _artifact(base_engine) != ''
 
     # The unchanged first copy still evaluates to the closed system, conditions included.
     _assert_values_match_the_closed_system(first.execute(str(tmp_path), 'first', 60))
 
 
+@pytest.mark.usefixtures('clones_inherit')
 def test_deepcopy_and_pickle_still_rebuild_an_independent_engine(tmp_path, codegen_env):
     """``__copy__`` must not leak into ``copy.deepcopy`` or pickling (Dask), which rebuild
     the engine model from the .net file and attach their own artifact."""

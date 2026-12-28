@@ -125,3 +125,34 @@ strict expected failure: there even a fresh build keeps the stale chain rule, th
 - The SBML backend's sensitivity-shaped warm-up (#543) inherits a sensitivity artifact too.
   Whether a condition or mutant there can override a derived quantity, and so meet
   lanl/bngsim#708, was not examined here.
+
+## Amendment (2026-12-27): the `Simulator` says whether there is an artifact, not the engine model
+
+Item 1 says that bngsim records the artifact on the model a `Simulator` was built for. That
+describes the engine bngsim uses by default today. bngsim is replacing that engine with a held one
+(`Simulator(switches="held")`, lanl/bngsim#1781), which works on a copy of the model it is
+given. The compiled code stays with the copy. `Model.clone()` still hands it to the clones (since
+lanl/bngsim#2505), but the model's own `_codegen_so_path` and `_codegen_c_source` stay empty.
+
+`_attach_codegen` read those two attributes. On the held engine it therefore took a model that
+had been compiled for one that had not, and item 5 then ran every plain simulation with
+`codegen=False`. The numbers were right and the runs were slower. lanl/bngsim#2060 will make the
+held engine the default, and every `.net` fit would have met this on the day it did.
+
+`_attach_codegen` now asks the `Simulator` it builds, through its public `codegen_backend`. That
+is right on both engines and in every bngsim that PyBNF supports (0.20.0 and later). Per
+evaluation of `examples/egfr_benchmark/egfr_ground.net` (120 time units, 60
+output intervals, bngsim main at 79ce9103, the middle of three rounds of 58 evaluations):
+
+| engine | before | after |
+|---|---|---|
+| today's default | 41.2 ms, compiled | 40.9 ms, compiled |
+| held | 47.3 ms, interpreted | 41.2 ms, compiled |
+
+The SBML backend decided whether its template was warm (#543, #544) from the model's private
+attributes too. On the held engine they never say so. That cost nothing, because the backend
+also remembers which warms it has made, and the memory alone now decides. A sensitivity warm
+that succeeded is remembered as the plain one as well, which is what the attributes used to say.
+
+The tests of this decision run on both engines. The ones that ask what a clone inherits are
+skipped on the held engine of bngsim 0.20.0 and 0.21.0, whose clones do not inherit yet.

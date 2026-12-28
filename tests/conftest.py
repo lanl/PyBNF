@@ -143,6 +143,45 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
            _BNG2_PROBLEM, _bng2.INSTALL_URL), red=True)
 
 
+# ---------------------------------------------------------------------------------------------
+# bngsim's two ODE engines
+# ---------------------------------------------------------------------------------------------
+# bngsim is replacing the engine it runs a model's switches and events on (lanl/bngsim#1781):
+# today's, ``Simulator(switches='live')``, by the held one, which lanl/bngsim#2060 will make the
+# default. PyBNF passes no ``switches=`` and takes whichever is the default, so a test of what
+# PyBNF asks of bngsim can be run on each with these fixtures.
+
+@pytest.fixture(params=['live', 'held'])
+def bngsim_engine(request, monkeypatch):
+    """Run the test once on each of bngsim's two ODE engines, as if it were the default."""
+    import bngsim
+
+    real = bngsim.Simulator
+
+    def on_this_engine(model, method='ode', **kwargs):
+        if method == 'ode':
+            kwargs.setdefault('switches', request.param)
+        return real(model, method=method, **kwargs)
+
+    monkeypatch.setattr(bngsim, 'Simulator', on_this_engine)
+    return request.param
+
+
+@pytest.fixture
+def clones_inherit(bngsim_engine):
+    """Skip the test on a held engine whose clones do not inherit yet.
+
+    Every bngsim gives a clone the compiled code and the Jacobian that a ``Simulator`` made for
+    its parent on today's engine. The held engine does since lanl/bngsim#2505, which no release
+    up to 0.21.0 has."""
+    import bngsim
+
+    if (bngsim_engine == 'held' and bngsim.__version__ in ('0.20.0', '0.21.0')
+            and not hasattr(bngsim.Model, '_held_kept')):
+        pytest.skip('on the held engine of bngsim %s a clone inherits nothing (lanl/bngsim#2505)'
+                    % bngsim.__version__)
+
+
 def _marker_skip_reasons():
     """Map marker name → skip reason string (None means dependency present)."""
     reasons = {}

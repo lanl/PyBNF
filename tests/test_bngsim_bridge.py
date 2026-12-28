@@ -2226,8 +2226,7 @@ def _fake_simulator_runtime(monkeypatch, simulator):
 
 
 class _FakeEngine:
-    _codegen_so_path = ''
-    _codegen_c_source = ''
+    pass
 
 
 def test_attach_codegen_is_off_under_pybnf_no_codegen(monkeypatch):
@@ -2266,23 +2265,23 @@ def test_attach_codegen_falls_back_with_a_warning_when_the_build_fails(monkeypat
     assert any('simulated compile timeout' in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize('attr', ['_codegen_so_path', '_codegen_c_source'])
-def test_attach_codegen_builds_once_on_the_engine_model_and_returns_its_artifact(
-        monkeypatch, attr):
-    """One ``Simulator(engine, method='ode', codegen=True)``: bngsim attaches the artifact
-    (a library path, or C source under the MIR JIT backend) to the model it was built
-    for, which is what the clones inherit. No ``net_path``, which bngsim deprecates."""
+@pytest.mark.parametrize('backend, returned', [('cc', 'cc'), ('mir', 'mir'), ('exprtk', '')])
+def test_attach_codegen_builds_once_and_asks_the_simulator_what_it_built(
+        monkeypatch, backend, returned):
+    """One ``Simulator(engine, method='ode', codegen=True)``, and that ``Simulator`` says
+    whether there is compiled code. The engine model says nothing here, as after a
+    ``Simulator`` on bngsim's held engine, which keeps the artifact on a copy of its own. No
+    ``net_path``, which bngsim deprecates."""
     monkeypatch.delenv('PYBNF_NO_CODEGEN', raising=False)
     monkeypatch.delenv('BNGSIM_NO_CODEGEN', raising=False)
     calls = []
 
     def build(model, **kwargs):
         calls.append(kwargs)
-        setattr(model, attr, 'ARTIFACT')
+        return types.SimpleNamespace(codegen_backend=backend)
 
     _fake_simulator_runtime(monkeypatch, build)
-    engine = _FakeEngine()
-    assert bngsim_model._attach_codegen(engine) == 'ARTIFACT'
+    assert bngsim_model._attach_codegen(_FakeEngine()) == returned
     assert calls == [{'method': 'ode', 'codegen': True}]
 
 

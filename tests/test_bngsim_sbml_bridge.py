@@ -784,7 +784,7 @@ def _count_codegen_preparations(monkeypatch):
 
     The generator column is blind: it reads the same whether or not the property under test
     holds. Reintroducing #543 leaves the count at 1 on a cold cache and the assertion on it
-    passes -- only the companion ``_template_is_warm`` check catches anything -- while on a
+    passes -- only the companion ``_a_clone_makes`` check catches anything -- while on a
     warm cache the count is 0 and every run fails whether or not anything is wrong. Those are
     the two symptoms #552 was filed for. The preparation column separates the cases and does
     not move with the cache.
@@ -838,6 +838,33 @@ def _count_codegen_preparations(monkeypatch):
     return calls
 
 
+def _count_jacobian_derivations(monkeypatch):
+    """Count the models bngsim derives an analytical Jacobian for."""
+    import bngsim._model as _bngsim_model
+
+    derivations = {'n': 0}
+    original = _bngsim_model.Model.prepare_analytical_jacobian
+
+    def _counting(self):
+        # bngsim's own once-per-model guard, which clone() carries parent -> child. ``self``
+        # is the model bngsim prepares, which on the held engine is that engine's copy.
+        if not self._jac_attempted:
+            derivations['n'] += 1
+        return original(self)
+
+    monkeypatch.setattr(_bngsim_model.Model, 'prepare_analytical_jacobian', _counting)
+    return derivations
+
+
+def _a_clone_makes(calls, derivations, template, **sensitivities):
+    """``(codegen preparations, Jacobian derivations)`` that a ``Simulator`` of a clone of
+    ``template`` costs: ``(0, 0)`` where the template is warm for it. Every action's clone
+    meets this cost, wherever bngsim keeps what the clone inherits."""
+    before = calls['n'], derivations['n']
+    bngsim_sbml_model.bngsim.Simulator(template.clone(), method='ode', **sensitivities)
+    return calls['n'] - before[0], derivations['n'] - before[1]
+
+
 def _run_raf_gradient_actions(tmp_path, k3_values, params=('K5',)):
     """Run one scored gradient action per K3 value, returning the last tensor."""
     action = pset.TimeCourse({'time': '100', 'step': '10'})
@@ -857,18 +884,20 @@ def _run_raf_gradient_actions(tmp_path, k3_values, params=('K5',)):
 
 
 @pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('clones_inherit')
 def test_gradient_actions_prepare_the_sensitivity_codegen_once(
         tmp_path, monkeypatch, _clear_engine_cache):
     """The sensitivity RHS is prepared once per process, not once per action.
 
     Regression guard for #543. ``_get_engine_template`` caches one loaded engine model and
     #415 clones it per action, but the ``Simulator`` was built on the *clone* -- so the
-    clone learned the compiled artifact and was then discarded, and the template's
-    ``_codegen_so_path`` stayed empty forever. Every action went back to codegen (4 of 4
+    clone learned the compiled artifact and was then discarded, and the template
+    never had one to pass on. Every action went back to codegen (4 of 4
     here; 2.015 s -> 0.537 s per action on Smith_BMCSystBiol2013). Warming the template once
     makes ``clone()`` carry it, as bngsim's clone-warm contract intends.
     """
     calls = _count_codegen_preparations(monkeypatch)
+    derivations = _count_jacobian_derivations(monkeypatch)
     _run_raf_gradient_actions(tmp_path, (8000., 8100., 8200., 8300.))
 
     assert calls['n'] == 1, (
@@ -880,13 +909,14 @@ def test_gradient_actions_prepare_the_sensitivity_codegen_once(
         'is a plain-RHS artifact bngsim discards at the first sensitivity request'
     )
     template, = bngsim_sbml_model._ENGINE_TEMPLATE_CACHE.values()
-    assert bngsim_sbml_model._template_is_warm(template), (
+    assert _a_clone_makes(calls, derivations, template, sensitivity_params=['K5']) == (0, 0), (
         'the cached template carries no sensitivity-bearing codegen artifact after a '
         'gradient action, so its clones cannot inherit one'
     )
 
 
 @pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('clones_inherit')
 def test_template_loaded_before_the_request_is_warmed_at_the_first_action(
         tmp_path, monkeypatch, _clear_engine_cache):
     """A template first loaded on the scalar path is warmed once the request arrives (#543).
@@ -900,13 +930,13 @@ def test_template_loaded_before_the_request_is_warmed_at_the_first_action(
     sensitivity shape fires at the first action that actually asks for sensitivities.
     """
     calls = _count_codegen_preparations(monkeypatch)
+    derivations = _count_jacobian_derivations(monkeypatch)
     model = bngsim_sbml_model.BngsimSbmlModelNoTimeout(
         _raf_xml_path(), _raf_xml_path(), pset=pset.PSet(_raf_params()),
         actions=(pset.TimeCourse({'time': '100', 'step': '10'}),),
     )
     model.has_discrete_events                      # loads the template, request still inactive
     template, = bngsim_sbml_model._ENGINE_TEMPLATE_CACHE.values()
-    assert not bngsim_sbml_model._template_is_warm(template)
     # The scalar warm builds a plain Simulator on the template. From bngsim 0.20.0 that
     # compiles every ODE model, not only those of 256 species or more (lanl/bngsim#2167), so
     # it prepares a plain-RHS artifact (#1119). It must never prepare one for sensitivities.
@@ -919,15 +949,16 @@ def test_template_loaded_before_the_request_is_warmed_at_the_first_action(
     # The three gradient actions pay for one preparation between them, the sensitivity warm.
     assert calls['n'] - scalar == 1
     assert calls['sens'] == 1
-    assert bngsim_sbml_model._template_is_warm(template)
+    assert _a_clone_makes(calls, derivations, template, sensitivity_params=['K5']) == (0, 0)
 
 
 @pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('bngsim_engine')
 def test_warming_the_template_does_not_change_the_tensor(tmp_path, _clear_engine_cache):
     """The warm is an optimization only: the sensitivity tensor is bit-for-bit unchanged.
 
-    The warmed template is what every action clones from, so anything the warm left on it
-    (bngsim sets ``_want_output_sens`` and the codegen artifact there) rides into every
+    The warmed template is what every action clones from, so anything the warm left with it
+    (the codegen artifact, and that it was built for sensitivities) rides into every
     evaluation. Pinned against the unwarmed path, exactly (#543).
     """
     unwarmed_cls = bngsim_sbml_model.BngsimSbmlModelNoTimeout
@@ -947,6 +978,7 @@ def test_warming_the_template_does_not_change_the_tensor(tmp_path, _clear_engine
 
 
 @pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('clones_inherit')
 def test_scalar_path_warms_the_template_without_the_sensitivity_shape(
         tmp_path, monkeypatch, _clear_engine_cache):
     """A scalar (metaheuristic) fit warms too, with the scalar shape (#544).
@@ -961,6 +993,7 @@ def test_scalar_path_warms_the_template_without_the_sensitivity_shape(
     looking sensitivity-warm.
     """
     calls = _count_codegen_preparations(monkeypatch)
+    derivations = _count_jacobian_derivations(monkeypatch)
     action = pset.TimeCourse({'time': '100', 'step': '10'})
     for i, k3 in enumerate((8000., 8100., 8200.)):
         ps = pset.PSet([
@@ -976,12 +1009,9 @@ def test_scalar_path_warms_the_template_without_the_sensitivity_shape(
         'the scalar warm prepared a sensitivity-shaped codegen %d times; it asks for no '
         'sensitivities, so it must not reach the output-sensitivity emitter' % calls['sens'])
     template, = bngsim_sbml_model._ENGINE_TEMPLATE_CACHE.values()
-    assert bngsim_sbml_model._template_jacobian_is_warm(template), (
-        'the cached template carries no derived Jacobian after three scalar actions, so '
-        'its clones each re-derive one')
-    assert not bngsim_sbml_model._template_is_warm(template), (
-        'a scalar warm must not leave the template looking sensitivity-warm; a gradient '
-        'fit that inherited it would build a plain-RHS artifact bngsim then discards')
+    assert _a_clone_makes(calls, derivations, template) == (0, 0), (
+        'the cached template carries no derived Jacobian or no compiled right-hand side after '
+        'three scalar actions, so its clones each make their own')
     key, = bngsim_sbml_model._ENGINE_TEMPLATE_CACHE
     assert list(bngsim_sbml_model._ENGINE_TEMPLATE_WARM_ATTEMPTED) == [(key, False)], (
         'the attempt memo must record the shape it warmed, so a later gradient warm is '
@@ -989,6 +1019,7 @@ def test_scalar_path_warms_the_template_without_the_sensitivity_shape(
 
 
 @pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('clones_inherit')
 def test_scalar_actions_derive_the_jacobian_once(tmp_path, monkeypatch, _clear_engine_cache):
     """The analytical Jacobian is derived once per process, not once per scalar action (#544).
 
@@ -997,17 +1028,7 @@ def test_scalar_actions_derive_the_jacobian_once(tmp_path, monkeypatch, _clear_e
     ``False`` and each action re-runs the SymPy derivation. Warming the template flips the
     sentinel once and every clone thereafter inherits it.
     """
-    import bngsim._model as _bngsim_model
-
-    derivations = {'n': 0}
-    original = _bngsim_model.Model.prepare_analytical_jacobian
-
-    def _counting(self):
-        if not self._jac_attempted:
-            derivations['n'] += 1
-        return original(self)
-
-    monkeypatch.setattr(_bngsim_model.Model, 'prepare_analytical_jacobian', _counting)
+    derivations = _count_jacobian_derivations(monkeypatch)
 
     action = pset.TimeCourse({'time': '100', 'step': '10'})
     for i, k3 in enumerate((8000., 8100., 8200., 8400.)):
@@ -1026,6 +1047,7 @@ def test_scalar_actions_derive_the_jacobian_once(tmp_path, monkeypatch, _clear_e
 
 
 @pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('clones_inherit')
 def test_scalar_warm_does_not_satisfy_a_later_gradient_warm(
         tmp_path, monkeypatch, _clear_engine_cache):
     """A scalar-warmed template still takes the sensitivity warm (#544).
@@ -1035,11 +1057,11 @@ def test_scalar_warm_does_not_satisfy_a_later_gradient_warm(
     before ``_setup_gradient_path`` activates the request, so the template is already
     scalar-warmed by the time a sensitivity request exists. bngsim clears a plain-RHS
     artifact and regenerates it at the first sensitivity request, so a template left at the
-    scalar warm would be correct and would save the gradient fit nothing. Both the warm-state
-    predicate and the per-shape attempt memo have to answer "not yet" for the sensitivity
-    shape.
+    scalar warm would be correct and would save the gradient fit nothing. The per-shape memo has to answer "not yet" for the
+    sensitivity shape.
     """
     calls = _count_codegen_preparations(monkeypatch)
+    derivations = _count_jacobian_derivations(monkeypatch)
     scalar_action = pset.TimeCourse({'time': '100', 'step': '10'})
     scalar = bngsim_sbml_model.BngsimSbmlModelNoTimeout(
         _raf_xml_path(), _raf_xml_path(), pset=pset.PSet(_raf_params()),
@@ -1048,13 +1070,12 @@ def test_scalar_warm_does_not_satisfy_a_later_gradient_warm(
     scalar.execute(str(tmp_path), 'raf_scalar_first', 100)
 
     template, = bngsim_sbml_model._ENGINE_TEMPLATE_CACHE.values()
-    assert bngsim_sbml_model._template_jacobian_is_warm(template)
-    assert not bngsim_sbml_model._template_is_warm(template)
+    assert _a_clone_makes(calls, derivations, template) == (0, 0)
     assert calls['sens'] == 0
 
     _run_raf_gradient_actions(tmp_path, (8000., 8100., 8200.))
 
-    assert bngsim_sbml_model._template_is_warm(template), (
+    assert _a_clone_makes(calls, derivations, template, sensitivity_params=['K5']) == (0, 0), (
         'the scalar warm suppressed the sensitivity warm; every gradient action would then '
         'go back to the codegen that #543 removed')
     assert calls['sens'] == 1, (
@@ -1068,7 +1089,8 @@ def test_scalar_warm_does_not_satisfy_a_later_gradient_warm(
     ({}, (pset.TimeCourse({'time': '10', 'step': '2', 'suffix': 's', 'method': 'ssa'}),)),
     ({}, ()),
 ])
-def test_stochastic_only_model_does_not_warm(kwargs, actions, _clear_engine_cache):
+@pytest.mark.usefixtures('bngsim_engine')
+def test_stochastic_only_model_does_not_warm(kwargs, actions, monkeypatch, _clear_engine_cache):
     """A model with no ODE action warms nothing: it would derive what nothing reads (#544).
 
     bngsim derives the Jacobian and runs its codegen under ODE dispatch and nowhere else,
@@ -1081,18 +1103,21 @@ def test_stochastic_only_model_does_not_warm(kwargs, actions, _clear_engine_cach
     The empty-action case is the ordering guard: a template pulled by a structural query
     before any action exists must defer the warm rather than skip or misshape it.
     """
+    calls = _count_codegen_preparations(monkeypatch)
+    derivations = _count_jacobian_derivations(monkeypatch)
     model = bngsim_sbml_model.BngsimSbmlModelNoTimeout(
         _raf_xml_path(), _raf_xml_path(), pset=pset.PSet(_raf_params()),
         actions=actions, **kwargs,
     )
-    template = model._get_engine_template()
+    assert model._get_engine_template() is not None
 
     assert bngsim_sbml_model._ENGINE_TEMPLATE_WARM_ATTEMPTED == {}
-    assert not bngsim_sbml_model._template_jacobian_is_warm(template)
-    assert not bngsim_sbml_model._template_is_warm(template)
+    assert calls['n'] == 0
+    assert derivations['n'] == 0
 
 
 @pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('bngsim_engine')
 def test_scalar_warm_does_not_change_the_trajectory(tmp_path, _clear_engine_cache):
     """The scalar warm is an optimization only: the trajectory is bit-for-bit unchanged (#544).
 
@@ -1133,6 +1158,7 @@ def test_scalar_warm_does_not_change_the_trajectory(tmp_path, _clear_engine_cach
 
 
 @pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('clones_inherit')
 def test_failed_warm_is_attempted_once_and_left_to_the_action(
         tmp_path, monkeypatch, _clear_engine_cache):
     """A warm that raises is swallowed, tried once, and changes nothing the action sees.
@@ -1174,10 +1200,49 @@ def test_failed_warm_is_attempted_once_and_left_to_the_action(
     )
     # A fresh template (the cache cleared and reloaded) is not the one that failed, so it
     # is warmed rather than written off.
+    calls = _count_codegen_preparations(monkeypatch)
+    derivations = _count_jacobian_derivations(monkeypatch)
     bngsim_sbml_model._ENGINE_TEMPLATE_CACHE.clear()
-    assert model._get_engine_template() is not None
-    assert bngsim_sbml_model._template_is_warm(
-        next(iter(bngsim_sbml_model._ENGINE_TEMPLATE_CACHE.values())))
+    template = model._get_engine_template()
+    assert calls['sens'] == 1
+    assert _a_clone_makes(calls, derivations, template, sensitivity_params=['K5']) == (0, 0)
+
+
+@pytest.mark.bngsim_sbml
+@pytest.mark.usefixtures('clones_inherit')
+@pytest.mark.parametrize('sensitivity_warm_fails', [False, True])
+def test_a_sensitivity_warm_serves_a_plain_model_too(
+        monkeypatch, _clear_engine_cache, sensitivity_warm_fails):
+    """A plain model needs no warm of its own once a gradient one has warmed their template.
+
+    The template is shared by every model read from the same SBML text, so one process can
+    ask it for both shapes. A sensitivity warm derives the Jacobian and compiles the
+    right-hand side on its way past, so nothing more is built for the scalar shape. A
+    sensitivity warm that failed left neither, so the scalar warm still runs, once.
+    """
+    calls = _count_codegen_preparations(monkeypatch)
+    derivations = _count_jacobian_derivations(monkeypatch)
+    gradient, plain = (
+        bngsim_sbml_model.BngsimSbmlModelNoTimeout(
+            _raf_xml_path(), _raf_xml_path(), pset=pset.PSet(_raf_params()),
+            actions=(pset.TimeCourse({'time': '100', 'step': '10'}),),
+        ) for _ in range(2))
+    gradient.enable_output_sensitivities(params=['K5'])
+    real = bngsim_sbml_model.bngsim.Simulator
+    warms = []
+
+    def spy(engine_model, **kwargs):
+        warms.append('sensitivities' if kwargs.get('sensitivity_params') else 'scalar')
+        if sensitivity_warm_fails and warms[-1] == 'sensitivities':
+            raise ValueError('no differentiable RHS for this model')
+        return real(engine_model, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(bngsim_sbml_model.bngsim, 'Simulator', spy)
+        templates = [m._get_engine_template() for m in (gradient, plain, gradient, plain)]
+    assert all(t is templates[0] for t in templates)
+    assert warms == (['sensitivities', 'scalar'] if sensitivity_warm_fails else ['sensitivities'])
+    assert _a_clone_makes(calls, derivations, templates[0]) == (0, 0)
 
 
 def _force_full_reload(model):

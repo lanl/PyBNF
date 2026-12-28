@@ -430,7 +430,7 @@ def cold_codegen_cache(tmp_path, monkeypatch):
     otherwise serve an artifact somebody else built: bngsim's on-disk codegen cache
     (moved to an empty directory -- bngsim documents patching the module attribute as
     the supported way), and PyBNF's own process-wide engine-template cache, whose
-    templates carry the ``_codegen_so_path`` a previous test compiled. Without both,
+    templates carry the code a previous test compiled. Without both,
     the test silently stops testing what it says it tests.
     """
     from pybnf import bngsim_sbml_model
