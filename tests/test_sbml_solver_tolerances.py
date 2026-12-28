@@ -46,10 +46,11 @@ ever tighten. "Typical" is the median rather than the minimum, for a reason
 transient nine decades below everything else must not set the tolerance for the model
 around it. The fixture here is the piecewise-in-time FD/analytic oracle #546 asks
 for and the #385 gradient epic never had -- a three-stage time-gated decay, with an
-``and`` in the middle condition so it takes the same declined-analytic-RHS difference
-quotient path Giordano does, and an initial value of ``1e-8`` so it sits exactly at the
-old default. Its closed-form solution gives an exact sensitivity oracle, which is
-stronger than finite differences: the tests below assert the tensor against the true
+``and`` in the middle condition as in Giordano's rules, and an initial value of ``1e-8``
+so it sits exactly at the old default. (That ``and`` made the bngsim of the time decline
+the analytic sensitivity RHS and use CVODES' difference quotient. Every bngsim PyBNF now
+supports differentiates it.) Its closed-form solution gives an exact sensitivity oracle,
+which is stronger than finite differences: the tests below assert the tensor against the true
 derivative, and assert that pinning ``sbml_atol`` back to the old default reproduces the
 original error on a bngsim that holds a scalar ``atol`` exactly, and is resolved on one that
 reads it as a per-species ceiling (0.17.0, lanl/bngsim#1420).
@@ -123,10 +124,10 @@ _READS_SCALAR_ATOL_AS_CEILING = getattr(_bngsim_caps.bngsim, 'ExactAtol', None) 
 # --- fixture: a three-stage piecewise-in-time decay, seeded below the old atol -- #
 # X' = -k(t)*X with k(t) = k0 on [0, t1], k1 on (t1, t2], k2 on (t2, inf). Each stage
 # is its own single-piece `piecewise` summed with the others -- the idiom Giordano's
-# 14 assignment rules use -- and the middle condition is an `and` of two inequalities,
-# which is what makes bngsim decline the analytic sensitivity RHS and fall back to
-# CVODES' internal difference quotient. X(0) = 1e-8 puts the whole trajectory at or
-# beneath bngsim's default absolute tolerance.
+# 14 assignment rules use -- and the middle condition is an `and` of two inequalities.
+# Older releases of bngsim declined the analytic sensitivity RHS because of that `and`; the
+# ones PyBNF now supports do not. X(0) = 1e-8 puts the whole trajectory at or beneath
+# bngsim's default absolute tolerance.
 _TIME = ('<csymbol encoding="text" '
          'definitionURL="http://www.sbml.org/sbml/symbols/time">time</csymbol>')
 
@@ -818,10 +819,10 @@ def test_piecewise_in_time_sensitivities_match_the_analytic_oracle(tmp_path):
 
     The regression test for #546 proper. This is the model shape the whole #385 epic had
     no fixture for -- a rate law switching on simulation time, differentiated with
-    respect to the per-stage rate constants -- and it takes the same code path Giordano
-    does: the ``and`` in the middle condition makes bngsim decline the analytic
-    sensitivity RHS in favour of CVODES' internal difference quotient, which inherits
-    whatever accuracy the state solve has.
+    respect to the per-stage rate constants. The sensitivity solve inherits whatever
+    accuracy the state solve has. At the time of #546 bngsim also declined the analytic
+    sensitivity RHS for this model, as it did for Giordano, and used CVODES' internal
+    difference quotient. The releases PyBNF now supports differentiate it.
     """
     model = _piecewise_model(tmp_path)
     model.enable_output_sensitivities(params=['k0', 'k1', 'k2'])
@@ -915,10 +916,10 @@ def test_the_backend_default_atol_is_what_corrupted_those_sensitivities(tmp_path
 
     The other half of the regression: without this, a future change that quietly stopped
     deriving the tolerance would leave the test above passing on some unrelated accuracy
-    margin. Same model, same roots, same difference-quotient sensitivity path (``k`` is
-    still declined for the analytic RHS -- "uses unsupported construct: if() conditional"
-    -- so this is the CVODES internal quotient inheriting the state solve's accuracy),
-    integrated at the old default instead of the derived one.
+    margin. Same model, same roots, same difference-quotient sensitivity path (the
+    releases measured below declined ``k`` for the analytic RHS -- "uses unsupported
+    construct: if() conditional" -- so this was the CVODES internal quotient inheriting the
+    state solve's accuracy), integrated at the old default instead of the derived one.
 
     **Two claims, because one number is not portable across backend versions (#566).**
     At least one column is corrupted outright -- 3.8e-01 measured, the order #546 saw on
@@ -936,7 +937,7 @@ def test_the_backend_default_atol_is_what_corrupted_those_sensitivities(tmp_path
     the state solve was going to flip it, and 0.13.0 did: it lands the integrator step
     *on* a fixed time discontinuity so its root can fire (lanl/bngsim#305) instead of
     stepping over it -- a real improvement to precisely this shape, a rate law switching
-    at fixed times. Both versions still decline the analytic RHS, so the path under test
+    at fixed times. Both versions declined the analytic RHS, so the path under test
     is unchanged and nothing here is being papered over; the loose-tolerance case is
     simply less catastrophic than it was.
 

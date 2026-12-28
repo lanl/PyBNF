@@ -18,18 +18,20 @@ some depend on the parameter values (a parameter exactly on a kink of ``max()``)
 fit there stopped one that recovered (``test_gradient_sens_refusal_review.py``).
 """
 
+import numpy as np
 import pytest
 
 from pybnf import _bngsim_caps
 from pybnf.printing import PybnfError
 
-from .test_gradient_sens_fallback import _ANALYTIC_LAW, _SBML, _report
+from .test_gradient_sens_fallback import _ANALYTIC_LAW, _DECLINED_LAW, _SBML, _report
 
 
-# ``k*S*floor(Km)``: a step in a parameter, declined by every bngsim build (a step's
-# derivative is a delta) and crossed by no run, so a parameter column falls back correctly.
-_DECLINED_LAW = ('<apply><times/><ci>k</ci><ci>S</ci><apply><floor/><ci>Km</ci></apply>'
-                 '</apply>')
+# ``k*S*floor(Km)``: a step in a parameter, crossed by no run. Today's bngsim engine declines
+# it, because a step's derivative is a delta. The held engine (``Simulator(switches='held')``)
+# holds the step at its value for the run and differentiates the rest.
+_STEP_LAW = ('<apply><times/><ci>k</ci><ci>S</ci><apply><floor/><ci>Km</ci></apply>'
+             '</apply>')
 
 _needs_sens = pytest.mark.skipif(not _bngsim_caps.BNGSIM_HAS_OUTPUT_SENS,
                                  reason='needs a bngsim build with output_sensitivities')
@@ -128,6 +130,7 @@ _K_AND_S0 = {'k': ('uniform_var', 1e-2, 3.0), 'S': ('uniform_var', 10.0, 300.0)}
 
 @pytest.mark.bngsim_sbml
 @_needs_sens
+@pytest.mark.usefixtures('bngsim_engine')
 @pytest.mark.parametrize('policy', ['warn', 'error'])
 def test_fitting_an_initial_value_of_a_declined_model_is_refused_at_setup(tmp_path, policy):
     from . import recovery_harness as H
@@ -140,6 +143,7 @@ def test_fitting_an_initial_value_of_a_declined_model_is_refused_at_setup(tmp_pa
 
 @pytest.mark.bngsim_sbml
 @_needs_sens
+@pytest.mark.usefixtures('bngsim_engine')
 def test_multiple_shooting_on_a_declined_model_is_refused_at_setup(tmp_path):
     """Fitted on ``k`` alone, but ``job_type = ms`` carries S across each knot, so it asks
     for S's initial-value column all the same -- after the routings were built."""
@@ -153,6 +157,7 @@ def test_multiple_shooting_on_a_declined_model_is_refused_at_setup(tmp_path):
 
 @pytest.mark.bngsim_sbml
 @_needs_sens
+@pytest.mark.usefixtures('bngsim_engine')
 def test_a_declined_model_fitted_on_its_parameters_only_still_just_warns(tmp_path, capsys):
     """The refusal is for the request no run can answer, not for every declined model."""
     from . import recovery_harness as H
@@ -165,6 +170,7 @@ def test_a_declined_model_fitted_on_its_parameters_only_still_just_warns(tmp_pat
 
 @pytest.mark.bngsim_sbml
 @_needs_sens
+@pytest.mark.usefixtures('bngsim_engine')
 def test_a_differentiable_model_with_an_initial_value_is_not_refused(tmp_path):
     from . import recovery_harness as H
 
@@ -174,9 +180,57 @@ def test_a_differentiable_model_with_an_initial_value_is_not_refused(tmp_path):
 
 @pytest.mark.bngsim_sbml
 @_needs_sens
+@pytest.mark.usefixtures('bngsim_engine')
 def test_multiple_shooting_on_a_differentiable_model_is_not_refused(tmp_path):
     from . import recovery_harness as H
 
     alg = H.build(_fit_config(tmp_path, _ANALYTIC_LAW, _K, job_type='ms', ms_segments=2),
                   'ms')
     alg._setup_gradient_path()
+
+
+def _gradient_of(alg, tmp_path):
+    """The sensitivities of S that one evaluation of the fit's model returns, by column."""
+    from pybnf.pset import PSet
+
+    (model,) = alg.model_list
+    pset = PSet([v.set_value({'k': 0.05, 'S': 80.0}[v.name]) for v in alg.variables])
+    data = model.copy_with_param_set(pset).execute(str(tmp_path), 'one', 60)['tc']
+    sens = data.output_sensitivities
+    row = [name.split(':')[-1] for name in sens.selectors].index('S')
+    columns = {name: np.asarray(sens.d_param)[:, row, i]
+               for i, name in enumerate(sens.param_names)}
+    if sens.d_ic is not None:
+        columns.update({name: np.asarray(sens.d_ic)[:, row, i]
+                        for i, name in enumerate(sens.ic_species)})
+    return data.data[:, data.cols['time']], columns
+
+
+@pytest.mark.bngsim_sbml
+@_needs_sens
+@pytest.mark.parametrize('law, factor, free', [
+    (_DECLINED_LAW, 2.0, _K),      # (Km/5)! at Km = 10, on the difference quotient
+    (_STEP_LAW, 10.0, _K),         # floor(Km), a difference quotient on today's engine only
+    (_STEP_LAW, 10.0, _K_AND_S0),
+], ids=['declined-params', 'step-params', 'step-ic'])
+def test_a_fit_that_is_not_refused_gets_the_right_gradient(tmp_path, bngsim_engine, law, factor,
+                                                           free):
+    """PyBNF asks the engine and holds no opinion of its own about a law. An initial value of
+    the step model is refused on today's engine, which cannot answer, and is fitted on the held
+    one, which can. Whatever is not refused matches ``S = S0 exp(-k factor t)``."""
+    from . import recovery_harness as H
+
+    alg = H.build(_fit_config(tmp_path, law, free), 'trf')
+    if law == _STEP_LAW and 'S' in free and bngsim_engine == 'live':
+        with pytest.raises(PybnfError, match=r"model 'model'.*initial value"):
+            alg._setup_gradient_path()
+        return
+    alg._setup_gradient_path()
+    t, got = _gradient_of(alg, tmp_path)
+    s0 = 80.0 if 'S' in free else 100.0
+    decay = np.exp(-0.05 * factor * t)
+    expected = {'k': -factor * t * s0 * decay, 'S': decay}
+    assert set(got) == set(free)
+    for name, column in got.items():
+        np.testing.assert_allclose(column, expected[name], rtol=0,
+                                   atol=1e-5 * np.abs(expected[name]).max(), err_msg=name)

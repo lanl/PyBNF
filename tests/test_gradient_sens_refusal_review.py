@@ -23,14 +23,11 @@ import pytest
 from pybnf import _bngsim_caps
 from pybnf.printing import PybnfError
 
-from .test_gradient_sens_fallback import _ANALYTIC_LAW, _SBML
+from .test_gradient_sens_fallback import _ANALYTIC_LAW, _DECLINED_LAW, _SBML
 
 _needs_sens = pytest.mark.skipif(not _bngsim_caps.BNGSIM_HAS_OUTPUT_SENS,
                                  reason='needs a bngsim build with output_sensitivities')
 
-# ``k*S*floor(Km)``: declined by every bngsim build, crossed by no run.
-_DECLINED_LAW = ('<apply><times/><ci>k</ci><ci>S</ci><apply><floor/><ci>Km</ci></apply>'
-                 '</apply>')
 # ``k*S*(1 + max(Km - 10, 0))``: a bend over parameters alone, with its kink at Km = 10.
 _KINK_LAW = ('<apply><times/><ci>k</ci><ci>S</ci><apply><plus/><cn>1</cn><apply><max/>'
              '<apply><minus/><ci>Km</ci><cn>10</cn></apply><cn>0</cn></apply></apply></apply>')
@@ -92,6 +89,7 @@ def _bngsim_answers(xml_path, values, **request):
 
 @pytest.mark.bngsim_sbml
 @_needs_sens
+@pytest.mark.usefixtures('bngsim_engine')
 @pytest.mark.parametrize('law, free, refused', [
     (_DECLINED_LAW, _K_AND_S0, True),     # declined + an initial-value column
     (_DECLINED_LAW, _K, False),           # declined, parameter columns only
@@ -122,6 +120,7 @@ def test_the_setup_refusal_agrees_with_bngsim_at_every_point(tmp_path, law, free
 
 @pytest.mark.bngsim_sbml
 @_needs_sens
+@pytest.mark.usefixtures('bngsim_engine')
 # Was a strict xfail (review finding): job_type = ms widened the request to every carried
 # state's initial-value column after _report_sensitivity_rhs had run, and the segment backend
 # turned bngsim's refusal into a failed segment, so the run ended "No simulation completed ...
@@ -136,6 +135,7 @@ def test_multiple_shooting_on_a_declined_model_ends_with_an_error(tmp_path):
 
 @pytest.mark.bngsim_sbml
 @_needs_sens
+@pytest.mark.usefixtures('bngsim_engine')
 def test_why_multiple_shooting_fails_every_segment(tmp_path):
     """The mechanism behind the test above: the routings ask for no initial-value column,
     multiple shooting will ask for every carried state's, bngsim cannot answer that request

@@ -403,23 +403,20 @@ _SBML = """<?xml version="1.0" encoding="UTF-8"?>
 
 # ``k*S`` -- Elementary, differentiated in closed form.
 _ANALYTIC_LAW = '<apply><times/><ci>k</ci><ci>S</ci></apply>'
-# ``k*S*floor(Km)`` -- Functional, and ``floor()`` is a step: its derivative is a delta,
-# which no sensitivity RHS can carry, so every bngsim build declines the whole model. It
-# steps in a *parameter*, not in the state or the clock, so nothing crosses during a run
-# and the difference quotient is correct for the ``k`` column (correct, just slower),
-# which is the variant these tests are about. Cheap to build; nothing here integrates it.
+# ``k*S*(Km/5)!`` -- Functional, and bngsim reads a factorial as ``tgamma(x+1)``, for which it
+# has no derivative, so both of its engines decline the whole model (0.20.0, 0.21.0 and main at
+# 79ce9103). The factorial is of a *parameter* and is smooth, so nothing crosses during a run
+# and the difference quotient is correct for the ``k`` column (correct, just slower), which is
+# the variant these tests are about. Dividing by 5 makes the factor 2 at the fixture's Km = 10.
 #
-# This was ``k*S*|S-Km|`` until bngsim 0.17.0, which differentiates a bend (abs, min,
-# max) over the state through the state Jacobian's kink rewrite (lanl/bngsim#1126) and
-# so stopped declining it -- correctly: at rtol = atol = 1e-10 its ``dS/dk`` and
-# ``dS/dS0`` agree with the closed form ``1/S = 1/Km + (1/S0 - 1/Km) exp(-k Km t)`` to
-# 2e-09 and 1e-09 relative (at the default tolerances, to the same 7e-07 as the smooth
-# ``k*S*(S-Km)``). A step has no such rewrite.
-_DECLINED_LAW = ('<apply><times/><ci>k</ci><ci>S</ci>'
-                 '<apply><floor/><ci>Km</ci></apply>'
-                 '</apply>')
+# The law has to change when bngsim learns to differentiate it. It was ``k*S*|S-Km|`` until
+# bngsim 0.17.0 (lanl/bngsim#1126), and then ``k*S*floor(Km)``, which today's engine declines
+# and the held one does not: ``_STEP_LAW`` in test_gradient_sens_refusal.py. The tests that
+# need a declined law all take it from here.
+_DECLINED_LAW = ('<apply><times/><ci>k</ci><ci>S</ci><apply><factorial/>'
+                 '<apply><divide/><ci>Km</ci><cn>5</cn></apply></apply></apply>')
 # The reason bngsim gives for it, on every build this file runs against.
-_DECLINED_CONSTRUCT = 'floor'
+_DECLINED_CONSTRUCT = 'tgamma'
 
 
 @pytest.fixture
@@ -483,6 +480,7 @@ def test_the_scalar_path_has_no_sensitivity_rhs_to_be_on_either_side_of(tmp_path
 @pytest.mark.bngsim_sbml
 @pytest.mark.skipif(not _bngsim_caps.BNGSIM_HAS_OUTPUT_SENS,
                     reason='needs a bngsim build with the output_sensitivities feature')
+@pytest.mark.usefixtures('bngsim_engine')
 def test_a_differentiable_model_reports_the_analytic_path(tmp_path, cold_codegen_cache):
     status = _sbml_model(tmp_path, _ANALYTIC_LAW, 'analytic').analytic_sens_rhs_status()
     assert status.analytic is True
@@ -493,6 +491,7 @@ def test_a_differentiable_model_reports_the_analytic_path(tmp_path, cold_codegen
 @pytest.mark.bngsim_sbml
 @pytest.mark.skipif(not _bngsim_caps.BNGSIM_HAS_OUTPUT_SENS,
                     reason='needs a bngsim build with the output_sensitivities feature')
+@pytest.mark.usefixtures('bngsim_engine')
 def test_a_declined_model_is_reported_identically_cold_and_warm(tmp_path,
                                                                 cold_codegen_cache):
     """ADR-0121's measurement, and the reason the verdict is not the log line.
@@ -598,6 +597,7 @@ def _declined_fit_config(tmp_path, **overrides):
 @pytest.mark.bngsim_sbml
 @pytest.mark.skipif(not _bngsim_caps.BNGSIM_HAS_OUTPUT_SENS,
                     reason='needs a bngsim build with the output_sensitivities feature')
+@pytest.mark.usefixtures('bngsim_engine')
 def test_a_real_gradient_setup_warns_before_the_fit_evaluates_anything(
         tmp_path, capsys, cold_codegen_cache):
     """The end the issue is about: a real ``trf`` fit over a model bngsim cannot
@@ -618,6 +618,7 @@ def test_a_real_gradient_setup_warns_before_the_fit_evaluates_anything(
 @pytest.mark.bngsim_sbml
 @pytest.mark.skipif(not _bngsim_caps.BNGSIM_HAS_OUTPUT_SENS,
                     reason='needs a bngsim build with the output_sensitivities feature')
+@pytest.mark.usefixtures('bngsim_engine')
 def test_sensitivity_fallback_error_refuses_the_real_fit_at_setup(tmp_path):
     from . import recovery_harness as H
 
@@ -629,6 +630,7 @@ def test_sensitivity_fallback_error_refuses_the_real_fit_at_setup(tmp_path):
 @pytest.mark.bngsim_sbml
 @pytest.mark.skipif(not _bngsim_caps.BNGSIM_HAS_OUTPUT_SENS,
                     reason='needs a bngsim build with the output_sensitivities feature')
+@pytest.mark.usefixtures('bngsim_engine')
 def test_a_differentiable_real_fit_setup_says_nothing(tmp_path, capsys,
                                                       cold_codegen_cache):
     """No new noise for the fits that were already fine -- the default has to be a
