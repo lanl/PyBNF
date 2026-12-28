@@ -142,12 +142,12 @@ held engine the default, and every `.net` fit would have met this on the day it 
 `_attach_codegen` now asks the `Simulator` it builds, through its public `codegen_backend`. That
 is right on both engines and in every bngsim that PyBNF supports (0.20.0 and later). Per
 evaluation of `examples/egfr_benchmark/egfr_ground.net` (120 time units, 60
-output intervals, median of 58, bngsim main at 79ce9103):
+output intervals, bngsim main at 79ce9103, the middle of three rounds of 58 evaluations):
 
 | engine | before | after |
 |---|---|---|
-| today's default | 39.4 ms, compiled | 39.1 ms, compiled |
-| held | 46.4 ms, interpreted | 39.2 ms, compiled |
+| today's default | 41.2 ms, compiled | 40.9 ms, compiled |
+| held | 47.3 ms, interpreted | 41.2 ms, compiled |
 
 The SBML backend decided whether its template was warm (#543, #544) from the model's private
 attributes too. On the held engine they never say so. That cost nothing, because the backend
