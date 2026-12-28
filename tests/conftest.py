@@ -153,8 +153,17 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 
 @pytest.fixture(params=['live', 'held'])
 def bngsim_engine(request, monkeypatch):
-    """Run the test once on each of bngsim's two ODE engines, as if it were the default."""
+    """Run the test once on each of bngsim's two ODE engines, as if it were the default.
+
+    PyBNF keeps one prepared bngsim model per SBML text for the whole process. Those are dropped
+    before and after, so that no test is handed a model that was prepared on the other engine."""
     import bngsim
+
+    from pybnf import bngsim_sbml_model
+
+    def forget_prepared_models():
+        bngsim_sbml_model._ENGINE_TEMPLATE_CACHE.clear()
+        bngsim_sbml_model._ENGINE_TEMPLATE_WARM_ATTEMPTED.clear()
 
     real = bngsim.Simulator
 
@@ -164,7 +173,9 @@ def bngsim_engine(request, monkeypatch):
         return real(model, method=method, **kwargs)
 
     monkeypatch.setattr(bngsim, 'Simulator', on_this_engine)
-    return request.param
+    forget_prepared_models()
+    yield request.param
+    forget_prepared_models()
 
 
 @pytest.fixture

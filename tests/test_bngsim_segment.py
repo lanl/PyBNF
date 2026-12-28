@@ -615,6 +615,7 @@ def test_an_initial_state_that_is_not_finite_is_a_failed_segment(nets):
 
 
 @bngsim_only
+@pytest.mark.usefixtures('bngsim_engine')
 @pytest.mark.parametrize('error', ['ParameterError', 'ValueError'])
 def test_an_error_that_is_not_an_integrator_failure_propagates(nets, monkeypatch, error):
     """Only SimulationError and SimulationTimeout are integrator failures."""
@@ -627,7 +628,8 @@ def test_an_error_that_is_not_an_integrator_failure_propagates(nets, monkeypatch
 
     integrator = SegmentIntegrator(_model(nets['conversion'], _action()), ['k'])
     state = integrator.initial_state([0.7])
-    monkeypatch.setattr(bngsim.Simulator, 'run', fail)
+    # On the class of the Simulator it runs: bngsim's held engine has one of its own.
+    monkeypatch.setattr(type(integrator._integrating_engine()[1]), 'run', fail)
     with pytest.raises(raised, match='not a solver failure') as caught:
         integrator.integrate(state, [0.7], 0.0, 1.0)
     assert not isinstance(caught.value, SegmentFailed)
