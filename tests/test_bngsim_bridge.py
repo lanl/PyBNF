@@ -2269,16 +2269,18 @@ def test_attach_codegen_falls_back_with_a_warning_when_the_build_fails(monkeypat
 @pytest.mark.parametrize('attr', ['_codegen_so_path', '_codegen_c_source'])
 def test_attach_codegen_builds_once_on_the_engine_model_and_returns_its_artifact(
         monkeypatch, attr):
-    """One ``Simulator(engine, method='ode', codegen=True)``: bngsim attaches the artifact
-    (a library path, or C source under the MIR JIT backend) to the model it was built
-    for, which is what the clones inherit. No ``net_path``, which bngsim deprecates."""
+    """One ``Simulator(engine, method='ode', codegen=True)``, and the artifact (a library
+    path, or C source under the MIR JIT backend) is read off that ``Simulator``. The engine
+    model says nothing here, as after a ``Simulator`` on bngsim's held engine, which keeps
+    the artifact on a copy of its own. No ``net_path``, which bngsim deprecates."""
     monkeypatch.delenv('PYBNF_NO_CODEGEN', raising=False)
     monkeypatch.delenv('BNGSIM_NO_CODEGEN', raising=False)
     calls = []
 
     def build(model, **kwargs):
         calls.append(kwargs)
-        setattr(model, attr, 'ARTIFACT')
+        return types.SimpleNamespace(**{'_codegen_so_path': '', '_codegen_c_source': '',
+                                        attr: 'ARTIFACT'})
 
     _fake_simulator_runtime(monkeypatch, build)
     engine = _FakeEngine()

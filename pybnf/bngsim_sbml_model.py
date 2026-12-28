@@ -322,16 +322,16 @@ def _derive_atol_vector(nominal, scalar_atol, rtol, default_atol, *, loosen=Fals
 _ENGINE_TEMPLATE_CACHE = {}
 
 
-# Templates a warm was already ATTEMPTED on, keyed by (template key, whether the attempt
-# asked for sensitivities) and holding the template the attempt was made on. Only failures
-# need remembering -- a successful warm is legible on the template itself
-# (_template_is_warm / _template_jacobian_is_warm) -- but a warm that raises leaves no
-# trace there, and re-attempting it per action would double the very cost this is meant to
-# remove. The shape is part of the key because the two warms are not interchangeable: a
-# scalar warm, failed or successful, must not talk a later gradient warm out of running
-# (#544). Holding the template rather than a bare flag keeps the memo honest if the cache
-# above is cleared and reloaded (the tests do): a fresh template is not the one that
-# failed, so it is warmed. See issues #543 and #544.
+# Which warms were made: the template each was made on, by (template key, whether it was for
+# sensitivities). It is kept here rather than read off the template, because where bngsim
+# keeps what a warm built is its own business: today's engine writes it on the model, and the
+# held engine (lanl/bngsim#1781) on a copy, leaving the model's attributes empty. A warm that
+# raised is recorded too, since re-attempting it per action would double the very cost this
+# is meant to remove. The shape is part of the key because the two warms are not
+# interchangeable: a scalar warm must not talk a later gradient warm out of running (#544).
+# A sensitivity warm that succeeded counts as both. Holding the template rather than a bare
+# flag keeps the memo honest if the cache above is cleared and reloaded (the tests do): a
+# fresh template is not the one that was warmed. See issues #543 and #544.
 _ENGINE_TEMPLATE_WARM_ATTEMPTED = {}
 
 # Each template's own initial-condition seeding (``effective_ic_sensitivity()``), keyed like
@@ -339,40 +339,6 @@ _ENGINE_TEMPLATE_WARM_ATTEMPTED = {}
 # does. The router reads it once at setup; the run-time check reads it at every sensitivity
 # run, which is why it is kept (:meth:`BngsimSbmlModelNoTimeout._template_seed_rows`).
 _TEMPLATE_SEED_ROWS = {}
-
-
-def _template_is_warm(template):
-    """Does ``template`` already carry a codegen artifact built for sensitivities (#543)?
-
-    bngsim records both on the model: the artifact itself (a compiled ``.so`` path, or
-    the C source string under the MIR JIT backend) and ``_want_output_sens``, which it
-    documents as doubling for "the attached codegen already has output sens". A plain-RHS
-    artifact inherited from a scalar construction has the flag False, and bngsim's own
-    ``_prepare_output_sens_codegen`` would then clear and regenerate it at the first
-    sensitivity request -- correct, but it saves nothing, so it does not count as warm.
-    """
-    return bool(
-        getattr(template, '_want_output_sens', False)
-        and (getattr(template, '_codegen_so_path', '')
-             or getattr(template, '_codegen_c_source', ''))
-    )
-
-
-def _template_jacobian_is_warm(template):
-    """Has ``template`` already attempted the analytical-Jacobian derivation (#544)?
-
-    bngsim derives the (SymPy) Functional Jacobian at most once per model, guarded by the
-    ``_jac_attempted`` sentinel that ``clone()`` copies parent -> child precisely so "a
-    derived parent [yields] cheap, already-warm clones". That sentinel is what a clone
-    reads, so it -- and not whether the derivation produced a *complete* analytical
-    Jacobian -- is what "already warm" has to mean here: a model that fell back to finite
-    differences has still paid the derivation, and neither it nor its clones re-pay it.
-
-    Deliberately weaker than :func:`_template_is_warm`, which the sensitivity warm needs:
-    a scalar-warmed template answers True here and False there, so a gradient fit whose
-    template was scalar-warmed still takes its own (sensitivity-shaped) warm.
-    """
-    return bool(getattr(template, '_jac_attempted', False))
 
 
 from ._bngsim_caps import (
@@ -1394,16 +1360,14 @@ class BngsimSbmlModelNoTimeout(Model):
         species). Left unwarmed rather than warmed on a number that does not justify it.
 
         Two shapes, and the weaker one must not satisfy the stronger. bngsim emits the
-        output-sensitivity evaluator only when the model carries ``_want_output_sens`` --
-        which the *constructor* sets from its own sensitivity arguments -- and clears a
-        plain-RHS artifact to regenerate it at the first sensitivity request. So a
-        scalar-warmed template is correct for a gradient fit but saves it nothing, and
-        ``_template_is_warm`` (unlike :func:`_template_jacobian_is_warm`) answers False for
-        one, leaving the gradient warm to run. Which parameters are requested does not
-        enter into it: the emitted source covers the whole RHS, and only that flag varies,
-        so the warm is keyed on the template's own state rather than on a shape tuple. The
-        reverse direction needs nothing: a sensitivity warm derives the Jacobian on its way
-        past.
+        output-sensitivity evaluator only for a ``Simulator`` constructed with sensitivity
+        arguments, and clears a plain-RHS artifact to regenerate it at the first sensitivity
+        request. So a scalar-warmed template is correct for a gradient fit but saves it
+        nothing, and the memo keeps the two apart. Which parameters are requested does not
+        enter into it: the emitted source covers the whole RHS, so the memo says only
+        whether the warm was for sensitivities. The reverse direction needs nothing: a
+        sensitivity warm derives the Jacobian and compiles the RHS on its way past, so it is
+        recorded as the scalar warm too.
 
         A warm that raises is recorded and swallowed, so it costs one attempt per process
         rather than one per action. Everything that can fail here -- a rate law bngsim cannot
@@ -1415,11 +1379,6 @@ class BngsimSbmlModelNoTimeout(Model):
         if not self._runs_ode_actions():
             return
         kwargs = self._sensitivity_request_kwargs('ode')
-        if kwargs:
-            if _template_is_warm(template):
-                return
-        elif _template_jacobian_is_warm(template):
-            return
         memo_key = (key, bool(kwargs))
         if _ENGINE_TEMPLATE_WARM_ATTEMPTED.get(memo_key) is template:
             return
@@ -1431,6 +1390,8 @@ class BngsimSbmlModelNoTimeout(Model):
                 'Could not warm the engine template for model %s (%s: %s); each action '
                 'will build its own Jacobian%s.', self.name, type(exc).__name__, exc,
                 ' and sensitivity RHS' if kwargs else '')
+        else:
+            _ENGINE_TEMPLATE_WARM_ATTEMPTED[(key, False)] = template
 
     def _set_engine_value_if_present(self, engine_model, name, value):
         """Apply a value to the engine model. Returns True iff it is a species.

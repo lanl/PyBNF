@@ -390,12 +390,12 @@ def _restore_parameters(model, snapshot, model_name):
 
 
 def _attach_codegen(engine_model):
-    """Build the model's compiled ODE right-hand side once, onto ``engine_model``.
+    """Build the model's compiled ODE right-hand side once, for ``engine_model`` and its clones.
 
     Returns the artifact (a compiled library's path, or the C source under bngsim's
     MIR JIT backend), or ``""`` when codegen is disabled or the build failed.
 
-    bngsim records the artifact on the model a ``Simulator`` was built for, and
+    bngsim keeps the artifact for the model a ``Simulator`` was built for, and
     ``Model.clone()`` carries it, so the ``Simulator`` of every per-evaluation clone
     inherits it without being asked (ADR-0148). Building the ``Simulator`` here also
     derives the engine model's analytical Jacobian once, which the clones inherit too.
@@ -403,6 +403,15 @@ def _attach_codegen(engine_model):
     lanl/bngsim#803 each such request recomputes bngsim's structural cache key: about
     90 ms per ``Simulator`` at 3,749 reactions and 1.4 s at 58,276. It also went
     through ``bngsim.prepare_codegen`` and ``net_path``, both deprecated there.
+
+    The artifact is read off the ``Simulator``, never off ``engine_model``. Where bngsim
+    keeps it for the clones differs between its two engines: today's writes it on the
+    model it is given, and the held engine (``Simulator(switches="held")``,
+    lanl/bngsim#1781) on a copy of its own, leaving that model's attributes empty. Read
+    there, a model that had been compiled looked as if it had not, and every plain run
+    asked for the interpreter. The ``Simulator`` has the artifact on both. Its two
+    attributes are read without a default, so that a bngsim without them stops here
+    rather than running every simulation slower and saying nothing.
 
     Only a plain run inherits. A plain right-hand side reads parameter values at run
     time, so one artifact serves every clone whatever it overrides. A sensitivity run
@@ -414,12 +423,11 @@ def _attach_codegen(engine_model):
     if os.environ.get('PYBNF_NO_CODEGEN') or os.environ.get('BNGSIM_NO_CODEGEN'):
         return ""
     try:
-        _runtime.bngsim.Simulator(engine_model, method='ode', codegen=True)
+        sim = _runtime.bngsim.Simulator(engine_model, method='ode', codegen=True)
     except Exception as exc:
         logger.warning("Codegen compilation failed (%s); falling back to interpreted ODE RHS (slower)", exc)
         return ""
-    return str(getattr(engine_model, '_codegen_so_path', '')
-               or getattr(engine_model, '_codegen_c_source', '') or '')
+    return sim._codegen_so_path or sim._codegen_c_source
 
 
 # One token of a stop condition that bngsim (Python) and run_network (BNGL) read alike.

@@ -9,6 +9,10 @@ artifact, every clone carries it, and a plain run inherits it. A sensitivity run
 ``codegen=True``, so a condition that overrides a derived parameter is never served a stale
 sensitivity right-hand side (lanl/bngsim#708).
 
+Every test runs on both of bngsim's engines (the ``bngsim_engine`` fixture). The held engine
+keeps the artifact on a copy of its own, so what a model carries is asked of a ``Simulator``
+of its clone, never read off the model.
+
 Oracles are closed forms: the decay fixture's Stot(t) = S0 exp(-kt), and for the derived
 parameter model, dA/dk1 = 0 once k2 is pinned.
 """
@@ -30,7 +34,10 @@ pytestmark = [
         not (shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')),
         reason='codegen needs a C compiler on PATH',
     ),
+    pytest.mark.usefixtures('bngsim_engine'),
 ]
+
+COMPILED = ('cc', 'mir')
 
 DECAY_NET = '''# Created by BioNetGen 2.9.3
 begin parameters
@@ -94,6 +101,29 @@ def codegen_spy(monkeypatch):
     return calls
 
 
+def test_a_plain_evaluation_runs_compiled_code(tmp_path, monkeypatch):
+    """The ``Simulator`` PyBNF builds for a plain run has compiled code. ``_attach_codegen``
+    read the artifact off the engine model, which the held engine leaves empty, so there every
+    plain run asked for ``codegen=False`` and ran the interpreter: the same numbers, slower."""
+    model = _model(tmp_path, DECAY_NET, 'decay.net')
+    real = _runtime.bngsim.Simulator
+    ran_on = []
+
+    def spy(*args, **kwargs):
+        sim = real(*args, **kwargs)
+        ran_on.append(sim.codegen_backend)
+        return sim
+
+    monkeypatch.setattr(_runtime.bngsim, 'Simulator', spy)
+    data = model.copy_with_param_set(model.param_set).execute(str(tmp_path), 'plain', 60)['tc']
+    assert ran_on, 'no Simulator was built'
+    assert set(ran_on) <= set(COMPILED), ran_on
+    t = data.data[:, data.cols['time']]
+    np.testing.assert_allclose(data.data[:, data.cols['Stot']], 100.0 * np.exp(-0.3 * t),
+                               rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.usefixtures('clones_inherit')
 def test_a_plain_run_inherits_the_artifact_built_once(tmp_path, codegen_spy):
     model = _model(tmp_path, DECAY_NET, 'decay.net')
     assert model._codegen_so, 'the engine model should carry the artifact after construction'
@@ -103,7 +133,7 @@ def test_a_plain_run_inherits_the_artifact_built_once(tmp_path, codegen_spy):
     sim = _runtime.bngsim.Simulator(copy._engine_model, method='ode',
                                     **copy._codegen_kwargs('ode'),
                                     **copy._sensitivity_request_kwargs('ode'))
-    assert sim.codegen_backend in ('cc', 'mir')
+    assert sim.codegen_backend in COMPILED
     assert codegen_spy == [], 'a plain run rebuilt or looked up its artifact: %s' % codegen_spy
 
     data = model.execute(str(tmp_path), 'plain', 60)['tc']
@@ -133,13 +163,20 @@ def test_no_deprecated_bngsim_codegen_call_is_made(tmp_path, monkeypatch):
         model.execute(str(tmp_path), 'plain', 60)
 
 
-def test_the_artifact_is_rebuilt_on_unpickle(tmp_path):
-    """A Dask worker unpickles the model and attaches its own artifact."""
+@pytest.mark.usefixtures('clones_inherit')
+def test_the_artifact_is_rebuilt_on_unpickle(tmp_path, codegen_spy):
+    """A Dask worker unpickles the model and attaches its own artifact, once, for its clones."""
     model = _model(tmp_path, DECAY_NET, 'decay.net')
+    del codegen_spy[:]
     again = pickle.loads(pickle.dumps(model))
     assert again._codegen_so
-    assert (getattr(again._engine_model, '_codegen_so_path', '')
-            or getattr(again._engine_model, '_codegen_c_source', ''))
+    assert len(codegen_spy) == 1, codegen_spy
+
+    del codegen_spy[:]
+    sim = _runtime.bngsim.Simulator(again._engine_model.clone(), method='ode',
+                                    **again._codegen_kwargs('ode'))
+    assert sim.codegen_backend in COMPILED
+    assert codegen_spy == [], 'a clone built or looked up its artifact again: %s' % codegen_spy
 
 
 def _keeps_an_overridden_chain_rule():
