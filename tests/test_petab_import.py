@@ -6101,6 +6101,8 @@ class TestExtensions:
         'deep_indent': 'extensions:\n      my_ext:\n          version: 1.0.0\n'
                        '          required: true\n',
         'empty': 'extensions: {}\n',
+        # The block ends at the next top-level key, whose value may be on the line beneath it.
+        'id_after_the_block': 'extensions:\n' + _ext('false') + 'id:\n  my_problem\n',
     }
 
     @pytest.mark.parametrize('shape', sorted(_READABLE))

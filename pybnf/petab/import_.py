@@ -2519,7 +2519,7 @@ def _read_extensions(lines, path):
             raise PybnfError(
                 f"problem.yaml at {path}: the line {text!r} of extension '{ext_id}' is not "
                 f"indented like the fields before it.")
-        if indent > field_indent or is_item or not colon:
+        if indent > field_indent or not colon:
             continue            # nested beneath a field the importer does not read
         if key.strip().strip('"\'') != 'required':
             continue
