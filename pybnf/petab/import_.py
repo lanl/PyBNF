@@ -2414,7 +2414,7 @@ def read_problem_yaml(path):
             elif key == 'format_version':
                 format_version = _yaml_scalar(rest, key, path)
             elif key == 'extensions':
-                if rest.replace(' ', '') not in ('', '{}', 'null', '~'):
+                if rest not in ('', 'null', '~') and rest.replace(' ', '') != '{}':
                     raise PybnfError(
                         f"problem.yaml at {path}: extensions is written in YAML flow form "
                         f"({rest!r}), which this reader does not read. Write each extension as "
@@ -2524,16 +2524,24 @@ def _read_extensions(lines, path):
                 f"indented like the fields before it.")
         if indent > field_indent or is_item:
             continue            # nested beneath a field the importer does not read
-        if not colon or text.startswith('?'):
+        # Only spaces and tabs are YAML whitespace: a no-break space is part of the key.
+        key = key.strip(' \t')
+        if text[0] in '?!&*' or (key[:1] == '"' and '\\' in key) or key == '<<':
+            # An explicit, tagged, anchored, aliased, escaped or merged key can spell
+            # `required` in a way this reader does not see.
             raise PybnfError(
-                f"problem.yaml at {path}: cannot read the line {text!r} of extension "
-                f"'{ext_id}' (expected '<key>: <value>').")
-        if _yaml_scalar(key, f'extensions: {ext_id}', path) != 'required':
+                f"problem.yaml at {path}: the extension '{ext_id}' has the line {text!r}, which "
+                f"uses YAML syntax this reader does not read. Write it as '<key>: <value>'.")
+        if not colon or key not in ('required', "'required'", '"required"'):
             continue
         if extensions[ext_id] is not None:
             raise PybnfError(
                 f"problem.yaml at {path}: the extension '{ext_id}' gives 'required' twice.")
-        value = rest.strip()
+        value = rest.strip(' \t')
+        if not value:
+            raise PybnfError(
+                f"problem.yaml at {path}: the extension '{ext_id}' gives no value on its "
+                f"'required:' line. Write 'required: true' or 'required: false' on one line.")
         if value not in _YAML_BOOL:
             raise PybnfError(
                 f"problem.yaml at {path}: the extension '{ext_id}' gives 'required' the value "

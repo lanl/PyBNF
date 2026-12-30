@@ -6072,7 +6072,7 @@ class TestPredictionDependentNoiseImport:
 def _tutorial_with_extensions(root, block):
     shutil.copytree(TUTORIAL_PETAB_DIR, root)
     yaml_path = root / 'problem.yaml'
-    yaml_path.write_text(yaml_path.read_text() + block)
+    yaml_path.write_text(yaml_path.read_text() + block, encoding='utf-8')
     return yaml_path
 
 
@@ -6098,6 +6098,14 @@ class TestExtensions:
             'true', extra='    networks:\n      required: false\n'),
         'list_at_field_indent': 'extensions:\n' + _ext(
             'false', extra='    files:\n    - required: true\n    other: {required: true}\n'),
+        # Fields the reader passes over, in shapes PyYAML accepts at the fields' own indent.
+        'closing_bracket_at_field_indent': 'extensions:\n' + _ext(
+            'false', extra='    files: [\n      a.h5,\n      b.h5\n    ]\n'),
+        'flow_list_continued_at_field_indent': 'extensions:\n' + _ext(
+            'false', extra='    files: [a.h5,\n    b.h5]\n'),
+        'quoted_key_with_a_colon': 'extensions:\n' + _ext('false', extra='    "a:b": 1\n'),
+        'block_scalar_decoy': 'extensions:\n' + _ext(
+            'true', extra='    note: |\n      required: false\n'),
         'deep_indent': 'extensions:\n      my_ext:\n          version: 1.0.0\n'
                        '          required: true\n',
         'empty': 'extensions: {}\n',
@@ -6159,19 +6167,27 @@ class TestExtensions:
         ('extensions:\n  my_ext:\n    version: 1.0.0\n', "'my_ext' does not say whether"),
         ('extensions:\n  my_ext:\n', "'my_ext' does not say whether"),
         ('extensions:\n' + _ext('maybe'), "gives 'required' the value 'maybe'"),
-        ('extensions:\n' + _ext(''), "gives 'required' the value ''"),
+        ('extensions:\n' + _ext(''), "gives no value on its 'required:' line"),
+        ('extensions:\n  my_ext:\n    version: 1.0.0\n    required:\n      true\n',
+         "gives no value on its 'required:' line"),
+        # A string, not an empty value: libpetab refuses it.
+        ('extensions: n u l l\n', 'YAML flow form'),
         ('extensions:\n- my_ext\n', 'cannot read the extensions entry'),
         # Strings that look like a boolean, which PyYAML does not read as one.
         ('extensions:\n' + _ext("'false'"), "gives 'required' the value"),
         ('extensions:\n' + _ext('"no"'), "gives 'required' the value"),
         ('extensions:\n' + _ext('fAlse'), "gives 'required' the value 'fAlse'"),
         # Other spellings of a second 'required' key, which PyYAML reads as true.
-        ('extensions:\n' + _ext('false', extra='    ? required\n    : true\n'),
-         "cannot read the line '\\? required'"),
-        ('extensions:\n' + _ext('false', extra='    ? required: true\n'), 'cannot read the line'),
+        ('extensions:\n' + _ext('false', extra='    ? required\n    : true\n'), 'YAML syntax'),
         ('extensions:\n' + _ext('false', extra='    !!str required: true\n'), 'YAML syntax'),
-        ('extensions:\n' + _ext('false', extra='    "requi\\x72ed": true\n'),
-         'backslash escape'),
+        ('extensions:\n' + _ext('false', extra='    &a required: true\n'), 'YAML syntax'),
+        ('extensions:\n' + _ext('false', extra='    "requi\\x72ed": true\n'), 'YAML syntax'),
+        # A merge key brings in `required: true` beside a key that only looks like `required`.
+        ('extensions:\n  my_ext:\n    version: 1.0.0\n    required\u00a0: false\n'
+         '    <<:\n      required: true\n', 'YAML syntax'),
+        # The look-alike key alone is another field, so nothing says whether it is required.
+        ('extensions:\n  my_ext:\n    version: 1.0.0\n    required\u00a0: false\n',
+         "'my_ext' does not say whether"),
         # Repeated keys: PyYAML would silently keep the last one.
         ('extensions:\n' + _ext('true', extra='    required: false\n'), "'required' twice"),
         ('extensions:\n' + _ext('true') + _ext('false'), "the extension 'my_ext' twice"),
