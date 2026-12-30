@@ -6107,6 +6107,15 @@ class TestExtensions:
         'plain_text_on_two_lines': 'extensions:\n' + _ext(
             'false', extra='    note: some text\n      required: true\n').replace(
                 'required: true', 'that goes on'),
+        'escaped_and_doubled_quotes': 'extensions:\n' + _ext('false', extra=(
+            '    author: "J\\xF6rg \\"M\\""\n    note: \'it\'\'s\'\n'
+            '    options: {style: "dark, [x", \'k\': v}\n')),
+        'text_that_looks_like_syntax': 'extensions:\n' + _ext('false', extra=(
+            '    note: |\n      "open\n      [1] a: b: c\n      required: true\n'
+            '    long: some text; see\n      [1] and "that\n'
+            '    list:\n    - an item; see\n      [2]\n    - >-\n      {x\n')),
+        'field_after_text': 'extensions:\n' + _ext('false', extra='').replace(
+            '    required', '    note: >\n      required: true\n    required'),
         'block_scalar_decoy': 'extensions:\n' + _ext(
             'true', extra='    note: |\n      required: false\n'),
         'deep_indent': 'extensions:\n      my_ext:\n          version: 1.0.0\n'
@@ -6203,9 +6212,17 @@ class TestExtensions:
          + _ext('true', 'b'), 'this reader does not read'),
         ('extensions:\n' + _ext('false', extra='    x:\n      - ["]", "a\n'),
          'this reader does not read'),
+        # A no-break space does not indent: this line is a field, and it opens a string.
+        ('extensions:\n  my_ext:\n    version: 1.0.0\n    \u00a0x: "a\n    required: false\n'
+         'id: x"\n    required: true\n', 'this reader does not read'),
+        # The second key of a list item is not more text of the first.
+        ('extensions:\n' + _ext('false', 'a', extra='    x:\n    - k: v\n      n: "a\nid: x"\n')
+         + _ext('true', 'b'), 'this reader does not read'),
+        ('extensions:\n' + _ext('false', 'a', extra='    x:\n    - - v\n      - "a\nid: x"\n')
+         + _ext('true', 'b'), 'this reader does not read'),
         # An extension written as a flow mapping beneath its id.
         ('extensions:\n  my_ext:\n    {"version": "1.0.0", "required": false}\n',
-         'this reader does not read'),
+         'cannot read the line'),
         # Repeated keys: PyYAML would silently keep the last one.
         ('extensions:\n' + _ext('true', extra='    required: false\n'), "'required' twice"),
         ('extensions:\n' + _ext('true') + _ext('false'), "the extension 'my_ext' twice"),
@@ -6217,23 +6234,38 @@ class TestExtensions:
         with pytest.raises(PybnfError, match=match):
             import_job(yaml_path, tmp_path / 'out')
 
-    @pytest.mark.parametrize('line', [
-        'note: ' + 'a' * 20000 + ': "', 'x: [' + 'a ,' * 7000 + '"', '- ' * 7000 + '"',
-        'x: [' + ' ' * 20000 + '"', 'k' + ' ' * 20000 + '"', '"a"' + ' ' * 20000 + '"',
-        'x: ' + '"a"' * 7000,
-    ], ids=['plain', 'list', 'markers', 'spaces_in_list', 'spaces_after_key',
-            'spaces_after_quote', 'quotes'])
-    def test_long_line_is_read_in_bounded_time(self, tmp_path, line):
-        # A pattern that can match one line in many ways takes minutes on these.
-        (tmp_path / 'problem.yaml').write_text(
-            self._HEAD + 'extensions:\n' + _ext('false', extra=f'    {line}\n'))
-        code = ('import sys, pybnf.petab as p\n'
-                'try: p.read_problem_yaml(__import__("pathlib").Path(sys.argv[1]))\n'
-                'except p.import_.PybnfError: pass\n')
-        subprocess.run([sys.executable, '-c', code, str(tmp_path / 'problem.yaml')],
-                       check=True, timeout=30)
+    def test_long_line_is_read_in_bounded_time(self, tmp_path):
+        # A pattern that can match one line in many ways takes minutes on these. One process
+        # reads them all, so that a hang ends as a failure.
+        for n, line in enumerate([
+                'note: ' + 'a' * 20000 + ': "', 'x: [' + 'a ,' * 7000 + '"', '- ' * 7000 + '"',
+                'x: [' + ' ' * 20000 + '"', 'k' + ' ' * 20000 + '"', '"a"' + ' ' * 20000 + '"',
+                'x: ' + '"a"' * 7000, 'x: "' + '\\\\' * 10000, "x: '" + "''" * 10000,
+                'x: {' + 'a: b,' * 5000 + '"', 'x: {' + 'a' * 20000 + '"']):
+            (tmp_path / f'{n}.yaml').write_text(
+                self._HEAD + 'extensions:\n' + _ext('false', extra=f'    {line}\n'))
+        code = ('import pathlib, sys, pybnf.petab as p\n'
+                'for f in sorted(pathlib.Path(sys.argv[1]).glob("*.yaml")):\n'
+                '    try: p.read_problem_yaml(f)\n'
+                '    except p.import_.PybnfError: pass\n')
+        subprocess.run([sys.executable, '-c', code, str(tmp_path)], check=True, timeout=60)
 
     _HEAD = (TUTORIAL_PETAB_DIR / 'problem.yaml').read_text()
+
+    @pytest.mark.parametrize('required', [True, False])
+    def test_extension_written_by_libpetab_is_read(self, tmp_path, required):
+        # The oracle is the configuration the file is written from.
+        petab_v2 = pytest.importorskip('petab.v2')
+        yaml_path = _tutorial_with_extensions(tmp_path / 'p', '')
+        config = petab_v2.Problem.from_yaml(str(yaml_path)).config
+        config.extensions = {'my_ext': {
+            'version': '1.0.0', 'required': required, 'author': 'J\u00f6rg M\u00fcller',
+            'path': 'C:\\data\t', 'note': 'one\nrequired: true\n  two "\n',
+            'about': 'Plot hints for the results viewer; see the upstream documentation '
+                     '[1] for the list of styles.',
+            'files': ['a.h5', {'required': not required, 'n': [1, 2]}]}}
+        config.to_yaml(yaml_path)
+        assert read_problem_yaml(yaml_path)['extensions'] == {'my_ext': required}
 
     def test_key_after_the_extensions_block_is_still_read(self, tmp_path):
         text = (TUTORIAL_PETAB_DIR / 'problem.yaml').read_text()

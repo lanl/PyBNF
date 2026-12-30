@@ -2477,7 +2477,9 @@ def read_problem_yaml(path):
                     f"problem.yaml at {path}: the line {stripped!r} of model "
                     f"'{current['model_id']}' is not indented like the fields before it.")
         elif in_extensions:
-            extension_lines.append((indent, stripped, is_item))
+            # Only a space indents in YAML: another blank is part of the line's text.
+            indent = len(line) - len(line.lstrip(' '))
+            extension_lines.append((indent, line[indent:], is_item))
         elif not in_other:
             raise PybnfError(
                 f"problem.yaml at {path}: cannot read the line {stripped!r}; it is not part of "
@@ -2492,22 +2494,33 @@ def read_problem_yaml(path):
 
 
 # One line of an extensions: block that is complete by itself (#957): any `- ` item markers, then
-# a `<key>:` (plain, or quoted with nothing escaped), then a plain or quoted scalar, a block
-# scalar header, or a flow list or mapping closed on the line. The text of a plain or block
-# scalar may also stand alone on its line. No quote or bracket is left open, so whatever
-# continues on the next lines is indented deeper than the key it belongs to.
-_YAML_QUOTED = r"""(?:"[^"\\]*"|'[^']*')"""
+# a `<key>:` (plain, or quoted with nothing escaped, since an escape can spell `required`), then
+# a plain or quoted scalar, a block scalar header, or a flow list or mapping of scalars closed on
+# the line. No quote or bracket is left open, so whatever continues on the next lines is indented
+# deeper than the key or item it belongs to. Each pattern can match a line in one way only, so a
+# long line takes no longer than its length.
+_YAML_QUOTED_KEY = r"""(?:"[^"\\]*"|'[^']*')"""
+_YAML_QUOTED = r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*(?:''[^']*)*')"""
 # The first character of a plain scalar (a `-` only where it is not a list marker).
 _YAML_PLAIN = r"""(?!-(?:[ \t]|$))[^\s"'\[\]{}&*!%@`,?:#|>]"""
 # Its other characters: never `: `, which ends a key.
 _YAML_REST = r"""(?:(?!:(?:[ \t]|$)).)*"""
-_YAML_KEY = rf"""(?P<key>{_YAML_QUOTED}[ \t]*|{_YAML_PLAIN}{_YAML_REST}):(?:[ \t]+|$)"""
+_YAML_KEY = rf"""(?P<key>{_YAML_QUOTED_KEY}[ \t]*|{_YAML_PLAIN}{_YAML_REST}):(?:[ \t]+|$)"""
 _YAML_FLOW_ITEM = rf"""(?:{_YAML_QUOTED}[ \t]*|{_YAML_PLAIN}[^"'\[\]{{}},]*)"""
-_YAML_FLOW_LIST = (rf"""\[[ \t]*(?:{_YAML_FLOW_ITEM}(?:,[ \t]*{_YAML_FLOW_ITEM})*"""
-                   r"""(?:,[ \t]*)?)?\]""")
+_YAML_FLOW_PAIR = (rf"""(?:{_YAML_QUOTED}[ \t]*|{_YAML_PLAIN}(?:(?!:[ \t])[^"'\[\]{{}},])*)"""
+                   rf""":[ \t]+{_YAML_FLOW_ITEM}""")
+
+
+def _yaml_flow(start, part, end):
+    """The pattern of a one-line flow collection of ``part``, a trailing comma allowed."""
+    return rf"""{start}[ \t]*(?:{part}(?:,[ \t]*{part})*(?:,[ \t]*)?)?{end}"""
+
+
 _YAML_VALUE = (rf"""(?P<value>|{_YAML_QUOTED}|{_YAML_PLAIN}{_YAML_REST}|[|>][-+0-9]*"""
-               rf"""|{_YAML_FLOW_LIST}|\{{[^"'\[\]{{}}]*\}})""")
-_YAML_WHOLE_LINE = re.compile(rf"""(?:-[ \t]+)*(?:-|(?:{_YAML_KEY})?{_YAML_VALUE})""")
+               rf"""|{_yaml_flow(r'\[', _YAML_FLOW_ITEM, r'\]')}"""
+               rf"""|{_yaml_flow(r'\{', _YAML_FLOW_PAIR, r'\}')})""")
+_YAML_WHOLE_LINE = re.compile(
+    rf"""(?P<items>(?:-[ \t]+)*)(?:-|(?:{_YAML_KEY})?{_YAML_VALUE})""")
 
 
 def _read_extensions(lines, path):
@@ -2518,19 +2531,28 @@ def _read_extensions(lines, path):
     beneath them, so a ``required:`` key inside one of them is not taken for the extension's.
 
     A ``required: true`` that is missed imports a different problem, so the block is held to the
-    lines this reader is sure of (:data:`_YAML_WHOLE_LINE`). A string or flow collection left
-    open at the end of a line, an explicit, tagged, anchored, aliased, escaped or merged key,
+    lines this reader is sure of (:data:`_YAML_WHOLE_LINE`). A quoted string or flow collection
+    left open at the end of a line, an explicit, escaped or merged key, a tag, anchor or alias,
     and an extension with no readable ``required`` value each raise ``PybnfError``."""
     extensions = {}
     ext_id = ext_indent = field_indent = None
+    text_indent = None      # the indentation of the key or item whose text may follow
     for indent, text, is_item in lines:
+        if text_indent is not None and indent > text_indent:
+            continue            # more of a block scalar, or of a plain scalar on several lines
+        text_indent = None
         match = _YAML_WHOLE_LINE.fullmatch(text)
         key = match and match['key'] and match['key'].strip(' \t')
         if match is None or key in ('<<', '"<<"', "'<<'"):
+            where = 'the extensions block' if ext_id is None else f"the extension '{ext_id}'"
             raise PybnfError(
-                f"problem.yaml at {path}: the extensions block has the line {text!r}, which this "
-                f"reader does not read. Write each field as '<key>: <value>', with every quote "
-                f"and bracket closed on its own line.")
+                f"problem.yaml at {path}: {where} has the line {text!r}, which this reader does "
+                f"not read. Write each field as '<key>: <value>', with every quote and bracket "
+                f"closed on the line, no list or mapping in brackets inside another, and no YAML "
+                f"tag, anchor, alias or merge.")
+        if match['value'] and (not is_item or (not key and match['items'].count('-') == 1)):
+            # A key's or an item's own value: deeper lines can only be more of its text.
+            text_indent = indent
         if ext_indent is None or indent <= ext_indent:
             # An `<extensionId>:` line: its fields follow on deeper-indented lines.
             if is_item or not key or match['value'] or indent != (ext_indent or indent):
