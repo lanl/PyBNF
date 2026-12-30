@@ -6238,6 +6238,10 @@ class TestExtensions:
         ('extensions:\n  my_ext:\n    version: 1.0.0\n    x: [\'a\'\' "b\', c # d]\n      ,\n'
          '    required: false\n      ,\nid: [k,\n      z]]\n    required: true\n',
          'this reader does not read'),
+        # In brackets, a quote after `a:` is plain text, and PyYAML ends plain text at a `?`.
+        ('extensions:\n a:\n   x: [k:"b,", c]\n   required: false\n b:\n  required: false\n'
+         '  n:\n   y: a"]\n   required: true\n   version: 1.0.0\n', 'this reader does not read'),
+        ('extensions:\n' + _ext('false', extra='    x: [a?#]\n'), 'this reader does not read'),
         ('extensions:\n' + _ext('false\n      x'), 'continues on the line'),
         # An extension written as a flow mapping beneath its id.
         ('extensions:\n  my_ext:\n    {"version": "1.0.0", "required": false}\n',
@@ -6272,29 +6276,29 @@ class TestExtensions:
     _HEAD = (TUTORIAL_PETAB_DIR / 'problem.yaml').read_text()
 
     @pytest.mark.parametrize('start, length', [
-        ('', 3), ('x: ', 3), ('- ', 3), ('- k: ', 3), ('x: [a', 4), ('x: {a: ', 4), ('x: {"', 4)])
-    def test_fields_after_an_accepted_line_are_fields_to_pyyaml(self, start, length):
-        # Every short line of YAML's special characters. Where the reader accepts one, the
-        # lines after it at the same indentation must be fields to PyYAML too, whatever text
-        # stands between them: none may sit inside a string or bracket left open.
+        ('', 3), ('x: ', 3), ('- ', 3), ('- k: ', 3), ('x: [', 4), ('x: [a', 4), ('x: {a:', 4),
+        ('x: {"a"', 4), ("x: ['", 4)])
+    def test_accepted_line_leaves_nothing_open_to_pyyaml(self, start, length):
+        # Every short line of YAML's special characters. Where the reader accepts one, PyYAML's
+        # scanner must not reach the end of the text still inside a string or bracket: the
+        # lines after it would be part of it, and not the fields the reader takes them for.
         yaml = pytest.importorskip('yaml')
-        loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
-        key = 'q:\n    ' if start.startswith('-') else ''
-        checked = 0
+        accepted = 0
         for chars in itertools.product('a:#-,[]{}\'"\\ ?', repeat=length):
             line = start + ''.join(chars)
             if line[0] == ' ' or not _YAML_WHOLE_LINE.fullmatch(line):
                 continue
-            for before, after in itertools.product(
-                    ('', '        ,\n'), ('', '        ]\n', '        }\n', '        "\n')):
-                text = f'e:\n    {key}{line}\n{before}    z: 0\n{after}    w: 1\n'
-                try:
-                    fields = yaml.load(text, loader)
-                except (yaml.YAMLError, ValueError):
-                    continue            # not YAML: libpetab rejects the file
-                checked += 1
-                assert list(fields) == ['e'] and {'z', 'w'} <= set(fields['e']), text
-        assert checked > 100
+            accepted += 1
+            scanner = yaml.SafeLoader(f'e:\n    {line}\n')
+            try:
+                while scanner.check_token():
+                    scanner.get_token()
+            except yaml.YAMLError as error:
+                # An error before the end makes the file invalid whatever follows.
+                assert 'end of stream' not in str(error), line
+            else:
+                assert scanner.flow_level == 0, line
+        assert accepted > 50
 
     @pytest.mark.parametrize('required', [True, False])
     def test_extension_written_by_libpetab_is_read(self, tmp_path, required):
