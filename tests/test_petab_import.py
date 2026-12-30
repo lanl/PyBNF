@@ -25,6 +25,8 @@ itself: a PyBNF job exported to a PEtab v2 problem and imported back must reprod
 import os
 import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -6098,12 +6100,13 @@ class TestExtensions:
             'true', extra='    networks:\n      required: false\n'),
         'list_at_field_indent': 'extensions:\n' + _ext(
             'false', extra='    files:\n    - required: true\n    other: {required: true}\n'),
-        # Fields the reader passes over, in shapes PyYAML accepts at the fields' own indent.
-        'closing_bracket_at_field_indent': 'extensions:\n' + _ext(
-            'false', extra='    files: [\n      a.h5,\n      b.h5\n    ]\n'),
-        'flow_list_continued_at_field_indent': 'extensions:\n' + _ext(
-            'false', extra='    files: [a.h5,\n    b.h5]\n'),
-        'quoted_key_with_a_colon': 'extensions:\n' + _ext('false', extra='    "a:b": 1\n'),
+        # Fields the reader passes over, each complete on its line or indented beneath its key.
+        'one_line_values': 'extensions:\n' + _ext('false', extra=(
+            '    files: ["a, b.h5", \'c]\', d.h5]\n    options: {required: true, n: 2}\n'
+            '    note: "it\'s"\n    "a:b": don\'t [x\n    empty: []\n')),
+        'plain_text_on_two_lines': 'extensions:\n' + _ext(
+            'false', extra='    note: some text\n      required: true\n').replace(
+                'required: true', 'that goes on'),
         'block_scalar_decoy': 'extensions:\n' + _ext(
             'true', extra='    note: |\n      required: false\n'),
         'deep_indent': 'extensions:\n      my_ext:\n          version: 1.0.0\n'
@@ -6161,8 +6164,8 @@ class TestExtensions:
         ('extensions:\n  my_ext: {version: 1.0.0, required: true}\n',
          "cannot read the extensions entry 'my_ext: {version"),
         ('extensions:\n  my_ext: &a\n    version: 1.0.0\n    required: true\n',
-         'cannot read the extensions entry'),
-        ('extensions:\n' + _ext('!!bool true'), "the value '!!bool true'"),
+         'this reader does not read'),
+        ('extensions:\n' + _ext('!!bool true'), 'this reader does not read'),
         # Not valid PEtab: libpetab refuses each of these.
         ('extensions:\n  my_ext:\n    version: 1.0.0\n', "'my_ext' does not say whether"),
         ('extensions:\n  my_ext:\n', "'my_ext' does not say whether"),
@@ -6178,16 +6181,31 @@ class TestExtensions:
         ('extensions:\n' + _ext('"no"'), "gives 'required' the value"),
         ('extensions:\n' + _ext('fAlse'), "gives 'required' the value 'fAlse'"),
         # Other spellings of a second 'required' key, which PyYAML reads as true.
-        ('extensions:\n' + _ext('false', extra='    ? required\n    : true\n'), 'YAML syntax'),
-        ('extensions:\n' + _ext('false', extra='    !!str required: true\n'), 'YAML syntax'),
-        ('extensions:\n' + _ext('false', extra='    &a required: true\n'), 'YAML syntax'),
-        ('extensions:\n' + _ext('false', extra='    "requi\\x72ed": true\n'), 'YAML syntax'),
+        ('extensions:\n' + _ext('false', extra='    ? required\n    : true\n'), 'this reader does not read'),
+        ('extensions:\n' + _ext('false', extra='    !!str required: true\n'), 'this reader does not read'),
+        ('extensions:\n' + _ext('false', extra='    &a required: true\n'), 'this reader does not read'),
+        ('extensions:\n' + _ext('false', extra='    "requi\\x72ed": true\n'), 'this reader does not read'),
         # A merge key brings in `required: true` beside a key that only looks like `required`.
         ('extensions:\n  my_ext:\n    version: 1.0.0\n    required\u00a0: false\n'
-         '    <<:\n      required: true\n', 'YAML syntax'),
+         '    <<:\n      required: true\n', 'this reader does not read'),
         # The look-alike key alone is another field, so nothing says whether it is required.
         ('extensions:\n  my_ext:\n    version: 1.0.0\n    required\u00a0: false\n',
          "'my_ext' does not say whether"),
+        # A string or list left open at the end of a line: its text can look like a field, or
+        # like the top-level key that ends the block, and hide the real `required: true`.
+        ('extensions:\n  my_ext:\n    {version: 1.0.0, x: [\n    required: false\n'
+         '    ], required: true}\n', 'this reader does not read'),
+        ('extensions:\n  my_ext:\n    version: 1.0.0\n    note: "a\n    required: false\n'
+         'id: x"\n    required: true\n', 'this reader does not read'),
+        ('extensions:\n' + _ext('false', 'a', extra='    note: "a\nid: x"\n') + _ext('true', 'b'),
+         'this reader does not read'),
+        ('extensions:\n' + _ext('false', 'a', extra='    x: [\nid: x\n    ]\n')
+         + _ext('true', 'b'), 'this reader does not read'),
+        ('extensions:\n' + _ext('false', extra='    x:\n      - ["]", "a\n'),
+         'this reader does not read'),
+        # An extension written as a flow mapping beneath its id.
+        ('extensions:\n  my_ext:\n    {"version": "1.0.0", "required": false}\n',
+         'this reader does not read'),
         # Repeated keys: PyYAML would silently keep the last one.
         ('extensions:\n' + _ext('true', extra='    required: false\n'), "'required' twice"),
         ('extensions:\n' + _ext('true') + _ext('false'), "the extension 'my_ext' twice"),
@@ -6198,6 +6216,24 @@ class TestExtensions:
         yaml_path = _tutorial_with_extensions(tmp_path / 'p', block)
         with pytest.raises(PybnfError, match=match):
             import_job(yaml_path, tmp_path / 'out')
+
+    @pytest.mark.parametrize('line', [
+        'note: ' + 'a' * 20000 + ': "', 'x: [' + 'a ,' * 7000 + '"', '- ' * 7000 + '"',
+        'x: [' + ' ' * 20000 + '"', 'k' + ' ' * 20000 + '"', '"a"' + ' ' * 20000 + '"',
+        'x: ' + '"a"' * 7000,
+    ], ids=['plain', 'list', 'markers', 'spaces_in_list', 'spaces_after_key',
+            'spaces_after_quote', 'quotes'])
+    def test_long_line_is_read_in_bounded_time(self, tmp_path, line):
+        # A pattern that can match one line in many ways takes minutes on these.
+        (tmp_path / 'problem.yaml').write_text(
+            self._HEAD + 'extensions:\n' + _ext('false', extra=f'    {line}\n'))
+        code = ('import sys, pybnf.petab as p\n'
+                'try: p.read_problem_yaml(__import__("pathlib").Path(sys.argv[1]))\n'
+                'except p.import_.PybnfError: pass\n')
+        subprocess.run([sys.executable, '-c', code, str(tmp_path / 'problem.yaml')],
+                       check=True, timeout=30)
+
+    _HEAD = (TUTORIAL_PETAB_DIR / 'problem.yaml').read_text()
 
     def test_key_after_the_extensions_block_is_still_read(self, tmp_path):
         text = (TUTORIAL_PETAB_DIR / 'problem.yaml').read_text()

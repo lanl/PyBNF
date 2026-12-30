@@ -2491,20 +2491,49 @@ def read_problem_yaml(path):
             'extensions': extensions}
 
 
+# One line of an extensions: block that is complete by itself (#957): any `- ` item markers, then
+# a `<key>:` (plain, or quoted with nothing escaped), then a plain or quoted scalar, a block
+# scalar header, or a flow list or mapping closed on the line. The text of a plain or block
+# scalar may also stand alone on its line. No quote or bracket is left open, so whatever
+# continues on the next lines is indented deeper than the key it belongs to.
+_YAML_QUOTED = r"""(?:"[^"\\]*"|'[^']*')"""
+# The first character of a plain scalar (a `-` only where it is not a list marker).
+_YAML_PLAIN = r"""(?!-(?:[ \t]|$))[^\s"'\[\]{}&*!%@`,?:#|>]"""
+# Its other characters: never `: `, which ends a key.
+_YAML_REST = r"""(?:(?!:(?:[ \t]|$)).)*"""
+_YAML_KEY = rf"""(?P<key>{_YAML_QUOTED}[ \t]*|{_YAML_PLAIN}{_YAML_REST}):(?:[ \t]+|$)"""
+_YAML_FLOW_ITEM = rf"""(?:{_YAML_QUOTED}[ \t]*|{_YAML_PLAIN}[^"'\[\]{{}},]*)"""
+_YAML_FLOW_LIST = (rf"""\[[ \t]*(?:{_YAML_FLOW_ITEM}(?:,[ \t]*{_YAML_FLOW_ITEM})*"""
+                   r"""(?:,[ \t]*)?)?\]""")
+_YAML_VALUE = (rf"""(?P<value>|{_YAML_QUOTED}|{_YAML_PLAIN}{_YAML_REST}|[|>][-+0-9]*"""
+               rf"""|{_YAML_FLOW_LIST}|\{{[^"'\[\]{{}}]*\}})""")
+_YAML_WHOLE_LINE = re.compile(rf"""(?:-[ \t]+)*(?:-|(?:{_YAML_KEY})?{_YAML_VALUE})""")
+
+
 def _read_extensions(lines, path):
     """``{extension id: required}`` from the lines under ``extensions:`` (#957).
 
     ``lines`` holds ``(indent, text, is_item)`` for each line of the block. Only an extension's
     own ``required`` field is read. Its other fields are passed over with everything nested
     beneath them, so a ``required:`` key inside one of them is not taken for the extension's.
-    An entry whose ``required`` value cannot be read, or is not given, raises ``PybnfError``."""
+
+    A ``required: true`` that is missed imports a different problem, so the block is held to the
+    lines this reader is sure of (:data:`_YAML_WHOLE_LINE`). A string or flow collection left
+    open at the end of a line, an explicit, tagged, anchored, aliased, escaped or merged key,
+    and an extension with no readable ``required`` value each raise ``PybnfError``."""
     extensions = {}
     ext_id = ext_indent = field_indent = None
     for indent, text, is_item in lines:
-        key, colon, rest = text.partition(':')
+        match = _YAML_WHOLE_LINE.fullmatch(text)
+        key = match and match['key'] and match['key'].strip(' \t')
+        if match is None or key in ('<<', '"<<"', "'<<'"):
+            raise PybnfError(
+                f"problem.yaml at {path}: the extensions block has the line {text!r}, which this "
+                f"reader does not read. Write each field as '<key>: <value>', with every quote "
+                f"and bracket closed on its own line.")
         if ext_indent is None or indent <= ext_indent:
             # An `<extensionId>:` line: its fields follow on deeper-indented lines.
-            if is_item or not colon or rest.strip() or indent != (ext_indent or indent):
+            if is_item or not key or match['value'] or indent != (ext_indent or indent):
                 raise PybnfError(
                     f"problem.yaml at {path}: cannot read the extensions entry {text!r}. Write "
                     f"each extension as '<extensionId>:' with indented 'version:' and "
@@ -2524,20 +2553,16 @@ def _read_extensions(lines, path):
                 f"indented like the fields before it.")
         if indent > field_indent or is_item:
             continue            # nested beneath a field the importer does not read
-        # Only spaces and tabs are YAML whitespace: a no-break space is part of the key.
-        key = key.strip(' \t')
-        if text[0] in '?!&*' or (key[:1] == '"' and '\\' in key) or key == '<<':
-            # An explicit, tagged, anchored, aliased, escaped or merged key can spell
-            # `required` in a way this reader does not see.
+        if not key:
             raise PybnfError(
-                f"problem.yaml at {path}: the extension '{ext_id}' has the line {text!r}, which "
-                f"uses YAML syntax this reader does not read. Write it as '<key>: <value>'.")
-        if not colon or key not in ('required', "'required'", '"required"'):
+                f"problem.yaml at {path}: cannot read the line {text!r} of extension "
+                f"'{ext_id}' (expected '<key>: <value>').")
+        if key not in ('required', "'required'", '"required"'):
             continue
         if extensions[ext_id] is not None:
             raise PybnfError(
                 f"problem.yaml at {path}: the extension '{ext_id}' gives 'required' twice.")
-        value = rest.strip(' \t')
+        value = match['value']
         if not value:
             raise PybnfError(
                 f"problem.yaml at {path}: the extension '{ext_id}' gives no value on its "
