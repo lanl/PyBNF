@@ -6061,3 +6061,117 @@ class TestPredictionDependentNoiseImport:
         monkeypatch.chdir(out)   # monkeypatch restores the cwd on teardown (no leak into later tests)
         with pytest.raises(PybnfError, match='references no model output'):
             config_mod.Configuration(ploop(text.splitlines(keepends=True)))
+
+
+# ---------------------------------------------------------------------------
+# Extensions (#957). The PEtab v2 spec: "Toolboxes must reject PEtab problems that use extensions
+# with `required: true` that they do not support." PyBNF supports none, and the reader skipped the
+# whole block. Oracles: the spec's rule, and libpetab's reading of the same file's `required`.
+# ---------------------------------------------------------------------------
+
+def _tutorial_with_extensions(root, block):
+    shutil.copytree(TUTORIAL_PETAB_DIR, root)
+    yaml_path = root / 'problem.yaml'
+    yaml_path.write_text(yaml_path.read_text() + block)
+    return yaml_path
+
+
+def _ext(required, ext_id='my_ext', extra=''):
+    return f'  {ext_id}:\n    version: 1.0.0\n    required: {required}\n{extra}'
+
+
+class TestExtensions:
+    # Each block is read by libpetab. The nested `required:` keys belong to other fields.
+    _READABLE = {
+        'required': 'extensions:\n' + _ext('true'),
+        'not_required': 'extensions:\n' + _ext('false'),
+        'yaml_1_1_true': 'extensions:\n' + _ext('Yes'),
+        'yaml_1_1_false': 'extensions:\n' + _ext('off'),
+        'required_first': 'extensions:\n  my_ext:\n    required: true\n    version: 1.0.0\n',
+        'comment_and_quoted_key': 'extensions:  # one\n  "my_ext":\n    version: 1.0.0\n'
+                                  '    "required": true  # not false\n',
+        'second_required': 'extensions:\n' + _ext('false', 'a') + _ext('true', 'b'),
+        'first_required': 'extensions:\n' + _ext('true', 'a') + _ext('false', 'b'),
+        'nested_true_under_false': 'extensions:\n' + _ext(
+            'false', extra='    networks:\n      net1:\n        required: true\n'),
+        'nested_false_under_true': 'extensions:\n' + _ext(
+            'true', extra='    networks:\n      required: false\n'),
+        'list_at_field_indent': 'extensions:\n' + _ext(
+            'false', extra='    files:\n    - required: true\n    other: {required: true}\n'),
+        'deep_indent': 'extensions:\n      my_ext:\n          version: 1.0.0\n'
+                       '          required: true\n',
+        'empty': 'extensions: {}\n',
+    }
+
+    @pytest.mark.parametrize('shape', sorted(_READABLE))
+    def test_required_is_read_and_enforced_as_libpetab_reads_it(self, tmp_path, shape):
+        petab_v2 = pytest.importorskip('petab.v2')
+        yaml_path = _tutorial_with_extensions(tmp_path / 'p', self._READABLE[shape])
+        want = {ext_id: ext.required for ext_id, ext
+                in petab_v2.Problem.from_yaml(str(yaml_path)).config.extensions.items()}
+        assert read_problem_yaml(yaml_path)['extensions'] == want
+        required = [ext_id for ext_id, is_required in want.items() if is_required]
+        if required:
+            with pytest.raises(PybnfError, match='must be rejected') as err:
+                import_job(yaml_path, tmp_path / 'out')
+            assert str(required) in err.value.message
+            assert not list((tmp_path / 'out').glob('*'))
+        else:
+            import_job(yaml_path, tmp_path / 'out')
+            assert (tmp_path / 'out' / 'imported.conf').exists()
+
+    def test_sciml_shaped_block_is_refused(self, tmp_path):
+        yaml_path = _tutorial_with_extensions(
+            tmp_path / 'p',
+            'extensions:\n  sciml:\n    version: 0.1.0\n    required: true\n'
+            '    array_files:\n      - arrays.hdf5\n    hybridization_files:\n      - hyb.tsv\n'
+            '    neural_networks:\n      net1:\n        location: net1.yaml\n'
+            '        pre_initialization: false\n        format: YAML\n')
+        with pytest.raises(PybnfError, match=r"\['sciml'\].*must be rejected"):
+            import_job(yaml_path, tmp_path / 'out')
+
+    def test_ignored_extension_is_named_and_changes_nothing(self, tmp_path, capsys):
+        plain = _tutorial_with_extensions(tmp_path / 'plain', '')
+        noted = _tutorial_with_extensions(tmp_path / 'noted', 'extensions:\n' + _ext('false'))
+        import_job(plain, tmp_path / 'out_plain')
+        assert 'extension' not in capsys.readouterr().out
+        import_job(noted, tmp_path / 'out_noted')
+        out = capsys.readouterr().out
+        assert out.count('my_ext') == 1 and 'ignored' in out
+        files = sorted(f.name for f in (tmp_path / 'out_plain').iterdir())
+        assert files == sorted(f.name for f in (tmp_path / 'out_noted').iterdir())
+        for name in files:
+            assert ((tmp_path / 'out_plain' / name).read_bytes()
+                    == (tmp_path / 'out_noted' / name).read_bytes()), name
+
+    @pytest.mark.parametrize('block, match', [
+        # Valid YAML in a form the reader does not read; it may hold `required: true`.
+        ('extensions: {my_ext: {version: 1.0.0, required: true}}\n', 'YAML flow form'),
+        ('extensions:\n  my_ext: {version: 1.0.0, required: true}\n',
+         "cannot read the extensions entry 'my_ext: {version"),
+        ('extensions:\n  my_ext: &a\n    version: 1.0.0\n    required: true\n',
+         'cannot read the extensions entry'),
+        ('extensions:\n' + _ext('!!bool true'), 'YAML syntax'),
+        # Not valid PEtab: libpetab refuses each of these.
+        ('extensions:\n  my_ext:\n    version: 1.0.0\n', "'my_ext' does not say whether"),
+        ('extensions:\n  my_ext:\n', "'my_ext' does not say whether"),
+        ('extensions:\n' + _ext('maybe'), "gives 'required' the value 'maybe'"),
+        ('extensions:\n' + _ext(''), 'empty entry'),
+        ('extensions:\n- my_ext\n', 'cannot read the extensions entry'),
+        # Repeated keys: PyYAML would silently keep the last one.
+        ('extensions:\n' + _ext('true', extra='    required: false\n'), "'required' twice"),
+        ('extensions:\n' + _ext('true') + _ext('false'), "the extension 'my_ext' twice"),
+        # A field indented unlike the fields before it (not valid YAML).
+        ('extensions:\n' + _ext('false', extra='   other: 1\n'), 'is not indented like'),
+    ])
+    def test_unreadable_extensions_are_refused(self, tmp_path, block, match):
+        yaml_path = _tutorial_with_extensions(tmp_path / 'p', block)
+        with pytest.raises(PybnfError, match=match):
+            import_job(yaml_path, tmp_path / 'out')
+
+    def test_key_after_the_extensions_block_is_still_read(self, tmp_path):
+        text = (TUTORIAL_PETAB_DIR / 'problem.yaml').read_text()
+        (tmp_path / 'problem.yaml').write_text('extensions:\n' + _ext('false') + text)
+        got = read_problem_yaml(tmp_path / 'problem.yaml')
+        want = read_problem_yaml(TUTORIAL_PETAB_DIR / 'problem.yaml')
+        assert got == {**want, 'extensions': {'my_ext': False}}
