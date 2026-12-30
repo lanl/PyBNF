@@ -6101,6 +6101,7 @@ class TestExtensions:
         'deep_indent': 'extensions:\n      my_ext:\n          version: 1.0.0\n'
                        '          required: true\n',
         'empty': 'extensions: {}\n',
+        'empty_with_a_space': 'extensions: { }\n',
         # The block ends at the next top-level key, whose value may be on the line beneath it.
         'id_after_the_block': 'extensions:\n' + _ext('false') + 'id:\n  my_problem\n',
     }
@@ -6153,13 +6154,24 @@ class TestExtensions:
          "cannot read the extensions entry 'my_ext: {version"),
         ('extensions:\n  my_ext: &a\n    version: 1.0.0\n    required: true\n',
          'cannot read the extensions entry'),
-        ('extensions:\n' + _ext('!!bool true'), 'YAML syntax'),
+        ('extensions:\n' + _ext('!!bool true'), "the value '!!bool true'"),
         # Not valid PEtab: libpetab refuses each of these.
         ('extensions:\n  my_ext:\n    version: 1.0.0\n', "'my_ext' does not say whether"),
         ('extensions:\n  my_ext:\n', "'my_ext' does not say whether"),
         ('extensions:\n' + _ext('maybe'), "gives 'required' the value 'maybe'"),
-        ('extensions:\n' + _ext(''), 'empty entry'),
+        ('extensions:\n' + _ext(''), "gives 'required' the value ''"),
         ('extensions:\n- my_ext\n', 'cannot read the extensions entry'),
+        # Strings that look like a boolean, which PyYAML does not read as one.
+        ('extensions:\n' + _ext("'false'"), "gives 'required' the value"),
+        ('extensions:\n' + _ext('"no"'), "gives 'required' the value"),
+        ('extensions:\n' + _ext('fAlse'), "gives 'required' the value 'fAlse'"),
+        # Other spellings of a second 'required' key, which PyYAML reads as true.
+        ('extensions:\n' + _ext('false', extra='    ? required\n    : true\n'),
+         "cannot read the line '\\? required'"),
+        ('extensions:\n' + _ext('false', extra='    ? required: true\n'), 'cannot read the line'),
+        ('extensions:\n' + _ext('false', extra='    !!str required: true\n'), 'YAML syntax'),
+        ('extensions:\n' + _ext('false', extra='    "requi\\x72ed": true\n'),
+         'backslash escape'),
         # Repeated keys: PyYAML would silently keep the last one.
         ('extensions:\n' + _ext('true', extra='    required: false\n'), "'required' twice"),
         ('extensions:\n' + _ext('true') + _ext('false'), "the extension 'my_ext' twice"),

@@ -2313,8 +2313,11 @@ _PROBLEM_YAML_KEYS = (*_TABLE_FILE_KEYS, 'format_version', 'id', 'model_files', 
 # collection, an anchor, alias or tag, a block scalar, or a reserved indicator.
 _YAML_NON_PLAIN = frozenset('[]{}&*!|>%@`')
 
-# The words PyYAML, libpetab's reader, reads as a boolean (YAML 1.1), lowercased.
-_YAML_BOOL = {'true': True, 'yes': True, 'on': True, 'false': False, 'no': False, 'off': False}
+# The plain words PyYAML, libpetab's reader, reads as a boolean (YAML 1.1). Any other spelling,
+# such as a quoted 'false' or fAlse, is a string.
+_YAML_BOOL = {spelling: value
+              for value, words in ((True, ('true', 'yes', 'on')), (False, ('false', 'no', 'off')))
+              for word in words for spelling in (word, word.capitalize(), word.upper())}
 
 
 def read_problem_yaml(path):
@@ -2411,7 +2414,7 @@ def read_problem_yaml(path):
             elif key == 'format_version':
                 format_version = _yaml_scalar(rest, key, path)
             elif key == 'extensions':
-                if rest not in ('', '{}', 'null', '~'):
+                if rest.replace(' ', '') not in ('', '{}', 'null', '~'):
                     raise PybnfError(
                         f"problem.yaml at {path}: extensions is written in YAML flow form "
                         f"({rest!r}), which this reader does not read. Write each extension as "
@@ -2519,19 +2522,23 @@ def _read_extensions(lines, path):
             raise PybnfError(
                 f"problem.yaml at {path}: the line {text!r} of extension '{ext_id}' is not "
                 f"indented like the fields before it.")
-        if indent > field_indent or not colon:
+        if indent > field_indent or is_item:
             continue            # nested beneath a field the importer does not read
-        if key.strip().strip('"\'') != 'required':
+        if not colon or text.startswith('?'):
+            raise PybnfError(
+                f"problem.yaml at {path}: cannot read the line {text!r} of extension "
+                f"'{ext_id}' (expected '<key>: <value>').")
+        if _yaml_scalar(key, f'extensions: {ext_id}', path) != 'required':
             continue
         if extensions[ext_id] is not None:
             raise PybnfError(
                 f"problem.yaml at {path}: the extension '{ext_id}' gives 'required' twice.")
-        value = _yaml_scalar(rest, f'extensions: {ext_id}: required', path)
-        if value.lower() not in _YAML_BOOL:
+        value = rest.strip()
+        if value not in _YAML_BOOL:
             raise PybnfError(
                 f"problem.yaml at {path}: the extension '{ext_id}' gives 'required' the value "
                 f"{value!r}; it must be true or false.")
-        extensions[ext_id] = _YAML_BOOL[value.lower()]
+        extensions[ext_id] = _YAML_BOOL[value]
     unsaid = [ext_id for ext_id, required in extensions.items() if required is None]
     if unsaid:
         raise PybnfError(
