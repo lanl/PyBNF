@@ -6123,6 +6123,8 @@ class TestExtensions:
             '    z: ["a #", b#]  # ]\n')),
         'one_line_mappings': 'extensions:\n' + _ext('false', extra=(
             '    a: {a, b}\n    b: {a: }\n    c: {a: b, c}\n    d: {a:1}\n    e: {"a":1}\n')),
+        'negative_numbers_in_brackets': 'extensions:\n' + _ext('false', extra=(
+            '    bounds: [-1, -.5, --x]\n    limits: {lb: -1, -a: 1}\n')),
         'indicators_in_plain_text': 'extensions:\n' + _ext(
             'false', extra='    a: :x\n    b: ?maybe\n    c: -x\n'),
         'field_after_text': 'extensions:\n' + _ext('false', extra='').replace(
@@ -6277,7 +6279,8 @@ class TestExtensions:
 
     @pytest.mark.parametrize('start, length', [
         ('', 3), ('x: ', 3), ('- ', 3), ('- k: ', 3), ('x: [', 4), ('x: [a', 4), ('x: {a:', 4),
-        ('x: {"a"', 4), ("x: ['", 4)])
+        ('x: {"a"', 4), ("x: ['", 4),
+        ('x: [-', 4), ('x: {a: -', 4)])
     def test_accepted_line_leaves_nothing_open_to_pyyaml(self, start, length):
         # Every short line of YAML's special characters. Where the reader accepts one, PyYAML's
         # scanner must not reach the end of the text still inside a string or bracket: the

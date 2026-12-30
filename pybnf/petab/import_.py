@@ -2511,7 +2511,7 @@ _YAML_KEY = rf"""(?P<key>{_YAML_QUOTED_KEY}[ \t]*|{_YAML_PLAIN}{_YAML_REST}):(?:
 # An entry of a flow list or mapping: a scalar, or a `<key>: <scalar>` pair.
 # Without a blank after it, a `:` ends a quoted key but is part of a plain one, and so is a quote
 # that follows it: `[a:"b,", c]` leaves a string open. PyYAML ends a plain scalar here at a `?`.
-_YAML_FLOW_PLAIN = (rf"""[^\s"'\[\]{{}}&*!%@`,#|>?:-]"""
+_YAML_FLOW_PLAIN = (rf"""(?:-(?=[\w.-])|[^\s"'\[\]{{}}&*!%@`,#|>?:-])"""
                     rf"""(?:(?!:[ \t,\]}}]){_YAML_NO_COMMENT}[^"'\[\]{{}},?])*""")
 _YAML_FLOW_SCALAR = rf"""(?:{_YAML_QUOTED}[ \t]*|{_YAML_FLOW_PLAIN})"""
 _YAML_FLOW_ENTRY = (rf"""(?:{_YAML_QUOTED}[ \t]*(?::[ \t]*{_YAML_FLOW_SCALAR}?)?"""
