@@ -22,6 +22,7 @@ itself: a PyBNF job exported to a PEtab v2 problem and imported back must reprod
    observableFormula becomes a measurement model evaluated post-simulation.)
 """
 
+import itertools
 import os
 import re
 import shutil
@@ -44,7 +45,7 @@ from pybnf.petab import (
 )
 from pybnf.petab._bngl import parse_model
 from pybnf.petab._tsv import num
-from pybnf.petab.import_ import _condition_and_preequilibrate
+from pybnf.petab.import_ import _YAML_WHOLE_LINE, _condition_and_preequilibrate
 from pybnf.petab.conditions import (
     PetabConditionRow,
     PetabExperimentRow,
@@ -6114,6 +6115,16 @@ class TestExtensions:
             '    note: |\n      "open\n      [1] a: b: c\n      required: true\n'
             '    long: some text; see\n      [1] and "that\n'
             '    list:\n    - an item; see\n      [2]\n    - >-\n      {x\n')),
+        'text_under_an_item': 'extensions:\n' + _ext('false', extra=(
+            '    panels:\n    - about: some text; see\n        [1] for more\n      n: 1\n'
+            '    - - more text; see\n        "that\n    - k: |\n        {x\n')),
+        'comments': 'extensions:   # c\n' + _ext('false', extra=(
+            '    # it\'s "\n    note: \'don\'\'t use # here\'  # "\n    x: a #b\n    y:  # [\n'
+            '    z: ["a #", b#]  # ]\n')),
+        'one_line_mappings': 'extensions:\n' + _ext('false', extra=(
+            '    a: {a, b}\n    b: {a: }\n    c: {a: b, c}\n    d: {a:1}\n    e: {"a":1}\n')),
+        'indicators_in_plain_text': 'extensions:\n' + _ext(
+            'false', extra='    a: :x\n    b: ?maybe\n    c: -x\n'),
         'field_after_text': 'extensions:\n' + _ext('false', extra='').replace(
             '    required', '    note: >\n      required: true\n    required'),
         'block_scalar_decoy': 'extensions:\n' + _ext(
@@ -6220,6 +6231,14 @@ class TestExtensions:
          + _ext('true', 'b'), 'this reader does not read'),
         ('extensions:\n' + _ext('false', 'a', extra='    x:\n    - - v\n      - "a\nid: x"\n')
          + _ext('true', 'b'), 'this reader does not read'),
+        # A comment hides the closing bracket, so the next lines are inside it.
+        ('extensions:\n  my_ext:\n    version: 1.0.0\n    x: {"a \'b": c # d}\n      ,\n'
+         '    required: false\n      ,\nid: {k: v,\n      z: 1}}\n    required: true\n',
+         'this reader does not read'),
+        ('extensions:\n  my_ext:\n    version: 1.0.0\n    x: [\'a\'\' "b\', c # d]\n      ,\n'
+         '    required: false\n      ,\nid: [k,\n      z]]\n    required: true\n',
+         'this reader does not read'),
+        ('extensions:\n' + _ext('false\n      x'), 'continues on the line'),
         # An extension written as a flow mapping beneath its id.
         ('extensions:\n  my_ext:\n    {"version": "1.0.0", "required": false}\n',
          'cannot read the line'),
@@ -6251,6 +6270,31 @@ class TestExtensions:
         subprocess.run([sys.executable, '-c', code, str(tmp_path)], check=True, timeout=60)
 
     _HEAD = (TUTORIAL_PETAB_DIR / 'problem.yaml').read_text()
+
+    @pytest.mark.parametrize('start, length', [
+        ('', 3), ('x: ', 3), ('- ', 3), ('- k: ', 3), ('x: [a', 4), ('x: {a: ', 4), ('x: {"', 4)])
+    def test_fields_after_an_accepted_line_are_fields_to_pyyaml(self, start, length):
+        # Every short line of YAML's special characters. Where the reader accepts one, the
+        # lines after it at the same indentation must be fields to PyYAML too, whatever text
+        # stands between them: none may sit inside a string or bracket left open.
+        yaml = pytest.importorskip('yaml')
+        loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+        key = 'q:\n    ' if start.startswith('-') else ''
+        checked = 0
+        for chars in itertools.product('a:#-,[]{}\'"\\ ?', repeat=length):
+            line = start + ''.join(chars)
+            if line[0] == ' ' or not _YAML_WHOLE_LINE.fullmatch(line):
+                continue
+            for before, after in itertools.product(
+                    ('', '        ,\n'), ('', '        ]\n', '        }\n', '        "\n')):
+                text = f'e:\n    {key}{line}\n{before}    z: 0\n{after}    w: 1\n'
+                try:
+                    fields = yaml.load(text, loader)
+                except (yaml.YAMLError, ValueError):
+                    continue            # not YAML: libpetab rejects the file
+                checked += 1
+                assert list(fields) == ['e'] and {'z', 'w'} <= set(fields['e']), text
+        assert checked > 100
 
     @pytest.mark.parametrize('required', [True, False])
     def test_extension_written_by_libpetab_is_read(self, tmp_path, required):
