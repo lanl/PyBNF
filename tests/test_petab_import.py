@@ -2142,11 +2142,12 @@ class TestExperimentPeriodTime:
         with pytest.raises(PybnfError, match=f"experiment 'e1'.*{message}"):
             import_job(yaml, tmp_path / 'out')
 
-    def test_missing_time_column_is_refused(self, tmp_path):
+    @pytest.mark.parametrize('rows', ['e1\tdose_1\n', ''])
+    def test_missing_time_column_is_refused(self, tmp_path, rows):
         yaml = _write_periods_problem(tmp_path / 'problem', self.CONDITIONS,
                                       [('e1', '0', 'dose_1')], [('obs_A', 'e1', 1, 2.0)])
         (tmp_path / 'problem' / 'experiments.tsv').write_text(
-            'experimentId\tconditionId\ne1\tdose_1\n')
+            'experimentId\tconditionId\n' + rows)
         self._assert_libpetab_refuses(yaml)
         with pytest.raises(PybnfError, match="no 'time' column"):
             import_job(yaml, tmp_path / 'out')

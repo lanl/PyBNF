@@ -1181,16 +1181,16 @@ def read_experiment_table(path):
     (stdlib ``csv``; ``time`` coerced to float, and required: :func:`_period_time`)."""
     with open(path, newline='') as fh:
         reader = csv.DictReader(fh, delimiter='\t')
+        if 'time' not in (reader.fieldnames or ()):
+            raise PybnfError(
+                "The PEtab experiments table has no 'time' column. It gives the start time of "
+                "each period: a number, or -inf for a steady-state pre-equilibration.")
         rows = []
         for rec in reader:
             eid = (rec.get('experimentId') or '').strip()
             cid = (rec.get('conditionId') or '').strip()
             if not eid:
                 raise PybnfError("PEtab experiments row is missing an experimentId.")
-            if 'time' not in rec:
-                raise PybnfError(
-                    "The PEtab experiments table has no 'time' column. It gives the start time of "
-                    "each period: a number, or -inf for a steady-state pre-equilibration.")
             rows.append(PetabExperimentRow(eid, _period_time(rec['time'], eid), cid))
     return rows
 
