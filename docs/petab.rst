@@ -374,7 +374,8 @@ following all survive an import and an export:
   parameter scan, with a measurement time of ``inf`` meaning steady state, and a
   **pre-equilibration** phase round-trips as such. An equilibration to steady state is a
   leading period at time ``-inf``; a fixed-duration one (``equil_t_end: T``) is a leading
-  period at time ``-T``. The fixed-duration form is refused for a model that reads the
+  period at time ``-T``. Every period needs a start time, a finite number or ``-inf``: a
+  blank one, or a table with no ``time`` column, is refused. The fixed-duration form is refused for a model that reads the
   simulation time, because PEtab runs that period from ``-T`` to 0 while PyBNF runs it from 0
   to ``T``. An exported dose-response whose
   conditions also pin a fit-and-perturbed parameter (``p = p__REF``) comes back as

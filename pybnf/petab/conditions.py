@@ -1178,7 +1178,7 @@ def read_mapping_table(path):
 
 def read_experiment_table(path):
     """Read a PEtab v2 ``experiments.tsv`` into :class:`PetabExperimentRow` records
-    (stdlib ``csv``; ``time`` coerced to float)."""
+    (stdlib ``csv``; ``time`` coerced to float, and required: :func:`_period_time`)."""
     with open(path, newline='') as fh:
         reader = csv.DictReader(fh, delimiter='\t')
         rows = []
@@ -1187,10 +1187,32 @@ def read_experiment_table(path):
             cid = (rec.get('conditionId') or '').strip()
             if not eid:
                 raise PybnfError("PEtab experiments row is missing an experimentId.")
-            time = rec.get('time')
-            rows.append(PetabExperimentRow(
-                eid, float(time) if time and time.strip() else 0.0, cid))
+            if 'time' not in rec:
+                raise PybnfError(
+                    "The PEtab experiments table has no 'time' column. It gives the start time of "
+                    "each period: a number, or -inf for a steady-state pre-equilibration.")
+            rows.append(PetabExperimentRow(eid, _period_time(rec['time'], eid), cid))
     return rows
+
+
+def _period_time(cell, experiment_id):
+    """The start time in an experiments-table ``time`` cell: a finite number or ``-inf``, the
+    values PEtab v2 allows. A blank cell has no default: read as 0, it turned a
+    pre-equilibration whose ``-inf`` was left out into a measured period (#954)."""
+    if cell is None or not cell.strip():
+        raise PybnfError(
+            f"PEtab experiment '{experiment_id}' has a period with a blank 'time'. Write the "
+            f"time the period starts at, or -inf for a steady-state pre-equilibration.")
+    try:
+        time = float(cell)
+    except ValueError:
+        time = math.nan
+    if math.isnan(time) or time == math.inf:
+        raise PybnfError(
+            f"PEtab experiment '{experiment_id}' has a period with the 'time' {cell.strip()!r}. "
+            f"A period's start time must be a finite number, or -inf for a steady-state "
+            f"pre-equilibration.")
+    return time
 
 
 # ---------------------------------------------------------------------------
