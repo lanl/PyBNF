@@ -285,7 +285,8 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     sets, or a fixed BNGL parameter the model's actions set) and ``PybnfError``
     for a malformed problem (an ``observableFormula`` symbol that is not a model entity, an
     ambiguous dose-response group, an id defined twice across a table's files, a
-    ``problem.yaml`` shape the reader cannot read -- #902, a fixed row with no nominalValue, a
+    ``problem.yaml`` shape the reader cannot read -- #902, a PEtab extension marked
+    ``required: true`` -- #957, a fixed row with no nominalValue, a
     parameters-table row whose id names neither a model parameter nor a parameter the other
     tables introduce -- #956, or a BNGL model whose actions are more than its network
     definition -- #969).
@@ -296,6 +297,7 @@ def import_job(problem_yaml_path, out_dir, job_type='de', method='ode',
     out_dir.mkdir(parents=True, exist_ok=True)
 
     problem = read_problem_yaml(problem_yaml_path)
+    _require_no_required_extension(problem, problem_yaml_path)
     _require_supported_model(problem, problem_yaml_path)
     models = problem['models']
 
@@ -2303,13 +2305,19 @@ def _emit_all_job_types():
 _TABLE_FILE_KEYS = ('parameter_files', 'observable_files', 'measurement_files',
                     'condition_files', 'experiment_files', 'mapping_files')
 
-# Every top-level key the PEtab v2 schema allows (its additionalProperties is false). ``id`` and
-# ``extensions`` carry nothing the importer reads.
+# Every top-level key the PEtab v2 schema allows (its additionalProperties is false). ``id``
+# carries nothing the importer reads.
 _PROBLEM_YAML_KEYS = (*_TABLE_FILE_KEYS, 'format_version', 'id', 'model_files', 'extensions')
 
 # A leading character that makes a YAML scalar something other than a plain name: a nested flow
 # collection, an anchor, alias or tag, a block scalar, or a reserved indicator.
 _YAML_NON_PLAIN = frozenset('[]{}&*!|>%@`')
+
+# The plain words PyYAML, libpetab's reader, reads as a boolean (YAML 1.1). Any other spelling,
+# such as a quoted 'false' or fAlse, is a string.
+_YAML_BOOL = {spelling: value
+              for value, words in ((True, ('true', 'yes', 'on')), (False, ('false', 'no', 'off')))
+              for word in words for spelling in (word, word.capitalize(), word.upper())}
 
 
 def read_problem_yaml(path):
@@ -2320,7 +2328,8 @@ def read_problem_yaml(path):
     holding every file listed, in order) and a ``models`` list -- one ``{model_id, location,
     language}`` entry per ``model_files`` entry, in declaration order (one or many, ADR-0041).
     For single-model convenience the first model is also surfaced as ``model_file`` /
-    ``model_id`` / ``model_language``.
+    ``model_id`` / ``model_language``. ``extensions`` maps each extension the problem lists to
+    its ``required`` value (#957).
 
     A small indentation-aware scan reads the shapes a problem file is written in: our own
     writer's (``key:`` then two-space-indented ``- item`` lines, ``model_files`` last), the
@@ -2335,9 +2344,11 @@ def read_problem_yaml(path):
     The scan used to skip what it did not recognize, so ``condition_files: [conditions.tsv]``
     read as no condition table at all.
 
-    This is a pure *reader*: it records each model's ``language`` but does not enforce a
-    policy on it. The supported-language scope (BNGL or SBML, ADR-0036) is enforced by the
-    importer (:func:`_require_supported_model`), not here.
+    This is a pure *reader*: it records each model's ``language`` and each extension's
+    ``required`` value but does not enforce a policy on them. The supported-language scope
+    (BNGL or SBML, ADR-0036) and the refusal of required extensions are enforced by the
+    importer (:func:`_require_supported_model`, :func:`_require_no_required_extension`), not
+    here.
     """
     files = {k: [] for k in _TABLE_FILE_KEYS}
     models = []         # [{model_id, location, language}, ...] in declaration order
@@ -2351,9 +2362,14 @@ def read_problem_yaml(path):
     section = None      # the current top-level *_files key (block list items follow)
     in_model = False    # inside the model_files: block
     in_other = False    # inside a key whose nested content the importer does not read
+    extension_lines = None   # the lines under extensions:, if listed
+    in_extensions = False    # inside the extensions: block
     started = ended = False
     # utf-8-sig drops a byte-order mark, which PyYAML (libpetab's reader) also ignores.
     for raw in path.read_text(encoding='utf-8-sig').splitlines():
+        if in_extensions and (raw[:1].isspace() or raw == '-' or raw.startswith(('- ', '-\t'))):
+            extension_lines.append(raw)     # read by _read_extensions, comments included
+            continue
         line = _strip_yaml_comment(raw).rstrip()
         if not line.strip():
             continue
@@ -2376,6 +2392,7 @@ def read_problem_yaml(path):
         # honoring the unindented shape too makes the reader a strict superset of both.
         if indent == 0 and not is_item:
             section, in_model, in_other, current = None, False, False, None
+            in_extensions = False
             key, colon, rest = stripped.partition(':')
             if not colon:
                 raise PybnfError(f"problem.yaml at {path}: cannot read the line {stripped!r} "
@@ -2399,9 +2416,17 @@ def read_problem_yaml(path):
                 in_model, model_indent = True, None
             elif key == 'format_version':
                 format_version = _yaml_scalar(rest, key, path)
+            elif key == 'extensions':
+                if rest not in ('', 'null', '~') and rest.replace(' ', '') != '{}':
+                    raise PybnfError(
+                        f"problem.yaml at {path}: extensions is written in YAML flow form "
+                        f"({rest!r}), which this reader does not read. Write each extension as "
+                        f"an indented block: '<extensionId>:' with 'version:' and 'required:' "
+                        f"lines beneath it.")
+                in_extensions, extension_lines = True, []
             else:
-                # `id` / `extensions` carry nothing the importer reads; any other key is not
-                # PEtab v2 and is refused after the scan (a v1 problem is named as such first).
+                # `id` carries nothing the importer reads; any other key is not PEtab v2 and
+                # is refused after the scan (a v1 problem is named as such first).
                 in_other = True
                 if key not in _PROBLEM_YAML_KEYS:
                     unknown_keys.append(key)
@@ -2460,9 +2485,134 @@ def read_problem_yaml(path):
                 f"a list of files or of model_files.")
 
     _require_problem(files, models, path, format_version, unknown_keys)
+    extensions = _read_extensions(extension_lines or [], path)
     first = models[0]
     return {**files, 'models': models, 'model_file': first['location'],
-            'model_id': first['model_id'], 'model_language': first['language']}
+            'model_id': first['model_id'], 'model_language': first['language'],
+            'extensions': extensions}
+
+
+# One line of an extensions: block that is complete by itself (#957), read from left to right as
+# YAML reads it: any `- ` item markers, then a `<key>:` (plain, or quoted with nothing escaped,
+# since an escape can spell `required`), then a plain or quoted scalar, a block scalar header, or
+# a flow list or mapping of scalars closed on the line, then a comment. The comment is matched
+# here, not stripped beforehand, because what a `#` or a quote means depends on what precedes it.
+# No quote or bracket is left open, so whatever continues on the next lines is indented deeper
+# than the key or item it belongs to. Each pattern can match a line in one way only, so a long
+# line takes no longer than its length.
+_YAML_QUOTED_KEY = r"""(?:"[^"\\]*"|'[^']*')"""
+_YAML_QUOTED = r"""(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*(?:''[^']*)*')"""
+_YAML_NO_COMMENT = r"""(?!(?<=[ \t])#)"""
+# The first character of a plain scalar (`-`, `?` and `:` only where they are not indicators),
+# and its other characters: never `: `, which ends a key.
+_YAML_PLAIN = r"""(?![-?:](?:[ \t]|$))[^\s"'\[\]{}&*!%@`,#|>]"""
+_YAML_REST = rf"""(?:(?!:(?:[ \t]|$)){_YAML_NO_COMMENT}.)*"""
+_YAML_KEY = rf"""(?P<key>{_YAML_QUOTED_KEY}[ \t]*|{_YAML_PLAIN}{_YAML_REST}):(?:[ \t]+|$)"""
+# An entry of a flow list or mapping: a scalar, or a `<key>: <scalar>` pair.
+# Without a blank after it, a `:` ends a quoted key but is part of a plain one, and so is a quote
+# that follows it: `[a:"b,", c]` leaves a string open. PyYAML ends a plain scalar here at a `?`.
+_YAML_FLOW_PLAIN = (rf"""(?:-(?=[\w.-])|[^\s"'\[\]{{}}&*!%@`,#|>?:-])"""
+                    rf"""(?:(?!:[ \t,\]}}]){_YAML_NO_COMMENT}[^"'\[\]{{}},?])*""")
+_YAML_FLOW_SCALAR = rf"""(?:{_YAML_QUOTED}[ \t]*|{_YAML_FLOW_PLAIN})"""
+_YAML_FLOW_ENTRY = (rf"""(?:{_YAML_QUOTED}[ \t]*(?::[ \t]*{_YAML_FLOW_SCALAR}?)?"""
+                    rf"""|{_YAML_FLOW_PLAIN}(?::(?:[ \t]+{_YAML_FLOW_SCALAR}?)?)?)""")
+_YAML_FLOW = (rf"""[ \t]*(?:{_YAML_FLOW_ENTRY}(?:,[ \t]*{_YAML_FLOW_ENTRY})*(?:,[ \t]*)?)?""")
+_YAML_VALUE = (rf"""(?:(?P<value>{_YAML_QUOTED}|[|>][-+0-9]*|\[{_YAML_FLOW}\]|\{{{_YAML_FLOW}\}}"""
+               rf"""|)[ \t]*|(?P<plain>{_YAML_PLAIN}{_YAML_REST}))""")
+_YAML_WHOLE_LINE = re.compile(
+    rf"""(?P<items>(?:-[ ]+)*)(?:-[ \t]*|(?:{_YAML_KEY})?{_YAML_VALUE})(?:(?<=[ \t])#.*)?""")
+
+
+def _read_extensions(lines, path):
+    """``{extension id: required}`` from the lines under ``extensions:`` (#957).
+
+    ``lines`` holds the lines of the block as the file gives them. Only an extension's own
+    ``required`` field is read. Its other fields are passed over with everything nested beneath
+    them, so a ``required:`` key inside one of them is not taken for the extension's.
+
+    A ``required: true`` that is missed imports a different problem, so the block is held to the
+    lines this reader is sure of (:data:`_YAML_WHOLE_LINE`). A quoted string or flow collection
+    left open at the end of a line, an explicit, escaped or merged key, a tag, anchor or alias,
+    and an extension with no readable ``required`` value each raise ``PybnfError``."""
+    extensions = {}
+    ext_id = ext_indent = field_indent = None
+    text_indent = None      # the column of the key or item whose text may follow
+    required_line = None    # the line of a `required:` field, while text may follow it
+    for line in lines:
+        text = line.lstrip(' ')         # only a space indents in YAML
+        indent = len(line) - len(text)
+        if not text.strip(' \t') or text[0] == '#':
+            continue
+        if text_indent is not None and indent > text_indent:
+            if required_line is not None:
+                raise PybnfError(
+                    f"problem.yaml at {path}: the value of {required_line!r} of extension "
+                    f"'{ext_id}' continues on the line {text!r}. Write it on one line.")
+            continue            # more of a block scalar, or of a plain scalar on several lines
+        text_indent = required_line = None
+        match = _YAML_WHOLE_LINE.fullmatch(text)
+        key = match and match['key'] and match['key'].strip(' \t')
+        if match is None or key in ('<<', '"<<"', "'<<'"):
+            where = 'the extensions block' if ext_id is None else f"the extension '{ext_id}'"
+            raise PybnfError(
+                f"problem.yaml at {path}: {where} has the line {text!r}, which this reader does "
+                f"not read. Write each field as '<key>: <value>', with every quote and bracket "
+                f"closed on the line, no list or mapping in brackets inside another, and no YAML "
+                f"tag, anchor, alias or merge.")
+        value = (match['value'] or match['plain'] or '').strip(' \t')
+        is_item = text[0] == '-' and text[1:2] in ('', ' ', '\t')
+        if value:
+            # Deeper lines can only be more of this value's text: deeper than its key, or than
+            # the marker of the item it is.
+            markers = match['items']
+            text_indent = indent + (len(markers) if key else max(len(markers.rstrip(' ')) - 1, 0))
+        if ext_indent is None or indent <= ext_indent:
+            # An `<extensionId>:` line: its fields follow on deeper-indented lines.
+            if is_item or not key or value or indent != (ext_indent or indent):
+                raise PybnfError(
+                    f"problem.yaml at {path}: cannot read the extensions entry {text!r}. Write "
+                    f"each extension as '<extensionId>:' with indented 'version:' and "
+                    f"'required:' lines beneath it.")
+            ext_id = _yaml_scalar(key, 'extensions', path)
+            if ext_id in extensions:
+                raise PybnfError(
+                    f"problem.yaml at {path} lists the extension '{ext_id}' twice.")
+            extensions[ext_id] = None
+            ext_indent, field_indent = indent, None
+            continue
+        if field_indent is None:
+            field_indent = indent
+        if indent < field_indent:
+            raise PybnfError(
+                f"problem.yaml at {path}: the line {text!r} of extension '{ext_id}' is not "
+                f"indented like the fields before it.")
+        if indent > field_indent or is_item:
+            continue            # nested beneath a field the importer does not read
+        if not key:
+            raise PybnfError(
+                f"problem.yaml at {path}: cannot read the line {text!r} of extension "
+                f"'{ext_id}' (expected '<key>: <value>').")
+        if key not in ('required', "'required'", '"required"'):
+            continue
+        if extensions[ext_id] is not None:
+            raise PybnfError(
+                f"problem.yaml at {path}: the extension '{ext_id}' gives 'required' twice.")
+        if not value:
+            raise PybnfError(
+                f"problem.yaml at {path}: the extension '{ext_id}' gives no value on its "
+                f"'required:' line. Write 'required: true' or 'required: false' on one line.")
+        if value not in _YAML_BOOL:
+            raise PybnfError(
+                f"problem.yaml at {path}: the extension '{ext_id}' gives 'required' the value "
+                f"{value!r}; it must be true or false.")
+        extensions[ext_id] = _YAML_BOOL[value]
+        required_line = text
+    unsaid = [ext_id for ext_id, required in extensions.items() if required is None]
+    if unsaid:
+        raise PybnfError(
+            f"problem.yaml at {path}: the extension '{unsaid[0]}' does not say whether it is "
+            f"required. PEtab v2 requires a 'required: true' or 'required: false' line.")
+    return extensions
 
 
 def _strip_yaml_comment(line):
@@ -2566,6 +2716,25 @@ def _require_problem(files, models, path, format_version=None, unknown_keys=()):
             raise PybnfError(f"problem.yaml at {path} has no {key}.")
     if not models or any(m['location'] is None for m in models):
         raise PybnfError(f"problem.yaml at {path} declares no model file.")
+
+
+def _require_no_required_extension(problem, path):
+    """Refuse a problem that uses an extension marked ``required: true`` (#957).
+
+    PEtab v2 marks an extension required when it changes the mathematical interpretation of the
+    problem, and says a tool must reject a problem whose required extensions it does not
+    support. PyBNF supports none. An extension marked ``required: false`` may be ignored, and is
+    named in a note."""
+    required = [ext_id for ext_id, is_required in problem['extensions'].items() if is_required]
+    if required:
+        raise PybnfError(
+            f"problem.yaml at {path} uses the PEtab extension(s) {required} with "
+            f"'required: true'. Such an extension changes what the problem means, and PyBNF "
+            f"supports no PEtab extension, so the problem must be rejected (PEtab v2).")
+    if problem['extensions']:
+        print0(f"PEtab import: the extension(s) {list(problem['extensions'])} in {path} are "
+               f"ignored. PyBNF supports no PEtab extension, and the problem marks them "
+               f"'required: false'.")
 
 
 def _require_supported_model(problem, path):
