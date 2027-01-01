@@ -65,7 +65,7 @@ import numpy as np
 from ..printing import PybnfError
 from ..priors import PRIOR_KEYWORD_MAP
 from ..pset import FreeParameter, INITIALIZATION_BOUNDS, OutOfBoundsException
-from ._tsv import num, write_tsv
+from ._tsv import num, open_tsv, write_tsv
 
 _LN10 = math.log(10.0)
 
@@ -551,7 +551,7 @@ def read_parameter_table(path):
     Dependency-free (stdlib ``csv``). Unknown extra columns (e.g.
     ``parameterName``) are tolerated and ignored.
     """
-    with open(path, newline='') as fh:
+    with open_tsv(path) as fh:
         reader = csv.DictReader(fh, delimiter='\t')
         return [_row_from_record(rec) for rec in reader]
 

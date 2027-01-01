@@ -94,7 +94,7 @@ from dataclasses import dataclass
 from ..noise import (LINEAR, LN, LOG10, MEDIAN, ConstantSigma, FreeParameterSigma,
                      Gaussian, Laplace)
 from ..printing import PybnfError
-from ._tsv import num, write_tsv
+from ._tsv import num, open_tsv, write_tsv
 
 # A per-measurement placeholder symbol (``noiseParameter1_obs_y`` /
 # ``observableParameter2_obs_y``): the full token a row-varying noiseFormula references,
@@ -474,7 +474,7 @@ def read_observable_table(path):
     refuses a placeholder listed as a parameter (#956). Other unknown extra columns (e.g.
     ``observableName``) are tolerated and ignored.
     """
-    with open(path, newline='') as fh:
+    with open_tsv(path) as fh:
         reader = csv.DictReader(fh, delimiter='\t')
         return [_row_from_record(rec) for rec in reader]
 

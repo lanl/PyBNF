@@ -40,7 +40,7 @@ from dataclasses import dataclass
 
 from ..printing import PybnfError
 from ._bngl import _block_lines as bngl_block_lines
-from ._tsv import num, write_tsv
+from ._tsv import num, open_tsv, write_tsv
 
 _CONDITION_COLUMNS = ['conditionId', 'targetId', 'targetValue']
 _EXPERIMENT_COLUMNS = ['experimentId', 'time', 'conditionId']
@@ -1146,7 +1146,7 @@ def _perturbation_from_row(row, surrogate_params, species_by_id=None,
 def read_condition_table(path):
     """Read a PEtab v2 ``conditions.tsv`` into :class:`PetabConditionRow` records
     (stdlib ``csv``; ``targetValue`` kept as the raw string)."""
-    with open(path, newline='') as fh:
+    with open_tsv(path) as fh:
         reader = csv.DictReader(fh, delimiter='\t')
         rows = []
         for rec in reader:
@@ -1164,7 +1164,7 @@ def read_mapping_table(path):
 
     Columns ``petabEntityId`` / ``modelEntityId``; the ``modelEntityId`` is kept as its raw
     string (a BNGL species pattern, not an identifier). A row missing a ``petabEntityId`` raises."""
-    with open(path, newline='') as fh:
+    with open_tsv(path) as fh:
         reader = csv.DictReader(fh, delimiter='\t')
         rows = []
         for rec in reader:
@@ -1179,7 +1179,7 @@ def read_mapping_table(path):
 def read_experiment_table(path):
     """Read a PEtab v2 ``experiments.tsv`` into :class:`PetabExperimentRow` records
     (stdlib ``csv``; ``time`` coerced to float, and required: :func:`_period_time`)."""
-    with open(path, newline='') as fh:
+    with open_tsv(path) as fh:
         reader = csv.DictReader(fh, delimiter='\t')
         if 'time' not in (reader.fieldnames or ()):
             raise PybnfError(

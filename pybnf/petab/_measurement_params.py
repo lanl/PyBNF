@@ -20,7 +20,7 @@ at eval time exactly as the measurements-table tokens are.
 
 import csv
 
-from ._tsv import num, write_tsv
+from ._tsv import num, open_tsv, write_tsv
 
 #: The sidecar's column order. ``column`` is the experimental-data column (the model entity the
 #: observable measures -- what the objective sees), not the PEtab observableId; ``placeholder``
@@ -66,7 +66,7 @@ def read_measurement_params(path):
     shared by every replicate. Dependency-free (stdlib :mod:`csv`).
     """
     table = {}
-    with open(path, newline='') as fh:
+    with open_tsv(path) as fh:
         for rec in csv.DictReader(fh, delimiter='\t'):
             col, ph = rec['column'], rec['placeholder']
             time = float(rec['time'])
