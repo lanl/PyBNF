@@ -2097,6 +2097,74 @@ class TestRaggedPreequilibratedScanThroughTheSimulator:
             self._petab_objective(self.ROWS, k), rel=1e-5)
 
 
+class TestExperimentPeriodTime:
+    """Every period of the experiments table gives a start time that is finite or ``-inf``, as
+    libpetab requires; a blank one used to be read as 0 (#954)."""
+
+    # Two of the doses in the shape of issue #954: each equilibrates under 'pre', then is measured
+    # one time unit after the switch to its dose.
+    CONDITIONS = [('pre', 'L', 5), ('dose_1', 'L', 1), ('dose_2', 'L', 2)]
+    MEASUREMENTS = [('obs_A', f'dr_{i}', 1, repr(float(_preequilibrated_dose_value(i))))
+                    for i in (1, 2)]
+
+    def _problem(self, root, pre_time):
+        experiments = [(f'dr_{i}', t, c) for i in (1, 2)
+                       for t, c in ((pre_time, 'pre'), ('0', f'dose_{i}'))]
+        return _write_periods_problem(root, self.CONDITIONS, experiments, self.MEASUREMENTS)
+
+    @staticmethod
+    def _assert_libpetab_refuses(yaml):
+        v2 = pytest.importorskip('petab.v2')
+        with pytest.raises(Exception, match='time'):
+            v2.Problem.from_yaml(str(yaml))
+
+    @pytest.mark.parametrize('blank', ['', '  '])
+    def test_blank_preequilibration_time_is_refused(self, tmp_path, blank):
+        yaml = self._problem(tmp_path / 'problem', blank)
+        self._assert_libpetab_refuses(yaml)
+        with pytest.raises(PybnfError, match="experiment 'dr_1'.*blank 'time'.*-inf"):
+            import_job(yaml, tmp_path / 'out')
+
+    def test_the_same_table_with_minus_inf_keeps_the_preequilibration(self, tmp_path):
+        text = (import_job(self._problem(tmp_path / 'problem', '-inf'), tmp_path / 'out')
+                / 'imported.conf').read_text()
+        assert 'preequilibrate: pre' in text and 't_end: 1' in text
+
+    @pytest.mark.parametrize('time, message', [
+        ('', "blank 'time'"),
+        ('nan', "'nan'"), ('NaN', "'NaN'"), ('inf', "'inf'"), ('abc', "'abc'"), ('0,5', "'0,5'"),
+    ])
+    def test_single_period_without_a_usable_time_is_refused(self, tmp_path, time, message):
+        # The one-period table imported as a time course that starts at 0.
+        yaml = _write_periods_problem(tmp_path / 'problem', self.CONDITIONS,
+                                      [('e1', time, 'dose_1')], [('obs_A', 'e1', 1, 2.0)])
+        self._assert_libpetab_refuses(yaml)
+        with pytest.raises(PybnfError, match=f"experiment 'e1'.*{message}"):
+            import_job(yaml, tmp_path / 'out')
+
+    @pytest.mark.parametrize('rows', ['e1\tdose_1\n', ''])
+    def test_missing_time_column_is_refused(self, tmp_path, rows):
+        yaml = _write_periods_problem(tmp_path / 'problem', self.CONDITIONS,
+                                      [('e1', '0', 'dose_1')], [('obs_A', 'e1', 1, 2.0)])
+        (tmp_path / 'problem' / 'experiments.tsv').write_text(
+            'experimentId\tconditionId\n' + rows)
+        self._assert_libpetab_refuses(yaml)
+        with pytest.raises(PybnfError, match="no 'time' column"):
+            import_job(yaml, tmp_path / 'out')
+
+    def test_row_cut_short_before_its_time_is_refused(self, tmp_path):
+        path = tmp_path / 'experiments.tsv'
+        path.write_text('experimentId\ttime\tconditionId\ne1\t0\tc\ne2\n')
+        with pytest.raises(PybnfError, match="experiment 'e2'.*blank 'time'"):
+            read_experiment_table(path)
+
+    def test_allowed_times_are_read_as_written(self, tmp_path):
+        path = tmp_path / 'experiments.tsv'
+        path.write_text('experimentId\ttime\tconditionId\n'
+                        + ''.join(f'e\t{t}\tc\n' for t in ('-inf', '-5', '0', ' 2.5 ', '1e1')))
+        assert [r.time for r in read_experiment_table(path)] == [-np.inf, -5, 0, 2.5, 10]
+
+
 class TestPinnedDoseConditionsAreNotDoses:
     """A documented limitation, pinned until surrogate pins are handled exactly (a separate
     issue). #892 (fixed in the exporter separately) makes every per-dose condition of a plain
