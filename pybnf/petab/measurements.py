@@ -34,7 +34,7 @@ import numpy as np
 
 from ..data import Data
 from ..printing import PybnfError
-from ._tsv import num, write_tsv
+from ._tsv import num, open_tsv, write_tsv
 
 # A binding-table placeholder key (``noiseParameter1_obs_y`` / ``observableParameter2_obs_y``):
 # its kind + 1-based index are what bind it to a measurements column, NOT the observableId
@@ -814,7 +814,7 @@ def read_measurement_table(path):
     and ``measurement`` are required; ``noiseParameters`` is the optional per-point ``_SD``
     value (blank -> ``None``). Unknown extra columns are tolerated and ignored.
     """
-    with open(path, newline='') as fh:
+    with open_tsv(path) as fh:
         reader = csv.DictReader(fh, delimiter='\t')
         return [_measurement_row_from_record(rec) for rec in reader]
 

@@ -44,7 +44,8 @@ from pybnf.petab import (
     read_problem_yaml,
 )
 from pybnf.petab._bngl import parse_model
-from pybnf.petab._tsv import num
+from pybnf.petab._measurement_params import read_measurement_params
+from pybnf.petab._tsv import num, open_tsv
 from pybnf.petab.import_ import _YAML_WHOLE_LINE, _condition_and_preequilibrate
 from pybnf.petab.conditions import (
     PetabConditionRow,
@@ -55,6 +56,7 @@ from pybnf.petab.conditions import (
     name_unperturbed_equilibrations,
     read_condition_table,
     read_experiment_table,
+    read_mapping_table,
 )
 from pybnf.petab.measurements import (
     PetabMeasurementRow,
@@ -2163,6 +2165,78 @@ class TestExperimentPeriodTime:
         path.write_text('experimentId\ttime\tconditionId\n'
                         + ''.join(f'e\t{t}\tc\n' for t in ('-inf', '-5', '0', ' 2.5 ', '1e1')))
         assert [r.time for r in read_experiment_table(path)] == [-np.inf, -5, 0, 2.5, 10]
+
+
+class TestTablesWithAByteOrderMark:
+    """A table may start with a UTF-8 byte-order mark, which some editors and spreadsheets write.
+    libpetab ignores it. The importer read it as part of the first column's name, so that column
+    was missing: refused if PyBNF requires it, and otherwise dropped with no message."""
+
+    # Each reader with one row that fills every column it reads.
+    TABLES = {
+        'conditions': (read_condition_table, {
+            'conditionId': 'c1', 'targetId': 'k', 'targetValue': '3'}),
+        'experiments': (read_experiment_table, {
+            'experimentId': 'e1', 'time': '5', 'conditionId': 'c1'}),
+        'mapping': (read_mapping_table, {
+            'petabEntityId': 'a', 'modelEntityId': 'A()'}),
+        'measurements': (read_measurement_table, {
+            'observableId': 'o1', 'experimentId': 'e1', 'modelId': 'm1', 'time': '1',
+            'measurement': '2', 'noiseParameters': '0.5', 'observableParameters': '3'}),
+        'observables': (read_observable_table, {
+            'observableId': 'o1', 'observableFormula': 'A', 'noiseFormula': 's',
+            'noiseDistribution': 'laplace', 'observablePlaceholders': 'p',
+            'noisePlaceholders': 's', 'observableTransformation': 'log'}),
+        'parameters': (read_parameter_table, {
+            'parameterId': 'k', 'estimate': 'true', 'nominalValue': '1', 'lowerBound': '0.5',
+            'upperBound': '2', 'priorDistribution': 'normal', 'priorParameters': '1;2'}),
+        'measurement_params': (read_measurement_params, {
+            'replicate': '2', 'column': 'A', 'time': '1', 'placeholder': 'p', 'token': 't'}),
+    }
+
+    @pytest.mark.parametrize('table, first', [
+        (table, column) for table, (_, row) in TABLES.items() for column in row])
+    def test_first_column_is_read_as_without_the_mark(self, tmp_path, table, first):
+        read, row = self.TABLES[table]
+        columns = [first] + [c for c in row if c != first]
+        text = '\t'.join(columns) + '\n' + '\t'.join(row[c] for c in columns) + '\n'
+        plain, marked = tmp_path / 'plain.tsv', tmp_path / 'marked.tsv'
+        plain.write_bytes(text.encode('utf-8'))
+        marked.write_bytes(b'\xef\xbb\xbf' + text.encode('utf-8'))
+        assert read(marked) == read(plain)
+
+    def test_an_experiment_keeps_its_condition(self, tmp_path):
+        # With conditionId first, the experiment imported as the model's own initial state.
+        yaml = _write_periods_problem(tmp_path / 'problem', [('dose', 'L', 7)],
+                                      [('e1', '0', 'dose')], [('obs_A', 'e1', 1, 2.0)])
+        (tmp_path / 'problem' / 'experiments.tsv').write_bytes(
+            b'\xef\xbb\xbfconditionId\texperimentId\ttime\ndose\te1\t0\n')
+        conf = (import_job(yaml, tmp_path / 'out') / 'imported.conf').read_text()
+        assert 'condition: dose, perturbations: L = 7' in conf
+        assert 'experiment: e1, condition: dose,' in conf
+        v2 = pytest.importorskip('petab.v2')
+        (experiment,) = v2.Problem.from_yaml(str(yaml)).experiments
+        assert [(p.time, p.condition_ids) for p in experiment.periods] == [(0, ['dose'])]
+
+    def test_a_marked_table_is_read_as_utf8_on_every_platform(self, tmp_path):
+        # Python warns here if a file is opened in the platform's default encoding, which may
+        # not be UTF-8 on Windows; where it is UTF-8 the text alone would not show it.
+        path = tmp_path / 'table.tsv'
+        path.write_bytes(b'\xef\xbb\xbfname\n\xc2\xb5M\n')
+        script = (
+            'import csv, sys, warnings\n'
+            'from pybnf.petab._tsv import open_tsv\n'
+            "warnings.simplefilter('error', EncodingWarning)\n"
+            'with open_tsv(sys.argv[1]) as fh:\n'
+            "    assert list(csv.reader(fh)) == [['name'], ['\\u00b5M']]\n")
+        subprocess.run([sys.executable, '-X', 'warn_default_encoding', '-c', script, str(path)],
+                       check=True)
+
+    def test_an_unmarked_table_opens_in_the_default_encoding(self, tmp_path):
+        path = tmp_path / 'table.tsv'
+        path.write_bytes(b'name\nx\n')
+        with open_tsv(path) as fh, open(path) as default:
+            assert fh.encoding == default.encoding
 
 
 class TestPinnedDoseConditionsAreNotDoses:

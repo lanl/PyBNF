@@ -1,11 +1,13 @@
-"""Shared TSV-writing helpers for the PEtab v2 exporter (issue #407, ADR-0025).
+"""Shared TSV helpers for the PEtab v2 exporter and importer (issue #407, ADR-0025).
 
 The exporter's *disposable* output half (mirroring the importer's stdlib-``csv``
 reader): a dependency-free, deterministic tab-separated writer. The valuable layer
 is the object -> neutral-row mapping in :mod:`pybnf.petab.parameters` /
-``observables`` / ``measurements``; this just serializes the rows.
+``observables`` / ``measurements``; this just serializes the rows. :func:`open_tsv` is how
+each of those modules opens a table to read.
 """
 
+import codecs
 import csv
 import math
 
@@ -27,6 +29,15 @@ def num(x):
     if x == int(x) and abs(x) < 1e15:
         return str(int(x))
     return repr(x)
+
+
+def open_tsv(path):
+    """Open the table at ``path`` for :mod:`csv` to read, without the UTF-8 byte-order mark some
+    editors and spreadsheets write first. Left in, the mark became part of the first column's
+    name, and the column read as missing. libpetab ignores it too."""
+    with open(path, 'rb') as fh:
+        marked = fh.read(len(codecs.BOM_UTF8)) == codecs.BOM_UTF8
+    return open(path, newline='', encoding='utf-8-sig' if marked else None)
 
 
 def write_tsv(path, header, records):
